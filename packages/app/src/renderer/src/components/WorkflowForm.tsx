@@ -10,6 +10,7 @@ interface WorkflowFormProps {
   workflow: Workflow | null;
   agents: readonly AgentProfile[];
   onSubmit: (values: WorkflowFormValues) => Promise<boolean>;
+  onDelete?: ((workflowId: string) => Promise<boolean>) | undefined;
 }
 
 interface StepDraft {
@@ -35,7 +36,7 @@ function initialDrafts(workflow: Workflow | null, agents: readonly AgentProfile[
   return { plan: draftFor("plan"), dev: draftFor("dev"), review: draftFor("review") };
 }
 
-export function WorkflowForm({ workflow, agents, onSubmit }: WorkflowFormProps) {
+export function WorkflowForm({ workflow, agents, onSubmit, onDelete }: WorkflowFormProps) {
   const [name, setName] = useState(workflow?.name ?? "");
   const [drafts, setDrafts] = useState(() => initialDrafts(workflow, agents));
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -87,6 +88,11 @@ export function WorkflowForm({ workflow, agents, onSubmit }: WorkflowFormProps) 
         <p className="muted">After the last step, every developer's work is gathered into a fleet/ branch.</p>
       </div>
       <div className="modal-actions">
+        {workflow && onDelete && (
+          <button type="button" className="ghost danger" data-testid="delete-workflow-button" onClick={() => onDelete(workflow.id)}>
+            Delete workflow
+          </button>
+        )}
         <button className="primary" type="submit" data-testid="save-workflow-button" disabled={isSubmitting || !name.trim()}>
           Save workflow
         </button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { AgentProfile, AgentRole, Project, SkillSummary, Workflow, Workspace } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { AgentForm, type AgentFormValues } from "./AgentForm";
@@ -37,6 +37,42 @@ async function fetchTeam(): Promise<Team> {
   return { skills, agents, workflows, projects, workspaces };
 }
 
+interface TeamSectionProps {
+  title: string;
+  addLabel?: string;
+  addTestId?: string;
+  onAdd?: (() => void) | undefined;
+  children: ReactNode;
+}
+
+function TeamSection({ title, addLabel, addTestId, onAdd, children }: TeamSectionProps) {
+  return (
+    <section className="team-section">
+      <div className="team-head">
+        <h2>{title}</h2>
+        {onAdd && (
+          <button type="button" className="ghost add-button" data-testid={addTestId} title={addLabel} aria-label={addLabel} onClick={onAdd}>
+            +
+          </button>
+        )}
+      </div>
+      <div className="team-grid">{children}</div>
+    </section>
+  );
+}
+
+function Chips({ items, className = "chip" }: { items: readonly string[]; className?: string }) {
+  return (
+    <>
+      {items.map((item) => (
+        <span className={className} key={item}>
+          {item}
+        </span>
+      ))}
+    </>
+  );
+}
+
 export function TeamView({ onError }: TeamViewProps) {
   const [team, setTeam] = useState<Team | null>(null);
   const [editor, setEditor] = useState<Editor>(null);
@@ -59,143 +95,74 @@ export function TeamView({ onError }: TeamViewProps) {
     }
   };
 
-  const remove = async (question: string, action: () => Promise<unknown>) => {
-    if (!window.confirm(question)) return;
-    try {
-      await action();
-      await refresh();
-    } catch (error) {
-      onError(error);
-    }
+  const remove = (question: string, action: () => Promise<unknown>) => {
+    if (!window.confirm(question)) return Promise.resolve(false);
+    return submit(action);
   };
 
   if (!team) return <p className="muted empty">Loading the team…</p>;
   const agentName = (agentId: string) => team.agents.find((agent) => agent.id === agentId)?.name ?? "missing agent";
   const projectName = (projectId: string) => team.projects.find((project) => project.id === projectId)?.name ?? "removed repository";
-  const boundDevelopers = team.agents.filter((agent) => agent.role === "dev" && agent.projectIds.length > 0);
 
   return (
     <div className="team">
-      <section className="team-section">
-        <div className="team-head">
-          <h2>Agents</h2>
-          <span className="muted">Each agent has a role, a model, and the skills it works with.</span>
-          <button type="button" className="primary" data-testid="new-agent" onClick={() => setEditor({ kind: "agent", agent: null })}>
-            + Agent
+      <TeamSection title="Agents" addLabel="New agent" addTestId="new-agent" onAdd={() => setEditor({ kind: "agent", agent: null })}>
+        {team.agents.map((agent) => (
+          <button type="button" className="team-card" key={agent.id} data-testid="agent-card" onClick={() => setEditor({ kind: "agent", agent })}>
+            <span className="team-card-top">
+              <span className={`role-tag role-${agent.role}`}>{ROLE_LABELS[agent.role]}</span>
+              <strong>{agent.name}</strong>
+              {agent.model && <span className="muted">{agent.model}</span>}
+            </span>
+            <span className="chips">
+              <Chips items={agent.projectIds.map(projectName)} className="chip chip-repo" />
+              <Chips items={agent.skills} />
+            </span>
           </button>
-        </div>
-        <div className="team-grid">
-          {team.agents.map((agent) => (
-            <article className="team-card" key={agent.id} data-testid="agent-card">
-              <div className="team-card-top">
-                <span className={`role-tag role-${agent.role}`}>{ROLE_LABELS[agent.role]}</span>
-                <strong>{agent.name}</strong>
-                <span className="muted">{agent.model ?? "default model"}</span>
-              </div>
-              <div className="chips">
-                {agent.projectIds.map((projectId) => (
-                  <span className="chip chip-repo" key={projectId}>
-                    {projectName(projectId)}
-                  </span>
-                ))}
-                {agent.role === "dev" && agent.projectIds.length === 0 && <span className="muted">any repository</span>}
-              </div>
-              <div className="chips">
-                {agent.skills.length === 0 && <span className="muted">No own skills</span>}
-                {agent.skills.map((skill) => (
-                  <span className="chip" key={skill}>
-                    {skill}
-                  </span>
-                ))}
-              </div>
-              {agent.instructions && <p className="muted clamp-2">{agent.instructions}</p>}
-              <div className="actions">
-                <button type="button" onClick={() => setEditor({ kind: "agent", agent })}>
-                  Edit
-                </button>
-                <button type="button" className="ghost" onClick={() => remove(`Delete agent ${agent.name}?`, () => callDaemon("deleteAgent", { agentId: agent.id }))}>
-                  Delete
-                </button>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
+        ))}
+      </TeamSection>
 
-      <section className="team-section">
-        <div className="team-head">
-          <h2>Workflows</h2>
-          <span className="muted">The steps a task goes through, and who does each one.</span>
-          <button type="button" className="primary" data-testid="new-workflow" disabled={team.agents.length === 0} onClick={() => setEditor({ kind: "workflow", workflow: null })}>
-            + Workflow
+      <TeamSection
+        title="Workflows"
+        addLabel="New workflow"
+        addTestId="new-workflow"
+        onAdd={team.agents.length > 0 ? () => setEditor({ kind: "workflow", workflow: null }) : undefined}
+      >
+        {team.workflows.map((workflow) => (
+          <button type="button" className="team-card" key={workflow.id} data-testid="workflow-card" onClick={() => setEditor({ kind: "workflow", workflow })}>
+            <strong>{workflow.name}</strong>
+            <span className="workflow-flow">
+              {workflow.steps.map((step) => (
+                <span key={step.role} className="flow-step" title={step.waitForApproval ? "Waits for your approval" : undefined}>
+                  <span className={`role-tag role-${step.role}`}>{ROLE_LABELS[step.role]}</span>
+                  <span className="muted">
+                    {agentName(step.agentId)}
+                    {step.waitForApproval ? " ⏸" : ""}
+                  </span>
+                </span>
+              ))}
+            </span>
           </button>
-        </div>
-        <div className="team-grid">
-          {team.workflows.map((workflow) => (
-            <article className="team-card" key={workflow.id} data-testid="workflow-card">
-              <strong>{workflow.name}</strong>
-              <ol className="workflow-steps">
-                {workflow.steps.map((step) => (
-                  <li key={step.role}>
-                    <span className={`role-tag role-${step.role}`}>{ROLE_LABELS[step.role]}</span>
-                    <span>{agentName(step.agentId)}</span>
-                    {step.waitForApproval && <span className="chip">waits for you</span>}
-                    {step.role === "dev" && boundDevelopers.length > 0 && (
-                      <span className="muted">
-                        (default; {boundDevelopers.map((agent) => `${agent.name} for ${agent.projectIds.map(projectName).join(", ")}`).join("; ")})
-                      </span>
-                    )}
-                  </li>
-                ))}
-                <li>
-                  <span className="role-tag">Gather</span>
-                  <span className="muted">into a fleet/ branch</span>
-                </li>
-              </ol>
-              <div className="actions">
-                <button type="button" onClick={() => setEditor({ kind: "workflow", workflow })}>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => remove(`Delete workflow ${workflow.name}?`, () => callDaemon("deleteWorkflow", { workflowId: workflow.id }))}
-                >
-                  Delete
-                </button>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
+        ))}
+      </TeamSection>
 
-      <section className="team-section">
-        <div className="team-head">
-          <h2>Shared skills</h2>
-          <span className="muted">Skills every agent follows when it works in a workspace, on top of its own.</span>
-        </div>
-        <div className="team-grid">
-          {team.workspaces.length === 0 && <p className="muted">No workspaces yet.</p>}
-          {team.workspaces.map((workspace) => (
-            <article className="team-card" key={workspace.id} data-testid="workspace-skills-card">
-              <strong>{workspace.name}</strong>
-              <div className="chips">
-                {workspace.sharedSkills.length === 0 && <span className="muted">No shared skills</span>}
-                {workspace.sharedSkills.map((skill) => (
-                  <span className="chip" key={skill}>
-                    {skill}
-                  </span>
-                ))}
-              </div>
-              <div className="actions">
-                <button type="button" data-testid="edit-shared-skills" onClick={() => setEditor({ kind: "shared-skills", workspace })}>
-                  Edit
-                </button>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
+      <TeamSection title="Shared skills">
+        {team.workspaces.map((workspace) => (
+          <button
+            type="button"
+            className="team-card"
+            key={workspace.id}
+            data-testid="workspace-skills-card"
+            onClick={() => setEditor({ kind: "shared-skills", workspace })}
+          >
+            <strong>{workspace.name}</strong>
+            <span className="chips">
+              {workspace.sharedSkills.length === 0 && <span className="muted">None</span>}
+              <Chips items={workspace.sharedSkills} />
+            </span>
+          </button>
+        ))}
+      </TeamSection>
 
       {editor?.kind === "shared-skills" && (
         <Modal title={`Shared skills for ${editor.workspace.name}`} onClose={closeEditor}>
@@ -207,21 +174,23 @@ export function TeamView({ onError }: TeamViewProps) {
         </Modal>
       )}
       {editor?.kind === "agent" && (
-        <Modal title={editor.agent ? `Edit ${editor.agent.name}` : "New agent"} onClose={closeEditor}>
+        <Modal title={editor.agent ? editor.agent.name : "New agent"} onClose={closeEditor}>
           <AgentForm
             agent={editor.agent}
             skills={team.skills}
             projects={team.projects}
             onSubmit={(values: AgentFormValues) => submit(() => callDaemon("saveAgent", { agent: { id: editor.agent?.id ?? null, ...values } }))}
+            onDelete={editor.agent ? (agentId) => remove("Delete this agent?", () => callDaemon("deleteAgent", { agentId })) : undefined}
           />
         </Modal>
       )}
       {editor?.kind === "workflow" && (
-        <Modal title={editor.workflow ? `Edit ${editor.workflow.name}` : "New workflow"} onClose={closeEditor}>
+        <Modal title={editor.workflow ? editor.workflow.name : "New workflow"} onClose={closeEditor}>
           <WorkflowForm
             workflow={editor.workflow}
             agents={team.agents}
             onSubmit={(values: WorkflowFormValues) => submit(() => callDaemon("saveWorkflow", { workflow: { id: editor.workflow?.id ?? null, ...values } }))}
+            onDelete={editor.workflow ? (workflowId) => remove("Delete this workflow?", () => callDaemon("deleteWorkflow", { workflowId })) : undefined}
           />
         </Modal>
       )}

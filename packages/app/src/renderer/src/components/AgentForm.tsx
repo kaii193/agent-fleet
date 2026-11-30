@@ -16,6 +16,7 @@ interface AgentFormProps {
   skills: readonly SkillSummary[];
   projects: readonly Project[];
   onSubmit: (values: AgentFormValues) => Promise<boolean>;
+  onDelete?: ((agentId: string) => Promise<boolean>) | undefined;
 }
 
 const AGENT_ROLES: readonly AgentRole[] = ["plan", "dev", "review"];
@@ -26,7 +27,7 @@ const ROLE_HINTS: Record<AgentRole, string> = {
   review: "Review — reads the diffs and writes the review. Cannot change code.",
 };
 
-export function AgentForm({ agent, skills, projects, onSubmit }: AgentFormProps) {
+export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: AgentFormProps) {
   const [name, setName] = useState(agent?.name ?? "");
   const [role, setRole] = useState<AgentRole>(agent?.role ?? "dev");
   const [model, setModel] = useState(agent?.model ?? "");
@@ -78,12 +79,17 @@ export function AgentForm({ agent, skills, projects, onSubmit }: AgentFormProps)
       <label htmlFor="agent-instructions">Extra instructions</label>
       <textarea
         id="agent-instructions"
-        rows={4}
+        rows={2}
         placeholder="Anything this agent should always do or avoid."
         value={instructions}
         onChange={(event) => setInstructions(event.target.value)}
       />
       <div className="modal-actions">
+        {agent && onDelete && (
+          <button type="button" className="ghost danger" data-testid="delete-agent-button" onClick={() => onDelete(agent.id)}>
+            Delete agent
+          </button>
+        )}
         <button className="primary" type="submit" data-testid="save-agent-button" disabled={isSubmitting || !name.trim()}>
           Save agent
         </button>

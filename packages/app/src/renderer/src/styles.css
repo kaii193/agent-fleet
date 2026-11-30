@@ -1504,3 +1504,81 @@ tbody tr.selected {
   border-color: var(--done);
   background: var(--soft);
 }
+
+button.team-card {
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s;
+}
+
+button.team-card:hover,
+button.team-card:focus-visible {
+  border-color: var(--muted);
+}
+
+.add-button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.team-head button.add-button {
+  margin-left: 0;
+}
+
+.workflow-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12px;
+}
+
+.flow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.flow-step + .flow-step::before {
+  content: "→";
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.modal-actions .danger {
+  margin-right: auto;
+  color: var(--failed);
+}
+
+.chip-removable {
+  font: inherit;
+  font-size: 11px;
+  color: inherit;
+  cursor: pointer;
+}
+
+.chip-removable:hover {
+  border-color: var(--failed);
+}
+
+button.skill-option {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: none;
+  border: none;
+}
+
+button.skill-option:hover {
+  background: var(--soft);
+}

@@ -28,7 +28,7 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createHarness(initialState: DaemonState = { workspaces: [], projects: [], runs: [] }) {
+function createHarness(initialState: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [] }) {
   const startedRuns: FakeRun[] = [];
   const savedStates: DaemonState[] = [];
   const notifications: DaemonNotification[] = [];
@@ -104,6 +104,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
       completeResolution: async () => ({ outcome: "resolved", gatherBranch: "fleet/20261130-0000", commit: "def" }),
     },
     autoGather: false,
+    tasksRoot: "C:/data/tasks",
     contextFiles,
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,
@@ -148,6 +149,9 @@ function persistedRun(overrides: Partial<Run>): Run {
     mergeState: null,
     mergeNote: null,
     resolvesRunId: null,
+    taskId: null,
+    role: "adhoc",
+    extraDirs: [],
     ...overrides,
   };
 }
@@ -499,7 +503,7 @@ describe("RunOrchestrator restart", () => {
   const project = { id: "p1", name: "demo", repoPath: REPO_PATH };
 
   it("marks runs that were running when the daemon stopped as interrupted", async () => {
-    const harness = createHarness({ workspaces: [], projects: [project], runs: [persistedRun({ id: "old", status: "running" })] });
+    const harness = createHarness({ workspaces: [], projects: [project], tasks: [], runs: [persistedRun({ id: "old", status: "running" })] });
 
     const orchestrator = await RunOrchestrator.create(harness.deps);
 
@@ -509,7 +513,7 @@ describe("RunOrchestrator restart", () => {
   });
 
   it("resumes runs that were still queued", async () => {
-    const harness = createHarness({ workspaces: [], projects: [project], runs: [persistedRun({ id: "waiting", status: "queued", startedAt: null })] });
+    const harness = createHarness({ workspaces: [], projects: [project], tasks: [], runs: [persistedRun({ id: "waiting", status: "queued", startedAt: null })] });
 
     const orchestrator = await RunOrchestrator.create(harness.deps);
     await settle();
@@ -520,7 +524,7 @@ describe("RunOrchestrator restart", () => {
 
   it("keeps finished runs untouched", async () => {
     const finished = persistedRun({ id: "done", status: "succeeded", finishedAt: "2026-11-29T00:01:00.000Z" });
-    const harness = createHarness({ workspaces: [], projects: [project], runs: [finished] });
+    const harness = createHarness({ workspaces: [], projects: [project], tasks: [], runs: [finished] });
 
     const orchestrator = await RunOrchestrator.create(harness.deps);
 

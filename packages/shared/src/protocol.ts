@@ -1,4 +1,4 @@
-import type { Project, Run, Workspace } from "./domain.ts";
+import type { Project, Run, Task, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -6,7 +6,23 @@ export interface WorkspaceContext {
   content: string | null;
 }
 
+export interface TaskDocument {
+  path: string;
+  content: string;
+}
+
+export interface TaskDocuments {
+  plan: TaskDocument | null;
+  review: TaskDocument | null;
+}
+
 export interface DaemonMethods {
+  listTasks: { params: Record<string, never>; result: Task[] };
+  createTask: { params: { homeProjectId: string; title: string; description: string }; result: Task };
+  approveTask: { params: { taskId: string }; result: Task };
+  rejectTask: { params: { taskId: string }; result: Task };
+  requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
+  getTaskDocuments: { params: { taskId: string }; result: TaskDocuments };
   listWorkspaces: { params: Record<string, never>; result: Workspace[] };
   createWorkspace: { params: { name: string; rootPath: string }; result: Workspace };
   addWorkspaceRepo: { params: { workspaceId: string; projectId: string; role: string; hint: string }; result: Workspace };
@@ -50,6 +66,12 @@ export type WorktreeDeletionResult =
 export type DaemonMethodName = keyof DaemonMethods;
 
 export const DAEMON_METHOD_NAMES = [
+  "listTasks",
+  "createTask",
+  "approveTask",
+  "rejectTask",
+  "requestTaskChanges",
+  "getTaskDocuments",
   "listWorkspaces",
   "createWorkspace",
   "addWorkspaceRepo",
@@ -82,7 +104,8 @@ export type DaemonResponse = { id: number; ok: true; result: unknown } | { id: n
 
 export type DaemonNotification =
   | { notification: "run-updated"; run: Run }
-  | { notification: "run-event"; runId: string; event: RunEvent };
+  | { notification: "run-event"; runId: string; event: RunEvent }
+  | { notification: "task-updated"; task: Task };
 
 export type DaemonMessage = DaemonResponse | DaemonNotification;
 

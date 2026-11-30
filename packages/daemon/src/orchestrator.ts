@@ -1,6 +1,9 @@
 import { basename } from "node:path";
 import type {
   RunMergeResult,
+  RunRole,
+  Task,
+  TaskDocuments,
   DaemonInfo,
   DaemonNotification,
   Project,
@@ -16,6 +19,7 @@ import { describeRunActivity } from "./run-activity.ts";
 import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
+import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
 import type { DaemonState, StateStore } from "./state-store.ts";
@@ -40,6 +44,7 @@ export interface OrchestratorDependencies {
   gather: GatherGit;
   autoGather: boolean;
   contextFiles: RunContextFiles;
+  tasksRoot: string;
   agent: AgentSettings;
   maxConcurrentRuns: number;
   notify: (notification: DaemonNotification) => void;
@@ -65,6 +70,12 @@ const INTERRUPTED_REASON = "The daemon stopped while this run was active";
 const GATHER_LOST_REASON = "The daemon restarted before this run was gathered; gather it again or resolve it yourself";
 const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
+const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
+const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
+  plan: [...READ_TOOLS, "Write", "Skill"],
+  dev: [...READ_TOOLS, "Edit", "Write", "Skill"],
+  review: [...READ_TOOLS, "Write", "Skill"],
+};
 
 function summarizeForCommit(prompt: string): string {
   const firstLine = prompt.split("\n").find((line) => line.trim().length > 0)?.trim() ?? "";
@@ -113,6 +124,9 @@ function createRunRecord(fields: Pick<Run, "id" | "projectId" | "prompt" | "work
     mergeState: null,
     mergeNote: null,
     resolvesRunId: null,
+    taskId: null,
+    role: fields.resolvesRunId ? "resolve" : "adhoc",
+    extraDirs: [],
     ...fields,
   };
 }
@@ -130,19 +144,107 @@ export class RunOrchestrator {
   private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
+  private readonly taskCoordinator: TaskCoordinator;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
     this.workspaces = [...state.workspaces];
     this.projects = [...state.projects];
     this.runs = new Map(state.runs.map((run) => [run.id, run]));
+    this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
   }
 
   static async create(deps: OrchestratorDependencies): Promise<RunOrchestrator> {
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
     await orchestrator.markActiveRunsInterrupted();
+    orchestrator.taskCoordinator.markInterruptedTasks();
+    await orchestrator.persist();
     orchestrator.startQueuedRuns();
     return orchestrator;
+  }
+
+  listTasks(): Task[] {
+    return this.taskCoordinator.listTasks();
+  }
+
+  createTask(homeProjectId: string, title: string, description: string): Promise<Task> {
+    return this.taskCoordinator.createTask(homeProjectId, title, description);
+  }
+
+  approveTask(taskId: string): Promise<Task> {
+    return this.taskCoordinator.approve(taskId);
+  }
+
+  rejectTask(taskId: string): Promise<Task> {
+    return this.taskCoordinator.reject(taskId);
+  }
+
+  requestTaskChanges(taskId: string, note: string): Promise<Task> {
+    return this.taskCoordinator.requestChanges(taskId, note);
+  }
+
+  getTaskDocuments(taskId: string): Promise<TaskDocuments> {
+    return this.taskCoordinator.getDocuments(taskId);
+  }
+
+  private createTaskHost(): TaskHost {
+    return {
+      requireProject: (projectId) => this.requireProject(projectId),
+      workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
+      startTaskRun: (spec) => this.startTaskRun(spec),
+      requireRun: (runId) => this.requireRun(runId),
+      gatherTaskRun: async (runId) => {
+        await this.gatherRun(runId);
+      },
+      removeRunWorktree: (runId) => this.removeRunWorktree(runId),
+      computeRunDiff: (runId) => this.getRunDiff(runId),
+      persist: () => this.persist(),
+      notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
+      reportError: (message, error) => this.deps.reportError(message, error),
+      now: () => this.deps.now(),
+      createId: () => this.deps.createId(),
+    };
+  }
+
+  private workspaceProjectsOf(projectId: string): Project[] {
+    const home = this.requireProject(projectId);
+    const workspace = findWorkspaceOfProject(this.workspaces, projectId);
+    if (!workspace) return [home];
+    const members = workspace.repos.map((repo) => this.requireProject(repo.projectId));
+    return [home, ...members.filter((project) => project.id !== home.id)];
+  }
+
+  private async startTaskRun(spec: TaskRunSpec): Promise<Run> {
+    const workspace = findWorkspaceOfProject(this.workspaces, spec.projectId);
+    if (workspace) await this.deps.contextFiles.assertWorkspaceContextReady(workspace);
+    const id = this.deps.createId();
+    const run = createRunRecord({
+      id,
+      projectId: spec.projectId,
+      prompt: spec.prompt,
+      worktreeName: `${spec.role}-${id}`,
+      createdAt: this.deps.now().toISOString(),
+      taskId: spec.taskId,
+      role: spec.role,
+      extraDirs: spec.extraDirs,
+    });
+    this.runs.set(id, run);
+    this.deps.notify({ notification: "run-updated", run });
+    await this.persist();
+    this.startQueuedRuns();
+    return this.requireRun(id);
+  }
+
+  private async removeRunWorktree(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    if (!run.worktreePath) return;
+    const project = this.requireProject(run.projectId);
+    try {
+      await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: run.worktreePath, worktreeName: run.worktreeName }, true);
+      this.updateRun(runId, { worktreePath: null });
+    } catch (error) {
+      this.deps.reportError(`Could not remove the worktree of run ${runId}`, error);
+    }
   }
 
   listWorkspaces(): Workspace[] {
@@ -480,7 +582,8 @@ export class RunOrchestrator {
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
-      allowedTools: agent.allowedTools,
+      allowedTools: ROLE_TOOLS[run.role] ?? agent.allowedTools,
+      addDirs: run.extraDirs,
       maxTurns: agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
       ...(agent.model ? { model: agent.model } : {}),
@@ -535,6 +638,10 @@ export class RunOrchestrator {
 
   private continueGathering(runId: string): void {
     const run = this.requireRun(runId);
+    if (run.taskId) {
+      this.taskCoordinator.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Task step after run ${runId} failed`, error));
+      return;
+    }
     if (run.resolvesRunId) {
       this.completeResolutionRun(runId).catch((error: unknown) => this.reportGatherFailure(run.resolvesRunId ?? runId, error));
       return;
@@ -572,7 +679,12 @@ export class RunOrchestrator {
   }
 
   private persist(): Promise<void> {
-    return this.deps.store.save({ workspaces: this.listWorkspaces(), projects: [...this.projects], runs: this.listRuns() });
+    return this.deps.store.save({
+      workspaces: this.listWorkspaces(),
+      projects: [...this.projects],
+      runs: this.listRuns(),
+      tasks: this.taskCoordinator.listTasks(),
+    });
   }
 
   private requireWorkspace(workspaceId: string): Workspace {

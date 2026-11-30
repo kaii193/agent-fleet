@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
-import type { DaemonNotification, WorkspaceContext } from "@agent-fleet/shared";
+import type { DaemonNotification, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
 import { ContextEditor } from "./components/ContextEditor";
 import { Modal } from "./components/Modal";
 import { NewRunForm } from "./components/NewRunForm";
+import { NewTaskForm } from "./components/NewTaskForm";
 import { RunDetail } from "./components/RunDetail";
+import { TaskDetail } from "./components/TaskDetail";
+import { TasksView } from "./components/TasksView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
 import { WorkspaceRail } from "./components/WorkspaceRail";
@@ -16,11 +19,13 @@ import { callDaemon } from "./daemon-api";
 const CLOCK_TICK_MS = 15_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Fleet"],
+  ["tasks", "Tasks"],
   ["agents", "Agents"],
 ];
 
 function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "run-updated") return { type: "run-updated", run: notification.run };
+  if (notification.notification === "task-updated") return { type: "task-updated", task: notification.task };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
 }
 
@@ -55,6 +60,8 @@ export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE);
   const [isNewRunOpen, setIsNewRunOpen] = useState(false);
   const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
+  const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
+  const closeNewTask = useCallback(() => setIsNewTaskOpen(false), []);
   const now = useNow();
 
   const reportError = useCallback((error: unknown) => {
@@ -80,6 +87,9 @@ export function App() {
     if (state.connectionStatus !== "connected") return;
     Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {}), callDaemon("getDaemonInfo", {})])
       .then(([projects, runs, daemonInfo]) => dispatch({ type: "snapshot-loaded", projects, runs, daemonInfo }))
+      .catch(reportError);
+    callDaemon("listTasks", {})
+      .then((tasks) => dispatch({ type: "tasks-loaded", tasks }))
       .catch(reportError);
     void refreshWorkspaces();
   }, [state.connectionStatus, reportError, refreshWorkspaces]);
@@ -149,6 +159,37 @@ export function App() {
 
   const stopRun = (runId: string) => runSafely(async () => dispatch({ type: "run-updated", run: await callDaemon("stopRun", { runId }) }));
 
+  const createTask = async (homeProjectId: string, title: string, description: string): Promise<boolean> => {
+    try {
+      const task = await callDaemon("createTask", { homeProjectId, title, description });
+      dispatch({ type: "task-updated", task });
+      dispatch({ type: "view-changed", view: "tasks" });
+      dispatch({ type: "task-selected", taskId: task.id });
+      setIsNewTaskOpen(false);
+      return true;
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  };
+
+  const approveTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("approveTask", { taskId }) }));
+  const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
+  const requestTaskChanges = (taskId: string, note: string) =>
+    runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
+
+  const loadTaskDocuments = useCallback(
+    async (taskId: string): Promise<TaskDocuments | null> => {
+      try {
+        return await callDaemon("getTaskDocuments", { taskId });
+      } catch (error) {
+        reportError(error);
+        return null;
+      }
+    },
+    [reportError],
+  );
+
   const loadDiff = async (runId: string): Promise<string> => {
     try {
       return (await callDaemon("getRunDiff", { runId })).diff;
@@ -184,7 +225,9 @@ export function App() {
   const editingWorkspace = state.workspaces.find((workspace) => workspace.id === state.editingContextWorkspaceId);
   const preferredProjectId = visibleGroups.length === 1 && visibleGroups[0]?.members.length === 1 ? (visibleGroups[0].members[0]?.project.id ?? null) : null;
   const title = describeBoardTitle(state.filter, visibleGroups);
-  const hasDrawer = Boolean(selectedRun || editingWorkspace);
+  const selectedTask = state.tasks.find((task) => task.id === state.selectedTaskId);
+  const visibleTasks = state.tasks.filter((task) => visibleProjectIds.has(task.homeProjectId));
+  const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
     <div className="app">
@@ -225,13 +268,23 @@ export function App() {
               </button>
             ))}
           </div>
-          <button type="button" className="primary" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setIsNewRunOpen(true)}>
-            + New run
-          </button>
+          <div className="toolbar-actions">
+            <button type="button" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setIsNewRunOpen(true)}>
+              + Quick run
+            </button>
+            <button type="button" className="primary" data-testid="open-new-task" disabled={state.projects.length === 0} onClick={() => setIsNewTaskOpen(true)}>
+              + New task
+            </button>
+          </div>
         </div>
         {isNewRunOpen && (
-          <Modal title="New run" onClose={closeNewRun}>
+          <Modal title="Quick run (one agent, no plan)" onClose={closeNewRun}>
             <NewRunForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateRun={createRun} />
+          </Modal>
+        )}
+        {isNewTaskOpen && (
+          <Modal title="New task for the agent team" onClose={closeNewTask}>
+            <NewTaskForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateTask={createTask} />
           </Modal>
         )}
         {state.noticeMessage && (
@@ -267,6 +320,13 @@ export function App() {
                   onAddRepo={addWorkspaceRepo}
                 />
               </>
+            ) : state.view === "tasks" ? (
+              <TasksView
+                tasks={visibleTasks}
+                projects={state.projects}
+                selectedTaskId={state.selectedTaskId}
+                onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
+              />
             ) : (
               <AgentsView
                 runs={visibleRuns}
@@ -279,6 +339,19 @@ export function App() {
               />
             )}
           </div>
+          {selectedTask && (
+            <TaskDetail
+              task={selectedTask}
+              projects={state.projects}
+              runs={state.runs}
+              onLoadDocuments={loadTaskDocuments}
+              onApprove={approveTask}
+              onReject={rejectTask}
+              onRequestChanges={requestTaskChanges}
+              onSelectRun={selectRun}
+              onClose={() => dispatch({ type: "task-deselected" })}
+            />
+          )}
           {editingWorkspace && (
             <ContextEditor
               workspace={editingWorkspace}

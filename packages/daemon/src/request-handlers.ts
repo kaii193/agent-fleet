@@ -18,6 +18,9 @@ const createWorkspaceSchema = z.object({ name: z.string(), rootPath: z.string().
 const addWorkspaceRepoSchema = z.object({ workspaceId: z.string(), projectId: z.string(), role: z.string(), hint: z.string() });
 const workspaceIdSchema = z.object({ workspaceId: z.string() });
 const saveWorkspaceContextSchema = z.object({ workspaceId: z.string(), content: z.string().max(MAX_WORKSPACE_CONTEXT_LENGTH) });
+const createTaskSchema = z.object({ homeProjectId: z.string(), title: z.string(), description: z.string() });
+const taskIdSchema = z.object({ taskId: z.string() });
+const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
 function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: unknown): T {
   const parsed = schema.safeParse(params);
@@ -27,6 +30,27 @@ function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: 
 
 export function createRequestHandlers(orchestrator: RunOrchestrator, requestShutdown: () => void): TypedHandlers {
   return {
+    async listTasks(params) {
+      parseParams("listTasks", noParamsSchema, params);
+      return orchestrator.listTasks();
+    },
+    async createTask(params) {
+      const { homeProjectId, title, description } = parseParams("createTask", createTaskSchema, params);
+      return orchestrator.createTask(homeProjectId, title, description);
+    },
+    async approveTask(params) {
+      return orchestrator.approveTask(parseParams("approveTask", taskIdSchema, params).taskId);
+    },
+    async rejectTask(params) {
+      return orchestrator.rejectTask(parseParams("rejectTask", taskIdSchema, params).taskId);
+    },
+    async requestTaskChanges(params) {
+      const { taskId, note } = parseParams("requestTaskChanges", taskChangesSchema, params);
+      return orchestrator.requestTaskChanges(taskId, note);
+    },
+    async getTaskDocuments(params) {
+      return orchestrator.getTaskDocuments(parseParams("getTaskDocuments", taskIdSchema, params).taskId);
+    },
     async listWorkspaces(params) {
       parseParams("listWorkspaces", noParamsSchema, params);
       return orchestrator.listWorkspaces();

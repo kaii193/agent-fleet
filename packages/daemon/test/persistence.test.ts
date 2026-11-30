@@ -7,6 +7,7 @@ import { CorruptStateError, StateStore, type DaemonState } from "../src/state-st
 
 const SAMPLE_STATE: DaemonState = {
   workspaces: [],
+  tasks: [],
   projects: [{ id: "p1", name: "demo", repoPath: "C:/repos/demo" }],
   runs: [],
 };
@@ -19,7 +20,7 @@ describe("StateStore", () => {
   it("loads an empty state when no file exists yet", async () => {
     const store = new StateStore(join(await createTempDir(), "state.json"));
 
-    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [] });
+    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [], tasks: [] });
   });
 
   it("round-trips a saved state and leaves no temporary file behind", async () => {

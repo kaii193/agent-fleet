@@ -2,6 +2,29 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "stopped
 
 export type RunMergeState = "waiting" | "resolving" | "merged" | "needs-you";
 
+export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve";
+
+export type TaskStage = "planning" | "awaiting-approval" | "developing" | "reviewing" | "done" | "failed" | "rejected";
+
+export interface Task {
+  id: string;
+  homeProjectId: string;
+  title: string;
+  description: string;
+  stage: TaskStage;
+  planRunIds: string[];
+  planPath: string | null;
+  repoOrder: string[][];
+  devRunIds: string[];
+  reviewRunId: string | null;
+  reviewPath: string | null;
+  devStepIndex: number;
+  revisionNote: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -41,4 +64,7 @@ export interface Run {
   mergeState: RunMergeState | null;
   mergeNote: string | null;
   resolvesRunId: string | null;
+  taskId: string | null;
+  role: RunRole;
+  extraDirs: string[];
 }

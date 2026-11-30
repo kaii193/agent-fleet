@@ -1,8 +1,8 @@
-import type { DaemonInfo, Project, Run, RunEvent, Workspace } from "@agent-fleet/shared";
+import type { DaemonInfo, Project, Run, RunEvent, Task, Workspace } from "@agent-fleet/shared";
 import type { DaemonConnectionStatus } from "../../ipc-contract";
 
 export type BoardFilter = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "project"; id: string };
-export type BoardView = "fleet" | "agents";
+export type BoardView = "fleet" | "tasks" | "agents";
 
 export interface ContextStatus {
   path: string;
@@ -16,6 +16,8 @@ export interface AppState {
   contextStatus: Record<string, ContextStatus>;
   projects: Project[];
   runs: Run[];
+  tasks: Task[];
+  selectedTaskId: string | null;
   filter: BoardFilter;
   view: BoardView;
   selectedRunId: string | null;
@@ -33,6 +35,10 @@ export type AppAction =
   | { type: "filter-changed"; filter: BoardFilter }
   | { type: "view-changed"; view: BoardView }
   | { type: "run-updated"; run: Run }
+  | { type: "tasks-loaded"; tasks: Task[] }
+  | { type: "task-updated"; task: Task }
+  | { type: "task-selected"; taskId: string }
+  | { type: "task-deselected" }
   | { type: "run-selected"; runId: string; events: RunEvent[] }
   | { type: "run-deselected" }
   | { type: "run-event-received"; runId: string; event: RunEvent }
@@ -50,6 +56,8 @@ export const INITIAL_APP_STATE: AppState = {
   contextStatus: {},
   projects: [],
   runs: [],
+  tasks: [],
+  selectedTaskId: null,
   filter: { kind: "all" },
   view: "fleet",
   selectedRunId: null,
@@ -85,8 +93,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, view: action.view };
     case "run-updated":
       return { ...state, runs: upsertById(state.runs, action.run) };
+    case "tasks-loaded":
+      return { ...state, tasks: action.tasks };
+    case "task-updated":
+      return { ...state, tasks: upsertById(state.tasks, action.task) };
+    case "task-selected":
+      return { ...state, selectedTaskId: action.taskId, selectedRunId: null, selectedRunEvents: [], editingContextWorkspaceId: null };
+    case "task-deselected":
+      return { ...state, selectedTaskId: null };
     case "run-selected":
-      return { ...state, selectedRunId: action.runId, selectedRunEvents: action.events, editingContextWorkspaceId: null };
+      return { ...state, selectedRunId: action.runId, selectedRunEvents: action.events, editingContextWorkspaceId: null, selectedTaskId: null };
     case "run-deselected":
       return { ...state, selectedRunId: null, selectedRunEvents: [] };
     case "run-event-received":

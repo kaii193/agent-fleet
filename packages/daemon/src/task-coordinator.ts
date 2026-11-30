@@ -1,0 +1,353 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Project, Run, RunRole, Task, TaskDocument, TaskDocuments } from "@agent-fleet/shared";
+import { z } from "zod";
+
+export class TaskError extends Error {
+  override name = "TaskError";
+}
+
+export interface TaskRunSpec {
+  taskId: string;
+  role: Extract<RunRole, "plan" | "dev" | "review">;
+  projectId: string;
+  prompt: string;
+  extraDirs: string[];
+}
+
+export interface TaskHost {
+  requireProject(projectId: string): Project;
+  workspaceProjectsOf(projectId: string): Project[];
+  startTaskRun(spec: TaskRunSpec): Promise<Run>;
+  requireRun(runId: string): Run;
+  gatherTaskRun(runId: string): Promise<void>;
+  removeRunWorktree(runId: string): Promise<void>;
+  computeRunDiff(runId: string): Promise<string>;
+  persist(): Promise<void>;
+  notifyTask(task: Task): void;
+  reportError(message: string, error: unknown): void;
+  now(): Date;
+  createId(): string;
+}
+
+const MAX_TITLE_LENGTH = 200;
+const MAX_DESCRIPTION_LENGTH = 20_000;
+const PLAN_FILE = "plan.md";
+const ORDER_FILE = "order.json";
+const REVIEW_FILE = "review.md";
+const DIFF_DIRECTORY = "diffs";
+
+const orderSchema = z.object({ order: z.array(z.array(z.string().min(1)).min(1)).min(1) });
+
+function isFileNotFound(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+async function readOptional(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (isFileNotFound(error)) return null;
+    throw error;
+  }
+}
+
+function describeRepositories(projects: readonly Project[]): string {
+  return projects.map((project) => `- ${project.name}: ${project.repoPath}`).join("\n");
+}
+
+export class TaskCoordinator {
+  private readonly host: TaskHost;
+  private readonly tasksRoot: string;
+  private readonly tasks: Map<string, Task>;
+
+  constructor(host: TaskHost, tasksRoot: string, tasks: readonly Task[]) {
+    this.host = host;
+    this.tasksRoot = tasksRoot;
+    this.tasks = new Map(tasks.map((task) => [task.id, task]));
+  }
+
+  listTasks(): Task[] {
+    return [...this.tasks.values()];
+  }
+
+  markInterruptedTasks(): void {
+    for (const task of this.tasks.values()) {
+      const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
+      const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
+        .filter((runId) => runId.length > 0)
+        .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
+      if (isWaitingOnAgent && !hasActiveRun) this.fail(task.id, "The daemon restarted while this task was in progress");
+    }
+  }
+
+  async createTask(homeProjectId: string, title: string, description: string): Promise<Task> {
+    this.host.requireProject(homeProjectId);
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) throw new TaskError("A task needs a title");
+    if (trimmedTitle.length > MAX_TITLE_LENGTH) throw new TaskError(`Task titles are limited to ${MAX_TITLE_LENGTH} characters`);
+    if (description.length > MAX_DESCRIPTION_LENGTH) throw new TaskError(`Task descriptions are limited to ${MAX_DESCRIPTION_LENGTH} characters`);
+
+    const createdAt = this.host.now().toISOString();
+    const task: Task = {
+      id: this.host.createId(),
+      homeProjectId,
+      title: trimmedTitle,
+      description: description.trim(),
+      stage: "planning",
+      planRunIds: [],
+      planPath: null,
+      repoOrder: [],
+      devRunIds: [],
+      devStepIndex: 0,
+      reviewRunId: null,
+      reviewPath: null,
+      revisionNote: null,
+      failureReason: null,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    this.tasks.set(task.id, task);
+    await mkdir(this.taskDirectory(task.id), { recursive: true });
+    await this.startPlanning(task.id);
+    return this.requireTask(task.id);
+  }
+
+  async approve(taskId: string): Promise<Task> {
+    const task = this.requireStage(taskId, "awaiting-approval");
+    this.update(task.id, { stage: "developing", devStepIndex: 0 });
+    await this.startDevStep(task.id);
+    return this.requireTask(task.id);
+  }
+
+  async reject(taskId: string): Promise<Task> {
+    this.requireStage(taskId, "awaiting-approval");
+    this.update(taskId, { stage: "rejected" });
+    await this.removePlanWorktrees(taskId);
+    await this.host.persist();
+    return this.requireTask(taskId);
+  }
+
+  async requestChanges(taskId: string, note: string): Promise<Task> {
+    this.requireStage(taskId, "awaiting-approval");
+    if (!note.trim()) throw new TaskError("Say what should change in the plan");
+    this.update(taskId, { stage: "planning", revisionNote: note.trim() });
+    await this.startPlanning(taskId);
+    return this.requireTask(taskId);
+  }
+
+  async getDocuments(taskId: string): Promise<TaskDocuments> {
+    const task = this.requireTask(taskId);
+    return { plan: await this.readDocument(task.planPath), review: await this.readDocument(task.reviewPath) };
+  }
+
+  async onRunFinished(run: Run): Promise<void> {
+    if (!run.taskId) return;
+    const task = this.tasks.get(run.taskId);
+    if (!task) return;
+    if (run.status !== "succeeded") {
+      this.fail(task.id, `The ${run.role} run ${run.id.slice(0, 8)} ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`);
+      await this.host.persist();
+      return;
+    }
+    if (run.role === "plan") await this.finishPlanning(task.id);
+    if (run.role === "dev") await this.continueDevelopment(task.id);
+    if (run.role === "review") await this.finishReview(task.id);
+  }
+
+  private async startPlanning(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const home = this.host.requireProject(task.homeProjectId);
+    const repositories = this.host.workspaceProjectsOf(home.id);
+    const others = repositories.filter((project) => project.id !== home.id);
+    const directory = this.taskDirectory(taskId);
+    const previousPlan = task.planPath ? `\nRevise the existing plan at ${task.planPath}; the user asked for these changes:\n${task.revisionNote ?? ""}\n` : "";
+
+    const prompt = [
+      `You are the planner for agent-fleet task "${task.title}".`,
+      task.description ? `\nTask description:\n${task.description}\n` : "",
+      previousPlan,
+      "Use the gf-planning skill to plan this task. You run unattended: never ask questions; put anything unclear under Open Questions.",
+      `Write the overview to exactly ${join(directory, PLAN_FILE)} (this replaces the skill's default location).`,
+      `Then write ${join(directory, ORDER_FILE)} as JSON {"order": [["repo-name", ...], ...]}: the repositories that need changes, in the order they must change; repositories in the same inner list can change at the same time.`,
+      `Use only these repository names (the first is the current directory):\n${describeRepositories([home, ...others])}`,
+      "Do not change any code.",
+    ].join("\n");
+
+    const run = await this.host.startTaskRun({
+      taskId,
+      role: "plan",
+      projectId: home.id,
+      prompt,
+      extraDirs: [directory, ...others.map((project) => project.repoPath)],
+    });
+    this.update(taskId, { planRunIds: [...task.planRunIds, run.id], planPath: null, repoOrder: [] });
+    await this.host.persist();
+  }
+
+  private async finishPlanning(taskId: string): Promise<void> {
+    const directory = this.taskDirectory(taskId);
+    const planPath = join(directory, PLAN_FILE);
+    const plan = await readOptional(planPath);
+    if (!plan?.trim()) {
+      this.fail(taskId, `The planner did not write ${planPath}`);
+      await this.host.persist();
+      return;
+    }
+    const order = this.parseOrder(taskId, await readOptional(join(directory, ORDER_FILE)));
+    if (!order) {
+      await this.host.persist();
+      return;
+    }
+    this.update(taskId, { stage: "awaiting-approval", planPath, repoOrder: order });
+    await this.host.persist();
+  }
+
+  private parseOrder(taskId: string, text: string | null): string[][] | null {
+    const task = this.requireTask(taskId);
+    const allowed = new Map(this.host.workspaceProjectsOf(task.homeProjectId).map((project) => [project.name.toLowerCase(), project.id]));
+    if (!text) {
+      this.fail(taskId, "The planner did not write the repository order");
+      return null;
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      this.fail(taskId, "The repository order is not valid JSON");
+      return null;
+    }
+    const parsed = orderSchema.safeParse(json);
+    if (!parsed.success) {
+      this.fail(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
+      return null;
+    }
+    const unknownNames = parsed.data.order.flat().filter((name) => !allowed.has(name.toLowerCase()));
+    if (unknownNames.length > 0) {
+      this.fail(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
+      return null;
+    }
+    const seen = new Set<string>();
+    return parsed.data.order
+      .map((step) => step.map((name) => allowed.get(name.toLowerCase()) ?? "").filter((id) => !seen.has(id) && seen.add(id)))
+      .filter((step) => step.length > 0);
+  }
+
+  private async startDevStep(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const step = task.repoOrder[task.devStepIndex];
+    if (!step) {
+      await this.startReview(taskId);
+      return;
+    }
+    const earlierWorktrees = task.devRunIds
+      .map((runId) => this.host.requireRun(runId).worktreePath)
+      .filter((path): path is string => path !== null);
+    const directory = this.taskDirectory(taskId);
+    const startedIds: string[] = [];
+    for (const projectId of step) {
+      const project = this.host.requireProject(projectId);
+      const prompt = [
+        `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}.`,
+        `The user reviewed and approved the plan at ${task.planPath ?? join(directory, PLAN_FILE)} in agent-fleet; treat it as approved even though its status is not ready-for-dev.`,
+        `Use the gf-dev-from-plan skill with plan_path=${task.planPath ?? join(directory, PLAN_FILE)}. Implement only the tasks that belong to ${project.name}; other repositories are handled by other agents.`,
+        earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
+        "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
+        "Do not try to run git; agent-fleet commits and gathers your work.",
+      ].join("\n");
+      const run = await this.host.startTaskRun({ taskId, role: "dev", projectId, prompt, extraDirs: [directory, ...earlierWorktrees] });
+      startedIds.push(run.id);
+    }
+    this.update(taskId, { devRunIds: [...this.requireTask(taskId).devRunIds, ...startedIds] });
+    await this.host.persist();
+  }
+
+  private async continueDevelopment(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const stepSize = task.repoOrder[task.devStepIndex]?.length ?? 0;
+    const currentStepRuns = task.devRunIds.slice(-stepSize).map((runId) => this.host.requireRun(runId));
+    if (!currentStepRuns.every((run) => run.status === "succeeded")) return;
+    this.update(taskId, { devStepIndex: task.devStepIndex + 1 });
+    await this.startDevStep(taskId);
+  }
+
+  private async startReview(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const directory = this.taskDirectory(taskId);
+    const diffDirectory = join(directory, DIFF_DIRECTORY);
+    await mkdir(diffDirectory, { recursive: true });
+    const diffPaths: string[] = [];
+    for (const runId of task.devRunIds) {
+      const run = this.host.requireRun(runId);
+      const project = this.host.requireProject(run.projectId);
+      const diffPath = join(diffDirectory, `${project.name}.diff`);
+      await writeFile(diffPath, await this.host.computeRunDiff(runId), "utf8");
+      diffPaths.push(diffPath);
+    }
+    const reviewPath = join(directory, REVIEW_FILE);
+    const prompt = [
+      `You are the reviewer for agent-fleet task "${task.title}".`,
+      `The approved plan is ${task.planPath ?? ""}. The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
+      "Review the diffs with the gf-review-edge-case-hunter, gf-review-verification-gap and gf-review-adversarial-general skills, then check that the repositories still agree with each other (API contracts, shared types, env keys).",
+      `Write your report to exactly ${reviewPath} with three sections: Blocking, Non-blocking, Cross-repository. Name file and line for every finding.`,
+      "Do not change any code. You run unattended: never ask questions.",
+    ].join("\n");
+    const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
+    const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, prompt, extraDirs: [directory, ...devWorktrees] });
+    this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null });
+    await this.host.persist();
+  }
+
+  private async finishReview(taskId: string): Promise<void> {
+    const reviewPath = join(this.taskDirectory(taskId), REVIEW_FILE);
+    const review = await readOptional(reviewPath);
+    this.update(taskId, { stage: "done", reviewPath: review?.trim() ? reviewPath : null });
+    await this.host.persist();
+
+    const task = this.requireTask(taskId);
+    for (const runId of task.devRunIds) {
+      await this.host.gatherTaskRun(runId).catch((error: unknown) => this.host.reportError(`Gathering dev run ${runId} of task ${taskId} failed`, error));
+    }
+    await this.removePlanWorktrees(taskId);
+    if (task.reviewRunId) await this.host.removeRunWorktree(task.reviewRunId);
+    await this.host.persist();
+  }
+
+  private async removePlanWorktrees(taskId: string): Promise<void> {
+    for (const runId of this.requireTask(taskId).planRunIds) await this.host.removeRunWorktree(runId);
+  }
+
+  private async readDocument(path: string | null): Promise<TaskDocument | null> {
+    if (!path) return null;
+    const content = await readOptional(path);
+    return content === null ? null : { path, content };
+  }
+
+  private taskDirectory(taskId: string): string {
+    return join(this.tasksRoot, taskId);
+  }
+
+  private fail(taskId: string, reason: string): void {
+    this.update(taskId, { stage: "failed", failureReason: reason });
+  }
+
+  private update(taskId: string, patch: Partial<Task>): Task {
+    const next: Task = { ...this.requireTask(taskId), ...patch, updatedAt: this.host.now().toISOString() };
+    this.tasks.set(taskId, next);
+    this.host.notifyTask(next);
+    return next;
+  }
+
+  private requireTask(taskId: string): Task {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new TaskError(`Task ${taskId} does not exist`);
+    return task;
+  }
+
+  private requireStage(taskId: string, stage: Task["stage"]): Task {
+    const task = this.requireTask(taskId);
+    if (task.stage !== stage) throw new TaskError(`Task ${taskId} is ${task.stage}, not ${stage}`);
+    return task;
+  }
+}

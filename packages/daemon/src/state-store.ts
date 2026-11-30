@@ -1,12 +1,13 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { Project, Run, Workspace } from "@agent-fleet/shared";
+import type { Project, Run, Task, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
   workspaces: Workspace[];
   projects: Project[];
   runs: Run[];
+  tasks: Task[];
 }
 
 export class CorruptStateError extends Error {
@@ -35,6 +36,9 @@ const runSchema = z.object({
   mergeState: z.enum(["waiting", "resolving", "merged", "needs-you"]).nullable().default(null),
   mergeNote: z.string().nullable().default(null),
   resolvesRunId: z.string().nullable().default(null),
+  taskId: z.string().nullable().default(null),
+  role: z.enum(["adhoc", "plan", "dev", "review", "resolve"]).default("adhoc"),
+  extraDirs: z.array(z.string()).default([]),
 });
 
 const workspaceSchema = z.object({
@@ -44,13 +48,33 @@ const workspaceSchema = z.object({
   repos: z.array(z.object({ projectId: z.string(), role: z.string(), hint: z.string() })),
 });
 
+const taskSchema = z.object({
+  id: z.string(),
+  homeProjectId: z.string(),
+  title: z.string(),
+  description: z.string(),
+  stage: z.enum(["planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"]),
+  planRunIds: z.array(z.string()),
+  planPath: z.string().nullable(),
+  repoOrder: z.array(z.array(z.string())),
+  devRunIds: z.array(z.string()),
+  devStepIndex: z.number(),
+  reviewRunId: z.string().nullable(),
+  reviewPath: z.string().nullable(),
+  revisionNote: z.string().nullable(),
+  failureReason: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
 const stateSchema = z.object({
+  tasks: z.array(taskSchema).default([]),
   workspaces: z.array(workspaceSchema).default([]),
   projects: z.array(projectSchema),
   runs: z.array(runSchema),
 });
 
-const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [] };
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [] };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

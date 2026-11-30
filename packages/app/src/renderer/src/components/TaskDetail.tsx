@@ -1,0 +1,131 @@
+import { useEffect, useState } from "react";
+import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
+import { StatusBadge } from "./StatusBadge";
+import { TaskStageBadge } from "./TasksView";
+
+interface TaskDetailProps {
+  task: Task;
+  projects: readonly Project[];
+  runs: readonly Run[];
+  onLoadDocuments: (taskId: string) => Promise<TaskDocuments | null>;
+  onApprove: (taskId: string) => Promise<void>;
+  onReject: (taskId: string) => Promise<void>;
+  onRequestChanges: (taskId: string, note: string) => Promise<void>;
+  onSelectRun: (runId: string) => void;
+  onClose: () => void;
+}
+
+export function TaskDetail(props: TaskDetailProps) {
+  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onRequestChanges, onSelectRun, onClose } = props;
+  const [documents, setDocuments] = useState<TaskDocuments | null>(null);
+  const [note, setNote] = useState("");
+  const [isBusy, setIsBusy] = useState(false);
+  const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
+  const taskRuns = runs.filter((run) => run.taskId === task.id).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+
+  useEffect(() => {
+    let isCurrent = true;
+    onLoadDocuments(task.id).then((loaded) => {
+      if (isCurrent) setDocuments(loaded);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [task.id, task.stage, task.planPath, task.reviewPath, onLoadDocuments]);
+
+  const act = async (action: () => Promise<void>) => {
+    setIsBusy(true);
+    await action();
+    setIsBusy(false);
+  };
+
+  return (
+    <aside className="drawer task-detail" data-testid="task-detail" data-task-id={task.id}>
+      <div className="drawer-top">
+        <TaskStageBadge stage={task.stage} />
+        <button type="button" className="ghost" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      <h3 className="task-title">{task.title}</h3>
+      {task.description && <p className="drawer-prompt">{task.description}</p>}
+      {task.failureReason && <p className="failure">{task.failureReason}</p>}
+
+      {task.repoOrder.length > 0 && (
+        <>
+          <h3 className="section-title">Order of work</h3>
+          <ol className="repo-order">
+            {task.repoOrder.map((step, index) => (
+              <li key={index} className={task.stage === "developing" && index === task.devStepIndex ? "current" : undefined}>
+                {step.map(projectName).join(" + ")}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+
+      {task.stage === "awaiting-approval" && (
+        <div className="approval" data-testid="task-approval">
+          <div className="actions">
+            <button type="button" className="primary" data-testid="approve-task-button" disabled={isBusy} onClick={() => act(() => onApprove(task.id))}>
+              Approve plan
+            </button>
+            <button type="button" data-testid="reject-task-button" disabled={isBusy} onClick={() => act(() => onReject(task.id))}>
+              Reject
+            </button>
+          </div>
+          <textarea data-testid="task-changes-input" rows={3} placeholder="What should change in the plan?" value={note} onChange={(event) => setNote(event.target.value)} />
+          <button
+            type="button"
+            data-testid="request-changes-button"
+            disabled={isBusy || !note.trim()}
+            onClick={() =>
+              act(async () => {
+                await onRequestChanges(task.id, note);
+                setNote("");
+              })
+            }
+          >
+            Request changes
+          </button>
+        </div>
+      )}
+
+      {taskRuns.length > 0 && (
+        <>
+          <h3 className="section-title">Agents on this task</h3>
+          <ul className="task-runs">
+            {taskRuns.map((run) => (
+              <li key={run.id}>
+                <button type="button" className="task-run" onClick={() => onSelectRun(run.id)}>
+                  <span className="role-tag">{run.role}</span>
+                  <span>{projectName(run.projectId)}</span>
+                  <StatusBadge status={run.status} />
+                  <span className="muted clamp-2">{run.mergeNote ?? run.lastActivity ?? ""}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {documents?.review && (
+        <>
+          <h3 className="section-title">Review</h3>
+          <pre className="document" data-testid="task-review">
+            {documents.review.content}
+          </pre>
+        </>
+      )}
+      {documents?.plan && (
+        <>
+          <h3 className="section-title">Plan</h3>
+          <p className="muted wrap">{documents.plan.path}</p>
+          <pre className="document" data-testid="task-plan">
+            {documents.plan.content}
+          </pre>
+        </>
+      )}
+    </aside>
+  );
+}

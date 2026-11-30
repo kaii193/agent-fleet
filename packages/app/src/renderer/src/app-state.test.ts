@@ -23,6 +23,9 @@ function makeRun(overrides: Partial<Run>): Run {
     mergeState: null,
     mergeNote: null,
     resolvesRunId: null,
+    taskId: null,
+    role: "adhoc",
+    extraDirs: [],
     ...overrides,
   };
 }

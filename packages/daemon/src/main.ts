@@ -83,6 +83,7 @@ async function startDaemon(): Promise<void> {
     gather: systemGatherGit,
     autoGather: config.autoGather,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
+    tasksRoot: join(config.dataDir, "tasks"),
     agent: config.agent,
     maxConcurrentRuns: config.maxConcurrentRuns,
     notify,

@@ -21,7 +21,7 @@ const responseSchema = z.union([
   z.object({ id: z.number(), ok: z.literal(false), error: z.string() }),
 ]);
 
-const notificationSchema = z.object({ notification: z.enum(["run-updated", "run-event"]) }).loose();
+const notificationSchema = z.object({ notification: z.enum(["run-updated", "run-event", "task-updated"]) }).loose();
 
 export interface DaemonClientCallbacks {
   onNotification: (notification: DaemonNotification) => void;

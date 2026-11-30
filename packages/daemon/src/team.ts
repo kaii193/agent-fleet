@@ -26,7 +26,7 @@ export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workfl
   const agents: AgentProfile[] = [
     { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "", projectIds: [] },
     { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "", projectIds: [] },
-    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["review-diff"], instructions: "", projectIds: [] },
+    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["gf-review-diff"], instructions: "", projectIds: [] },
   ];
   const workflows: Workflow[] = [
     {

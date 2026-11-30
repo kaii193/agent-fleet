@@ -7,7 +7,7 @@ import { isDaemonListening, requestDaemon } from "../lib/daemon-client.mjs";
 const WORK = join(tmpdir(), "agent-fleet-binding-check");
 const PIPE = `\\\\.\\pipe\\agent-fleet-binding-${userInfo().username}`;
 const DAEMON_MAIN = resolve(import.meta.dirname, "..", "..", "packages", "daemon", "src", "main.ts");
-const SHARED_SKILL = "write-requirement";
+const SHARED_SKILL = "gf-write-requirement";
 const env = {
   ...process.env,
   AGENT_FLEET_DATA_DIR: join(WORK, "data"),

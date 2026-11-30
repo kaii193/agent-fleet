@@ -25,6 +25,7 @@ const env = {
   AGENT_FLEET_MODEL: process.env.AGENT_FLEET_E2E_MODEL ?? "sonnet",
   AGENT_FLEET_MAX_TURNS: "12",
   AGENT_FLEET_MAX_BUDGET_USD: "1",
+  AGENT_FLEET_AUTO_GATHER: "0",
 };
 
 const LONG_PROMPT =

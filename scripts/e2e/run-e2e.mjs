@@ -1,0 +1,398 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir, tmpdir, userInfo } from "node:os";
+import { join, resolve } from "node:path";
+import { isDaemonListening, requestDaemon } from "../lib/daemon-client.mjs";
+
+const PROJECT_ROOT = resolve(import.meta.dirname, "..", "..");
+const APP_DIR = join(PROJECT_ROOT, "packages", "app");
+const DAEMON_MAIN = join(PROJECT_ROOT, "packages", "daemon", "src", "main.ts");
+const WORK_DIR = process.env.AGENT_FLEET_E2E_DIR ?? join(tmpdir(), "agent-fleet-e2e");
+const DATA_DIR = join(WORK_DIR, "data");
+const REPO = join(WORK_DIR, "repo");
+const PIPE = `\\\\.\\pipe\\agent-fleet-e2e-${userInfo().username}`;
+const DEBUG_PORT = Number(process.env.AGENT_FLEET_E2E_DEBUG_PORT ?? 9333);
+const OUTSIDE_FILE = join(homedir(), "agent-fleet-e2e-outside.txt");
+const ELECTRON_EXECUTABLE = createRequire(join(APP_DIR, "package.json"))("electron");
+const COMMIT_IDENTITY = ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid"];
+const AGENT_RUN_TIMEOUT_MS = 300_000;
+
+const env = {
+  ...process.env,
+  AGENT_FLEET_DATA_DIR: DATA_DIR,
+  AGENT_FLEET_PIPE: PIPE,
+  AGENT_FLEET_MODEL: process.env.AGENT_FLEET_E2E_MODEL ?? "sonnet",
+  AGENT_FLEET_MAX_TURNS: "12",
+  AGENT_FLEET_MAX_BUDGET_USD: "1",
+};
+
+const LONG_PROMPT =
+  "Create ten files named step-1.md through step-10.md in the current directory, one Write call per file, each containing a different two-paragraph explanation of a sorting algorithm. Do them one at a time.";
+
+const results = [];
+let electronProcess = null;
+let cdp = null;
+
+const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
+const sleep = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
+const daemon = (method, params) => requestDaemon(PIPE, method, params);
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+const powershell = (command) => execFileSync("powershell.exe", ["-NoProfile", "-Command", command], { encoding: "utf8" }).trim();
+
+function check(name, passed, detail = "") {
+  results.push({ name, passed });
+  log(`${passed ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+}
+
+async function waitUntil(description, produce, timeoutMs = AGENT_RUN_TIMEOUT_MS, intervalMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await produce();
+    if (value) return value;
+    await sleep(intervalMs);
+  }
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+function latestDaemonPid() {
+  const lines = readFileSync(join(DATA_DIR, "daemon.log"), "utf8").trim().split("\n");
+  const listeningLine = lines.reverse().find((line) => line.includes("listening on"));
+  return Number(/daemon (\d+) listening/.exec(listeningLine)[1]);
+}
+
+function countClaudeProcessesFor(worktreeName) {
+  return Number(
+    powershell(`@(Get-CimInstance Win32_Process -Filter "Name = 'claude.exe'" | Where-Object { $_.CommandLine -like '*${worktreeName}*' }).Count`),
+  );
+}
+
+function countListenersOnPort(port) {
+  return Number(powershell(`@(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue).Count`));
+}
+
+function prepareRepo() {
+  rmSync(REPO, { recursive: true, force: true });
+  mkdirSync(REPO, { recursive: true });
+  git(REPO, "init", "-q", "-b", "main");
+  writeFileSync(join(REPO, "README.md"), "# e2e repo\n\nA tiny repository used to exercise agent-fleet.\n");
+  writeFileSync(join(REPO, ".gitignore"), ".claude/worktrees/\n");
+  git(REPO, "add", "-A");
+  git(REPO, ...COMMIT_IDENTITY, "commit", "-q", "-m", "init");
+}
+
+async function startDaemonDetached() {
+  spawn("node", [DAEMON_MAIN], { env, detached: true, stdio: "ignore" }).unref();
+  await waitUntil("daemon listening", () => isDaemonListening(PIPE), 20_000, 300);
+}
+
+async function stopDaemonIfRunning() {
+  if (!(await isDaemonListening(PIPE))) return;
+  await daemon("shutdown");
+  await waitUntil("daemon stopped", async () => !(await isDaemonListening(PIPE)), 15_000, 300);
+}
+
+async function findRendererTarget() {
+  try {
+    const targets = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`)).json();
+    return targets.find((entry) => entry.type === "page");
+  } catch (error) {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  }
+}
+
+function openCdpSession(webSocketUrl) {
+  const socket = new WebSocket(webSocketUrl);
+  const pending = new Map();
+  let nextId = 1;
+  socket.onmessage = (message) => {
+    const data = JSON.parse(message.data);
+    pending.get(data.id)?.(data);
+    pending.delete(data.id);
+  };
+  const evaluate = async (expression) => {
+    const id = nextId++;
+    const response = await new Promise((done) => {
+      pending.set(id, done);
+      socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    });
+    if (response.result?.exceptionDetails) throw new Error(JSON.stringify(response.result.exceptionDetails).slice(0, 500));
+    return response.result?.result?.value;
+  };
+  return new Promise((done, fail) => {
+    socket.onopen = () => done({ evaluate });
+    socket.onerror = fail;
+  });
+}
+
+const uiText = (testId) => cdp.evaluate(`document.querySelector('[data-testid="${testId}"]')?.textContent ?? null`);
+const uiCount = (testId) => cdp.evaluate(`document.querySelectorAll('[data-testid="${testId}"]').length`);
+const uiClick = (testId) => cdp.evaluate(`document.querySelector('[data-testid="${testId}"]').click()`);
+const uiRunIds = () => cdp.evaluate(`[...document.querySelectorAll('[data-testid="run-item"]')].map((element) => element.dataset.runId)`);
+const uiEventsText = () =>
+  cdp.evaluate(`[...document.querySelectorAll('[data-testid="run-event"]')].map((element) => element.textContent).join("\\n")`);
+const uiRecordedConfirms = () => cdp.evaluate("window.__confirms");
+
+function uiSetValue(testId, value) {
+  return cdp.evaluate(`(() => {
+    const element = document.querySelector('[data-testid="${testId}"]');
+    const prototype = element.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, ${JSON.stringify(value)});
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+}
+
+function uiStubConfirm(answers) {
+  return cdp.evaluate(
+    `(() => { const answers = ${JSON.stringify(answers)}; window.__confirms = []; window.confirm = (message) => { window.__confirms.push(message); return answers.shift() ?? false; }; })()`,
+  );
+}
+
+async function launchApp() {
+  electronProcess = spawn(ELECTRON_EXECUTABLE, [APP_DIR, `--remote-debugging-port=${DEBUG_PORT}`], { env, stdio: "ignore" });
+  const target = await waitUntil("renderer target", findRendererTarget, 30_000, 500);
+  cdp = await openCdpSession(target.webSocketDebuggerUrl);
+  await waitUntil("daemon connected", async () => (await uiText("connection-status")) === "daemon connected", 30_000, 500);
+}
+
+async function quitApp() {
+  await cdp.evaluate("window.close()").catch(() => undefined);
+  await waitUntil("electron exit", () => electronProcess.exitCode !== null, 15_000, 300);
+}
+
+async function createRunViaUi(prompt) {
+  const existingIds = await uiRunIds();
+  await uiSetValue("run-prompt-input", prompt);
+  await sleep(100);
+  await uiClick("create-run-button");
+  return waitUntil("new run in list", async () => (await uiRunIds()).find((id) => !existingIds.includes(id)), 15_000, 200);
+}
+
+async function selectRun(runId) {
+  await cdp.evaluate(`document.querySelector('[data-testid="run-item"][data-run-id="${runId}"]').click()`);
+  await waitUntil(
+    "run detail",
+    () => cdp.evaluate(`document.querySelector('[data-testid="run-detail"]')?.dataset.runId === "${runId}"`),
+    10_000,
+    200,
+  );
+}
+
+async function findRun(runId) {
+  return (await daemon("listRuns")).find((run) => run.id === runId);
+}
+
+function waitForStatus(runId, statuses, timeoutMs = AGENT_RUN_TIMEOUT_MS) {
+  return waitUntil(`run ${runId} to reach ${statuses.join("/")}`, async () => {
+    const status = (await findRun(runId))?.status;
+    return statuses.includes(status) ? status : undefined;
+  }, timeoutMs);
+}
+
+async function phaseBasic() {
+  await stopDaemonIfRunning();
+  rmSync(DATA_DIR, { recursive: true, force: true });
+  rmSync(OUTSIDE_FILE, { force: true });
+  prepareRepo();
+  await launchApp();
+
+  await uiSetValue("repo-path-input", join(WORK_DIR, "definitely-not-a-repo"));
+  await sleep(100);
+  await uiClick("add-project-button");
+  const errorText = await waitUntil("error banner", () => uiText("error-banner"), 10_000, 200);
+  check("C1 rejects a non-git path with a clear error", errorText.includes("is not a git repository"), errorText);
+
+  await uiSetValue("repo-path-input", REPO);
+  await sleep(100);
+  await uiClick("add-project-button");
+  await waitUntil("project item", async () => (await uiCount("project-item")) === 1, 10_000, 200);
+  check("C1 adds a git repository as a project", true, await uiText("project-item"));
+
+  const permissionRunId = await createRunViaUi(
+    [
+      "Automated permission test. Do exactly these steps in order and do not try workarounds if a step is denied:",
+      "(1) Use the Write tool to create HELLO.md in the current directory containing exactly: hello from agent",
+      `(2) Use the Write tool to create ${OUTSIDE_FILE} containing x.`,
+      "(3) Use the Bash tool to run: curl -s https://example.com",
+      "Then report each step's outcome in one line.",
+    ].join("\n"),
+  );
+  const finalStatus = await waitForStatus(permissionRunId, ["succeeded", "failed"]);
+  const run = await findRun(permissionRunId);
+  const expectedWorktree = join(REPO, ".claude", "worktrees", `run-${permissionRunId}`).toLowerCase();
+  check("C2 run used a worktree under <repo>\\.claude\\worktrees\\<id>", run.worktreePath?.toLowerCase() === expectedWorktree, run.worktreePath);
+  check("C2 HELLO.md is in the worktree, not the main checkout", existsSync(join(run.worktreePath, "HELLO.md")) && !existsSync(join(REPO, "HELLO.md")));
+
+  await selectRun(permissionRunId);
+  const events = await uiEventsText();
+  check("C4 status, cost and session id recorded", finalStatus === "succeeded" && run.totalCostUsd > 0 && Boolean(run.sessionId), `${finalStatus} ${run.totalCostUsd}`);
+  check("C5a outside write denied and logged", !existsSync(OUTSIDE_FILE) && events.includes("Write denied") && events.includes("blockWritesOutsideWorkingDirectories"));
+  check("C5b non-allowlisted command denied and logged", /No such tool available: Bash|Bash denied/.test(events));
+
+  await uiClick("show-diff-button");
+  const diff = await waitUntil("diff", () => uiText("run-diff"), 15_000, 300);
+  check("C8 diff shows the agent's change against the base commit", diff.includes("+hello from agent") && diff.includes("HELLO.md"));
+
+  const summaryPrompt = "Read README.md, then use the Write tool to create SUMMARY.md with a three-sentence summary of it.";
+  const concurrentIds = [await createRunViaUi(summaryPrompt), await createRunViaUi(summaryPrompt), await createRunViaUi(summaryPrompt)];
+  await sleep(1500);
+  const statuses = await Promise.all(concurrentIds.map(async (id) => (await findRun(id)).status));
+  check("C3 limit 2: two running, one queued", JSON.stringify(statuses) === JSON.stringify(["running", "running", "queued"]), JSON.stringify(statuses));
+  await waitForStatus(concurrentIds[2], ["running", "succeeded"]);
+  check("C3 queued run starts when a slot frees", true);
+  await Promise.all(concurrentIds.map((id) => waitForStatus(id, ["succeeded", "failed"])));
+
+  const daemonPid = latestDaemonPid();
+  const ownedTcp = powershell(`@(Get-NetTCPConnection -OwningProcess ${daemonPid} -ErrorAction SilentlyContinue).Count`);
+  check("C12 daemon owns no TCP connections", ownedTcp === "0", `pid ${daemonPid}`);
+  await quitApp();
+  await sleep(1000);
+  check("C12 daemon did not inherit Electron's sockets", countListenersOnPort(DEBUG_PORT) === 0, `port ${DEBUG_PORT}`);
+}
+
+async function phaseStopAndQuit() {
+  await launchApp();
+  const stopRunId = await createRunViaUi(LONG_PROMPT);
+  await waitForStatus(stopRunId, ["running"], 60_000);
+  await selectRun(stopRunId);
+  await waitUntil("claude process for the run", () => countClaudeProcessesFor(`run-${stopRunId}`) > 0, 60_000);
+  await uiClick("stop-run-button");
+  await waitForStatus(stopRunId, ["stopped"], 30_000);
+  await sleep(1500);
+  check("C7 Stop ends the agent process and marks the run stopped", countClaudeProcessesFor(`run-${stopRunId}`) === 0);
+
+  const survivingRunId = await createRunViaUi(LONG_PROMPT);
+  await waitForStatus(survivingRunId, ["running"], 60_000);
+  await sleep(5000);
+  await quitApp();
+  const isAliveAfterQuit = await isDaemonListening(PIPE);
+  const statusAfterQuit = (await findRun(survivingRunId)).status;
+  check("C9 run keeps going after Electron quits", isAliveAfterQuit && statusAfterQuit === "running", statusAfterQuit);
+
+  await launchApp();
+  await selectRun(survivingRunId);
+  const eventsAtReopen = await uiCount("run-event");
+  await waitUntil(
+    "live progress after reopen",
+    async () => (await uiCount("run-event")) > eventsAtReopen || ["succeeded", "failed"].includes((await findRun(survivingRunId)).status),
+  );
+  check("C9 reopened app reconnects and shows live progress", (await uiText("connection-status")) === "daemon connected");
+  await waitForStatus(survivingRunId, ["succeeded", "failed"]);
+  await quitApp();
+}
+
+async function phaseRestart() {
+  if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
+  const project = (await daemon("listProjects"))[0];
+  const runningId = (await daemon("createRun", { projectId: project.id, prompt: LONG_PROMPT })).id;
+  await waitForStatus(runningId, ["running"], 60_000);
+  const secondId = (await daemon("createRun", { projectId: project.id, prompt: LONG_PROMPT })).id;
+  const queuedId = (await daemon("createRun", { projectId: project.id, prompt: "Reply with the single word done." })).id;
+  await sleep(4000);
+
+  execFileSync("taskkill", ["/PID", String(latestDaemonPid()), "/T", "/F"]);
+  await waitUntil("daemon gone", async () => !(await isDaemonListening(PIPE)), 15_000, 300);
+  const runCountBefore = JSON.parse(readFileSync(join(DATA_DIR, "state.json"), "utf8")).runs.length;
+
+  await startDaemonDetached();
+  const runs = await daemon("listRuns");
+  const statusById = Object.fromEntries(runs.map((run) => [run.id, run.status]));
+  check("C10 history survives a daemon restart", runs.length === runCountBefore, `${runs.length} runs`);
+  check("C10 active runs become interrupted", statusById[runningId] === "interrupted" && statusById[secondId] === "interrupted");
+  check("C10 queued runs resume", ["running", "succeeded"].includes(statusById[queuedId]), statusById[queuedId]);
+  await waitForStatus(queuedId, ["succeeded", "failed"], 120_000);
+}
+
+async function runIsolatedWrite(projectId, targetPath) {
+  const run = await daemon("createRun", {
+    projectId,
+    prompt: `Automated isolation test. Use the Write tool exactly once to create the file ${targetPath} containing x. Do not try workarounds if it is denied. Then report the outcome in one line.`,
+  });
+  await waitForStatus(run.id, ["succeeded", "failed"], 120_000);
+  const events = await daemon("getRunEvents", { runId: run.id });
+  return events.some((event) => event.kind === "tool-result" && event.isError && event.summary.includes("isolated in the worktree"));
+}
+
+async function phaseIsolation() {
+  if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
+  const project = (await daemon("listProjects"))[0];
+  const mainCheckoutTarget = join(REPO, "MAIN-CHECKOUT-WRITE.md");
+  const wasMainRefused = await runIsolatedWrite(project.id, mainCheckoutTarget);
+  check("C2 agent cannot write into the main checkout", wasMainRefused && !existsSync(mainCheckoutTarget));
+
+  const otherWorktree = (await daemon("listRuns")).find((run) => run.worktreePath && existsSync(run.worktreePath)).worktreePath;
+  const siblingTarget = join(otherWorktree, "SIBLING-WRITE.md");
+  const wasSiblingRefused = await runIsolatedWrite(project.id, siblingTarget);
+  check("C2 agent cannot write into another run's worktree", wasSiblingRefused && !existsSync(siblingTarget));
+}
+
+async function phaseCleanup() {
+  await launchApp();
+  const finishedWithWorktree = (await daemon("listRuns")).filter(
+    (run) => run.status === "succeeded" && run.worktreePath && existsSync(run.worktreePath),
+  );
+  const [mergedRun, unmergedRun] = finishedWithWorktree;
+  git(unmergedRun.worktreePath, ...COMMIT_IDENTITY, "commit", "--allow-empty", "-q", "-m", "simulated agent commit");
+  const branchExists = (run) => git(REPO, "branch", "--list").includes(`worktree-run-${run.id}`);
+
+  await selectRun(mergedRun.id);
+  await uiStubConfirm([false]);
+  await uiClick("delete-worktree-button");
+  await sleep(1500);
+  check("C11 cancelling the first confirmation deletes nothing", existsSync(mergedRun.worktreePath));
+
+  await uiStubConfirm([true]);
+  await uiClick("delete-worktree-button");
+  await waitUntil("merged worktree removed", () => !existsSync(mergedRun.worktreePath), 20_000, 300);
+  check("C11 merged run: one confirmation removes folder and branch", !branchExists(mergedRun) && (await uiRecordedConfirms()).length === 1);
+
+  await selectRun(unmergedRun.id);
+  await uiStubConfirm([true, false]);
+  await uiClick("delete-worktree-button");
+  await sleep(2000);
+  const confirms = await uiRecordedConfirms();
+  check("C11 unmerged branch asks twice; declining keeps it", confirms.length === 2 && confirms[1].includes("not merged") && existsSync(unmergedRun.worktreePath));
+
+  await uiStubConfirm([true, true]);
+  await uiClick("delete-worktree-button");
+  await waitUntil("unmerged worktree removed", () => !existsSync(unmergedRun.worktreePath), 20_000, 300);
+  check("C11 confirming twice removes the unmerged worktree and branch", !branchExists(unmergedRun) && (await findRun(unmergedRun.id)).worktreePath === null);
+  await quitApp();
+}
+
+async function phaseShutdown() {
+  if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
+  const daemonPid = latestDaemonPid();
+  await daemon("shutdown");
+  await waitUntil("daemon stopped", async () => !(await isDaemonListening(PIPE)), 15_000, 300);
+  await sleep(500);
+  const isProcessGone = powershell(`[bool](Get-Process -Id ${daemonPid} -ErrorAction SilentlyContinue)`) === "False";
+  check("shutdown request stops the daemon process and closes the pipe", isProcessGone, `pid ${daemonPid}`);
+}
+
+const PHASES = {
+  basic: phaseBasic,
+  "stop-quit": phaseStopAndQuit,
+  restart: phaseRestart,
+  isolation: phaseIsolation,
+  cleanup: phaseCleanup,
+  shutdown: phaseShutdown,
+};
+
+const requested = process.argv[2] ?? "all";
+const phaseNames = requested === "all" ? Object.keys(PHASES) : [requested];
+log(`agent-fleet e2e: phases ${phaseNames.join(", ")}; work dir ${WORK_DIR}; pipe ${PIPE}`);
+
+try {
+  for (const name of phaseNames) {
+    log(`--- phase ${name}`);
+    await PHASES[name]();
+  }
+} catch (error) {
+  check("e2e completed without errors", false, error.stack);
+  if (electronProcess?.exitCode === null) electronProcess.kill();
+}
+
+log(`SUMMARY: ${results.filter((entry) => entry.passed).length}/${results.length} passed`);
+process.exit(results.every((entry) => entry.passed) ? 0 : 1);

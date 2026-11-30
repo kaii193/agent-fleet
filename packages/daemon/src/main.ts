@@ -1,0 +1,96 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { DAEMON_METHOD_NAMES, type DaemonNotification } from "@agent-fleet/shared";
+import { loadDaemonConfig } from "./config.ts";
+import { systemGit } from "./git.ts";
+import { DaemonAlreadyRunningError, startIpcServer, type IpcServer, type RequestHandlers } from "./ipc-server.ts";
+import { RunOrchestrator } from "./orchestrator.ts";
+import { createRequestHandlers } from "./request-handlers.ts";
+import { startClaudeRun } from "./run-executor.ts";
+import { RunLog } from "./run-log.ts";
+import { StateStore } from "./state-store.ts";
+import { deleteRunWorktree } from "./worktree-cleanup.ts";
+import { computeWorktreeDiff } from "./worktree-diff.ts";
+
+const EXIT_CODE_ALREADY_RUNNING = 2;
+const EXIT_CODE_STARTUP_FAILURE = 1;
+const SHUTDOWN_RESPONSE_GRACE_MS = 200;
+
+function createDaemonLogger(logFilePath: string) {
+  const write = (level: string, message: string) => {
+    const line = `${new Date().toISOString()} ${level} ${message}\n`;
+    process.stderr.write(line);
+    appendFileSync(logFilePath, line);
+  };
+  return {
+    info: (message: string) => write("INFO", message),
+    error: (message: string, error: unknown) => {
+      const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      write("ERROR", `${message}: ${detail}`);
+    },
+  };
+}
+
+function createDeferredHandlers(orchestratorReady: Promise<RunOrchestrator>, requestShutdown: () => void): RequestHandlers {
+  const handlersReady = orchestratorReady.then((orchestrator) => createRequestHandlers(orchestrator, requestShutdown));
+  return Object.fromEntries(
+    DAEMON_METHOD_NAMES.map((method) => [method, async (params: unknown) => (await handlersReady)[method](params)]),
+  );
+}
+
+async function startDaemon(): Promise<void> {
+  const config = loadDaemonConfig(process.env);
+  await mkdir(config.dataDir, { recursive: true });
+  const logger = createDaemonLogger(join(config.dataDir, "daemon.log"));
+
+  let server: IpcServer | null = null;
+  const notify = (notification: DaemonNotification) => server?.broadcast(notification);
+
+  let resolveOrchestrator: (orchestrator: RunOrchestrator) => void = () => undefined;
+  const orchestratorReady = new Promise<RunOrchestrator>((resolve) => {
+    resolveOrchestrator = resolve;
+  });
+
+  const shutdown = (reason: string) => {
+    logger.info(`Shutting down: ${reason}`);
+    const closing = server?.close() ?? Promise.resolve();
+    closing.finally(() => process.exit(0));
+  };
+  const shutdownAfterResponding = () => setTimeout(() => shutdown("shutdown requested over IPC"), SHUTDOWN_RESPONSE_GRACE_MS);
+
+  server = await startIpcServer(config.pipePath, createDeferredHandlers(orchestratorReady, shutdownAfterResponding), logger.error);
+
+  const runLog = new RunLog(join(config.dataDir, "runs"));
+  await runLog.prepare();
+  const orchestrator = await RunOrchestrator.create({
+    store: new StateStore(join(config.dataDir, "state.json")),
+    runLog,
+    git: systemGit,
+    startRun: startClaudeRun,
+    computeWorktreeDiff,
+    deleteWorktree: deleteRunWorktree,
+    agent: config.agent,
+    maxConcurrentRuns: config.maxConcurrentRuns,
+    notify,
+    reportError: logger.error,
+    now: () => new Date(),
+    createId: randomUUID,
+  });
+  resolveOrchestrator(orchestrator);
+
+  logger.info(`agent-fleet daemon ${process.pid} listening on ${config.pipePath}, data in ${config.dataDir}`);
+
+  process.once("SIGINT", () => shutdown("received SIGINT"));
+  process.once("SIGTERM", () => shutdown("received SIGTERM"));
+}
+
+startDaemon().catch((error: unknown) => {
+  if (error instanceof DaemonAlreadyRunningError) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(EXIT_CODE_ALREADY_RUNNING);
+  }
+  process.stderr.write(`agent-fleet daemon failed to start: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+  process.exit(EXIT_CODE_STARTUP_FAILURE);
+});

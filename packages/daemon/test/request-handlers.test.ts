@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { RunOrchestrator } from "../src/orchestrator.ts";
+import { createRequestHandlers, InvalidParamsError } from "../src/request-handlers.ts";
+
+async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
+  return RunOrchestrator.create({
+    store: { load: async () => ({ projects: [], runs: [] }), save: async () => undefined },
+    runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
+    git: {
+      resolveRepoRoot: async () => "C:/repo",
+      readHeadCommit: async () => "abc",
+    },
+    startRun: () => {
+      throw new Error("no runs expected");
+    },
+    computeWorktreeDiff: async () => "",
+    deleteWorktree: async () => ({ outcome: "deleted", branch: "b" }),
+    agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1, model: null },
+    maxConcurrentRuns: 1,
+    notify: () => undefined,
+    reportError: () => undefined,
+    now: () => new Date(0),
+    createId: () => "id",
+  });
+}
+
+describe("createRequestHandlers", () => {
+  it("acknowledges shutdown and asks the daemon to stop", async () => {
+    let shutdownRequests = 0;
+    const handlers = createRequestHandlers(await createEmptyOrchestrator(), () => {
+      shutdownRequests += 1;
+    });
+
+    const result = await handlers.shutdown({});
+
+    expect(result).toEqual({ acknowledged: true });
+    expect(shutdownRequests).toBe(1);
+  });
+
+  it("rejects params with the wrong shape before reaching the orchestrator", async () => {
+    const handlers = createRequestHandlers(await createEmptyOrchestrator(), () => undefined);
+
+    await expect(handlers.createRun({ projectId: 42 })).rejects.toThrow(InvalidParamsError);
+  });
+});

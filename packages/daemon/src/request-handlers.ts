@@ -1,0 +1,59 @@
+import type { DaemonMethodName, DaemonMethods } from "@agent-fleet/shared";
+import { z } from "zod";
+import type { RunOrchestrator } from "./orchestrator.ts";
+
+export class InvalidParamsError extends Error {
+  override name = "InvalidParamsError";
+}
+
+type TypedHandlers = { [Method in DaemonMethodName]: (params: unknown) => Promise<DaemonMethods[Method]["result"]> };
+
+const noParamsSchema = z.object({}).optional();
+const addProjectSchema = z.object({ repoPath: z.string() });
+const createRunSchema = z.object({ projectId: z.string(), prompt: z.string() });
+const runIdSchema = z.object({ runId: z.string() });
+const deleteWorktreeSchema = z.object({ runId: z.string(), isUnmergedBranchConfirmed: z.boolean() });
+
+function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: unknown): T {
+  const parsed = schema.safeParse(params);
+  if (!parsed.success) throw new InvalidParamsError(`Invalid params for ${method}: ${parsed.error.message}`);
+  return parsed.data;
+}
+
+export function createRequestHandlers(orchestrator: RunOrchestrator, requestShutdown: () => void): TypedHandlers {
+  return {
+    async shutdown(params) {
+      parseParams("shutdown", noParamsSchema, params);
+      requestShutdown();
+      return { acknowledged: true };
+    },
+    async listProjects(params) {
+      parseParams("listProjects", noParamsSchema, params);
+      return orchestrator.listProjects();
+    },
+    async addProject(params) {
+      return orchestrator.addProject(parseParams("addProject", addProjectSchema, params).repoPath);
+    },
+    async listRuns(params) {
+      parseParams("listRuns", noParamsSchema, params);
+      return orchestrator.listRuns();
+    },
+    async createRun(params) {
+      const { projectId, prompt } = parseParams("createRun", createRunSchema, params);
+      return orchestrator.createRun(projectId, prompt);
+    },
+    async stopRun(params) {
+      return orchestrator.stopRun(parseParams("stopRun", runIdSchema, params).runId);
+    },
+    async getRunEvents(params) {
+      return orchestrator.getRunEvents(parseParams("getRunEvents", runIdSchema, params).runId);
+    },
+    async getRunDiff(params) {
+      return { diff: await orchestrator.getRunDiff(parseParams("getRunDiff", runIdSchema, params).runId) };
+    },
+    async deleteRunWorktree(params) {
+      const { runId, isUnmergedBranchConfirmed } = parseParams("deleteRunWorktree", deleteWorktreeSchema, params);
+      return orchestrator.deleteRunWorktree(runId, isUnmergedBranchConfirmed);
+    },
+  };
+}

@@ -1,0 +1,92 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { Project, Run } from "@agent-fleet/shared";
+import { z } from "zod";
+
+export interface DaemonState {
+  projects: Project[];
+  runs: Run[];
+}
+
+export class CorruptStateError extends Error {
+  override name = "CorruptStateError";
+}
+
+const projectSchema = z.object({ id: z.string(), name: z.string(), repoPath: z.string() });
+
+const runSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  prompt: z.string(),
+  worktreeName: z.string(),
+  status: z.enum(["queued", "running", "succeeded", "failed", "stopped", "interrupted"]),
+  createdAt: z.string(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  sessionId: z.string().nullable(),
+  worktreePath: z.string().nullable(),
+  baseCommit: z.string().nullable(),
+  totalCostUsd: z.number().nullable(),
+  permissionDenialCount: z.number(),
+  failureReason: z.string().nullable(),
+});
+
+const stateSchema = z.object({ projects: z.array(projectSchema), runs: z.array(runSchema) });
+
+const EMPTY_STATE: DaemonState = { projects: [], runs: [] };
+
+function isFileNotFound(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+async function readStateFile(filePath: string): Promise<string | undefined> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (isFileNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+function parseState(filePath: string, text: string): DaemonState {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new CorruptStateError(`State file ${filePath} is not valid JSON`, { cause: error });
+  }
+  const parsed = stateSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new CorruptStateError(`State file ${filePath} has an unexpected shape: ${parsed.error.message}`);
+  }
+  return parsed.data;
+}
+
+export class StateStore {
+  private readonly filePath: string;
+  private writeQueueTail: Promise<void> = Promise.resolve();
+
+  constructor(filePath: string) {
+    this.filePath = filePath;
+  }
+
+  async load(): Promise<DaemonState> {
+    const text = await readStateFile(this.filePath);
+    if (text === undefined) return EMPTY_STATE;
+    return parseState(this.filePath, text);
+  }
+
+  save(state: DaemonState): Promise<void> {
+    const write = this.writeQueueTail.then(() => this.writeAtomically(state));
+    const continueQueueEvenIfThisWriteFailed = () => undefined;
+    this.writeQueueTail = write.then(continueQueueEvenIfThisWriteFailed, continueQueueEvenIfThisWriteFailed);
+    return write;
+  }
+
+  private async writeAtomically(state: DaemonState): Promise<void> {
+    const temporaryPath = `${this.filePath}.tmp`;
+    await mkdir(dirname(this.filePath), { recursive: true });
+    await writeFile(temporaryPath, JSON.stringify(state, null, 2), "utf8");
+    await rename(temporaryPath, this.filePath);
+  }
+}

@@ -1,0 +1,18 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import { IPC_CHANNELS, type AgentFleetApi } from "../ipc-contract";
+
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_event: IpcRendererEvent, payload: T) => listener(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.off(channel, handler);
+}
+
+const agentFleetApi: AgentFleetApi = {
+  request: (method, params) => ipcRenderer.invoke(IPC_CHANNELS.request, method, params),
+  getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getStatus),
+  reconnect: () => ipcRenderer.invoke(IPC_CHANNELS.reconnect),
+  onNotification: (listener) => subscribe(IPC_CHANNELS.notification, listener),
+  onStatus: (listener) => subscribe(IPC_CHANNELS.status, listener),
+};
+
+contextBridge.exposeInMainWorld("agentFleet", agentFleetApi);

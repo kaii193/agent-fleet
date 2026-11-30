@@ -1,0 +1,26 @@
+import type { RunEvent } from "@agent-fleet/shared";
+
+const COST_DECIMALS = 4;
+
+export function formatCost(totalCostUsd: number | null): string {
+  return totalCostUsd === null ? "no cost yet" : `$${totalCostUsd.toFixed(COST_DECIMALS)}`;
+}
+
+export function describeRunEvent(event: RunEvent): string {
+  switch (event.kind) {
+    case "session-started":
+      return `Session ${event.sessionId} started in ${event.cwd} (${event.model})`;
+    case "assistant-text":
+      return event.text;
+    case "tool-call":
+      return `→ ${event.toolName} ${event.inputSummary}`;
+    case "tool-result":
+      return `${event.isError ? "✗" : "✓"} ${event.summary}`;
+    case "permission-denied":
+      return `⛔ ${event.toolName} denied: ${event.reason}`;
+    case "result":
+      return `Finished: ${event.subtype} after ${event.numTurns} turns, ${formatCost(event.totalCostUsd)}`;
+    case "unparseable":
+      return `Unrecognised output: ${event.raw}`;
+  }
+}

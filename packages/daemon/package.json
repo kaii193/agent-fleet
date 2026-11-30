@@ -1,0 +1,13 @@
+{
+  "name": "@agent-fleet/daemon",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agent-fleet/shared": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

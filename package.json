@@ -1,0 +1,23 @@
+{
+  "name": "agent-fleet",
+  "private": true,
+  "packageManager": "pnpm@11.18.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @agent-fleet/app dev",
+    "build": "pnpm --filter @agent-fleet/app build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint --deny-warnings packages scripts",
+    "test": "vitest run --passWithNoTests",
+    "e2e": "pnpm build && node scripts/e2e/run-e2e.mjs",
+    "daemon:stop": "node scripts/stop-daemon.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "oxlint": "1.93.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}

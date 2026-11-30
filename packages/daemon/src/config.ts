@@ -1,0 +1,54 @@
+import { homedir, userInfo } from "node:os";
+import { join } from "node:path";
+import { buildDaemonPipePath } from "@agent-fleet/shared";
+import { z } from "zod";
+import type { AgentSettings } from "./orchestrator.ts";
+
+export interface DaemonConfig {
+  dataDir: string;
+  pipePath: string;
+  maxConcurrentRuns: number;
+  agent: AgentSettings;
+}
+
+export class InvalidDaemonConfigError extends Error {
+  override name = "InvalidDaemonConfigError";
+}
+
+const DEFAULT_MAX_CONCURRENT_RUNS = 2;
+const MAX_CONCURRENT_RUNS_LIMIT = 16;
+const DEFAULT_MAX_TURNS = 30;
+const DEFAULT_MAX_BUDGET_USD = 2;
+const DEFAULT_CLAUDE_EXECUTABLE = "claude";
+const DEFAULT_ALLOWED_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"] as const;
+
+const environmentSchema = z.object({
+  LOCALAPPDATA: z.string().min(1).optional(),
+  AGENT_FLEET_DATA_DIR: z.string().min(1).optional(),
+  AGENT_FLEET_PIPE: z.string().min(1).optional(),
+  AGENT_FLEET_MAX_CONCURRENT: z.coerce.number().int().min(1).max(MAX_CONCURRENT_RUNS_LIMIT).optional(),
+  AGENT_FLEET_CLAUDE: z.string().min(1).optional(),
+  AGENT_FLEET_MODEL: z.string().min(1).optional(),
+  AGENT_FLEET_MAX_TURNS: z.coerce.number().int().min(1).optional(),
+  AGENT_FLEET_MAX_BUDGET_USD: z.coerce.number().positive().optional(),
+});
+
+export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
+  const parsed = environmentSchema.safeParse(environment);
+  if (!parsed.success) throw new InvalidDaemonConfigError(`Invalid agent-fleet environment: ${parsed.error.message}`);
+  const env = parsed.data;
+  const localAppData = env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
+
+  return {
+    dataDir: env.AGENT_FLEET_DATA_DIR ?? join(localAppData, "agent-fleet"),
+    pipePath: env.AGENT_FLEET_PIPE ?? buildDaemonPipePath(userInfo().username),
+    maxConcurrentRuns: env.AGENT_FLEET_MAX_CONCURRENT ?? DEFAULT_MAX_CONCURRENT_RUNS,
+    agent: {
+      executable: env.AGENT_FLEET_CLAUDE ?? DEFAULT_CLAUDE_EXECUTABLE,
+      allowedTools: DEFAULT_ALLOWED_TOOLS,
+      maxTurns: env.AGENT_FLEET_MAX_TURNS ?? DEFAULT_MAX_TURNS,
+      maxBudgetUsd: env.AGENT_FLEET_MAX_BUDGET_USD ?? DEFAULT_MAX_BUDGET_USD,
+      model: env.AGENT_FLEET_MODEL ?? null,
+    },
+  };
+}

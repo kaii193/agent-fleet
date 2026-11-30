@@ -1,0 +1,75 @@
+export interface ClaudeRunOptions {
+  worktreeName: string;
+  allowedTools: readonly string[];
+  maxTurns: number;
+  maxBudgetUsd: number;
+  model?: string;
+}
+
+export class InvalidRunOptionsError extends Error {
+  override name = "InvalidRunOptionsError";
+}
+
+const WORKTREE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+const SHELL_TOOLS = ["Bash", "PowerShell"] as const;
+
+const ENFORCED_SETTINGS = {
+  permissions: {
+    blockReadsOutsideWorkingDirectories: true,
+    blockWritesOutsideWorkingDirectories: true,
+  },
+  worktree: { baseRef: "head" },
+};
+
+function assertValidRunOptions(options: ClaudeRunOptions): void {
+  if (!WORKTREE_NAME_PATTERN.test(options.worktreeName)) {
+    throw new InvalidRunOptionsError(`Invalid worktree name "${options.worktreeName}": use lowercase letters, digits and dashes`);
+  }
+  if (options.allowedTools.length === 0) {
+    throw new InvalidRunOptionsError("allowedTools must contain at least one tool");
+  }
+  if (!Number.isInteger(options.maxTurns) || options.maxTurns < 1) {
+    throw new InvalidRunOptionsError(`maxTurns must be a positive integer, got ${options.maxTurns}`);
+  }
+  if (!Number.isFinite(options.maxBudgetUsd) || options.maxBudgetUsd <= 0) {
+    throw new InvalidRunOptionsError(`maxBudgetUsd must be a positive number, got ${options.maxBudgetUsd}`);
+  }
+}
+
+function isToolAllowed(tool: string, allowedTools: readonly string[]): boolean {
+  return allowedTools.some((entry) => entry === tool || entry.startsWith(`${tool}(`));
+}
+
+function listShellToolsToDeny(allowedTools: readonly string[]): string[] {
+  return SHELL_TOOLS.filter((tool) => !isToolAllowed(tool, allowedTools));
+}
+
+export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
+  assertValidRunOptions(options);
+  const deniedShellTools = listShellToolsToDeny(options.allowedTools);
+
+  const args = [
+    "-p",
+    "--worktree",
+    options.worktreeName,
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--settings",
+    JSON.stringify(ENFORCED_SETTINGS),
+    "--allowedTools",
+    options.allowedTools.join(","),
+    "--max-turns",
+    String(options.maxTurns),
+    "--max-budget-usd",
+    String(options.maxBudgetUsd),
+  ];
+
+  if (deniedShellTools.length > 0) args.push("--disallowedTools", deniedShellTools.join(","));
+  if (options.model) args.push("--model", options.model);
+  return args;
+}

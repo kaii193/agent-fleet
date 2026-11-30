@@ -1,0 +1,308 @@
+import { basename } from "node:path";
+import type { DaemonNotification, Project, Run, RunEvent, WorktreeDeletionResult } from "@agent-fleet/shared";
+import { buildClaudeArgs } from "./claude-command.ts";
+import type { GitClient } from "./git.ts";
+import type { RunLog } from "./run-log.ts";
+import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
+import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
+import type { DaemonState, StateStore } from "./state-store.ts";
+import type { WorktreeLocation } from "./worktree-cleanup.ts";
+
+export interface AgentSettings {
+  executable: string;
+  allowedTools: readonly string[];
+  maxTurns: number;
+  maxBudgetUsd: number;
+  model: string | null;
+}
+
+export interface OrchestratorDependencies {
+  store: Pick<StateStore, "load" | "save">;
+  runLog: Pick<RunLog, "append" | "close" | "read">;
+  git: GitClient;
+  startRun: (input: StartClaudeRunInput) => ClaudeRunHandle;
+  computeWorktreeDiff: (worktreePath: string, baseCommit: string) => Promise<string>;
+  deleteWorktree: (location: WorktreeLocation, isUnmergedBranchConfirmed: boolean) => Promise<WorktreeDeletionResult>;
+  agent: AgentSettings;
+  maxConcurrentRuns: number;
+  notify: (notification: DaemonNotification) => void;
+  reportError: (message: string, error: unknown) => void;
+  now: () => Date;
+  createId: () => string;
+}
+
+export class OrchestratorError extends Error {
+  override name = "OrchestratorError";
+}
+
+interface ActiveRun {
+  handle: ClaudeRunHandle | null;
+  isStopRequested: boolean;
+  reportedResult: ReportedResult | null;
+}
+
+const MAX_PROMPT_LENGTH = 20_000;
+const INTERRUPTED_REASON = "The daemon stopped while this run was active";
+
+function isSameRepoPath(left: string, right: string): boolean {
+  const normalize = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  return normalize(left) === normalize(right);
+}
+
+export class RunOrchestrator {
+  private readonly deps: OrchestratorDependencies;
+  private readonly projects: Project[];
+  private readonly runs: Map<string, Run>;
+  private readonly activeRuns = new Map<string, ActiveRun>();
+
+  private constructor(deps: OrchestratorDependencies, state: DaemonState) {
+    this.deps = deps;
+    this.projects = [...state.projects];
+    this.runs = new Map(state.runs.map((run) => [run.id, run]));
+  }
+
+  static async create(deps: OrchestratorDependencies): Promise<RunOrchestrator> {
+    const orchestrator = new RunOrchestrator(deps, await deps.store.load());
+    await orchestrator.markActiveRunsInterrupted();
+    orchestrator.startQueuedRuns();
+    return orchestrator;
+  }
+
+  listProjects(): Project[] {
+    return [...this.projects];
+  }
+
+  listRuns(): Run[] {
+    return [...this.runs.values()];
+  }
+
+  getRunEvents(runId: string): Promise<RunEvent[]> {
+    this.requireRun(runId);
+    return this.deps.runLog.read(runId);
+  }
+
+  async getRunDiff(runId: string): Promise<string> {
+    const { worktreePath, baseCommit } = this.requireRun(runId);
+    if (!worktreePath || !baseCommit) throw new OrchestratorError(`Run ${runId} has no worktree yet`);
+    return this.deps.computeWorktreeDiff(worktreePath, baseCommit);
+  }
+
+  async deleteRunWorktree(runId: string, isUnmergedBranchConfirmed: boolean): Promise<WorktreeDeletionResult> {
+    const run = this.requireRun(runId);
+    if (run.status === "queued" || run.status === "running") {
+      throw new OrchestratorError(`Run ${runId} is ${run.status}; stop it before deleting its worktree`);
+    }
+    if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to delete`);
+
+    const project = this.requireProject(run.projectId);
+    const result = await this.deps.deleteWorktree(
+      { repoPath: project.repoPath, worktreePath: run.worktreePath, worktreeName: run.worktreeName },
+      isUnmergedBranchConfirmed,
+    );
+    if (result.outcome === "deleted") {
+      this.updateRun(runId, { worktreePath: null });
+      await this.persist();
+    }
+    return result;
+  }
+
+  async addProject(repoPath: string): Promise<Project> {
+    const requestedPath = repoPath.trim();
+    if (!requestedPath) throw new OrchestratorError("Repository path is required");
+
+    const repoRoot = await this.resolveRepoRoot(requestedPath);
+    const existing = this.projects.find((project) => isSameRepoPath(project.repoPath, repoRoot));
+    if (existing) return existing;
+
+    const project: Project = { id: this.deps.createId(), name: basename(repoRoot), repoPath: repoRoot };
+    this.projects.push(project);
+    await this.persist();
+    return project;
+  }
+
+  async createRun(projectId: string, prompt: string): Promise<Run> {
+    this.requireProject(projectId);
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) throw new OrchestratorError("Prompt is required");
+    if (trimmedPrompt.length > MAX_PROMPT_LENGTH) {
+      throw new OrchestratorError(`Prompt is ${trimmedPrompt.length} characters; the limit is ${MAX_PROMPT_LENGTH}`);
+    }
+
+    const id = this.deps.createId();
+    const run: Run = {
+      id,
+      projectId,
+      prompt: trimmedPrompt,
+      worktreeName: `run-${id}`,
+      status: "queued",
+      createdAt: this.deps.now().toISOString(),
+      startedAt: null,
+      finishedAt: null,
+      sessionId: null,
+      worktreePath: null,
+      baseCommit: null,
+      totalCostUsd: null,
+      permissionDenialCount: 0,
+      failureReason: null,
+    };
+    this.runs.set(id, run);
+    this.deps.notify({ notification: "run-updated", run });
+    await this.persist();
+    this.startQueuedRuns();
+    return this.requireRun(id);
+  }
+
+  async stopRun(runId: string): Promise<Run> {
+    const run = this.requireRun(runId);
+
+    if (run.status === "queued") {
+      const stopped = this.updateRun(runId, { status: "stopped", finishedAt: this.deps.now().toISOString() });
+      await this.persist();
+      return stopped;
+    }
+
+    const active = this.activeRuns.get(runId);
+    if (run.status !== "running" || !active) {
+      throw new OrchestratorError(`Run ${runId} is ${run.status} and cannot be stopped`);
+    }
+
+    active.isStopRequested = true;
+    if (active.handle) await active.handle.stop();
+    return this.requireRun(runId);
+  }
+
+  private async resolveRepoRoot(path: string): Promise<string> {
+    try {
+      return await this.deps.git.resolveRepoRoot(path);
+    } catch (error) {
+      throw new OrchestratorError(`${path} is not a git repository`, { cause: error });
+    }
+  }
+
+  private async markActiveRunsInterrupted(): Promise<void> {
+    const runsLeftRunning = this.listRuns().filter((run) => run.status === "running");
+    if (runsLeftRunning.length === 0) return;
+
+    const finishedAt = this.deps.now().toISOString();
+    for (const run of runsLeftRunning) {
+      this.updateRun(run.id, { status: "interrupted", finishedAt, failureReason: INTERRUPTED_REASON });
+    }
+    await this.persist();
+  }
+
+  private startQueuedRuns(): void {
+    for (const run of this.runs.values()) {
+      if (this.activeRuns.size >= this.deps.maxConcurrentRuns) return;
+      if (run.status !== "queued") continue;
+      this.launchRun(run.id);
+    }
+  }
+
+  private launchRun(runId: string): void {
+    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null });
+    this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
+    this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
+  }
+
+  private async executeRun(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const baseCommit = await this.deps.git.readHeadCommit(project.repoPath);
+    this.updateRun(runId, { baseCommit });
+
+    const active = this.requireActiveRun(runId);
+    if (active.isStopRequested) {
+      await this.finishRun(runId, { outcome: "exited", exitCode: null, stderrTail: "" });
+      return;
+    }
+
+    const { agent } = this.deps;
+    const args = buildClaudeArgs({
+      worktreeName: run.worktreeName,
+      allowedTools: agent.allowedTools,
+      maxTurns: agent.maxTurns,
+      maxBudgetUsd: agent.maxBudgetUsd,
+      ...(agent.model ? { model: agent.model } : {}),
+    });
+    active.handle = this.deps.startRun({
+      executable: agent.executable,
+      args,
+      cwd: project.repoPath,
+      prompt: run.prompt,
+      onEvent: (event) => this.recordEvent(runId, event),
+    });
+
+    await this.finishRun(runId, await active.handle.finished);
+  }
+
+  private recordEvent(runId: string, event: RunEvent): void {
+    this.deps.runLog.append(runId, event);
+    this.deps.notify({ notification: "run-event", runId, event });
+
+    if (event.kind === "session-started") {
+      this.updateRun(runId, { sessionId: event.sessionId, worktreePath: event.cwd });
+      this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save state for run ${runId}`, error));
+      return;
+    }
+    if (event.kind === "permission-denied") {
+      this.updateRun(runId, { permissionDenialCount: this.requireRun(runId).permissionDenialCount + 1 });
+      return;
+    }
+    if (event.kind === "result") {
+      this.requireActiveRun(runId).reportedResult = { isError: event.isError, subtype: event.subtype };
+      this.updateRun(runId, { totalCostUsd: event.totalCostUsd, sessionId: event.sessionId });
+    }
+  }
+
+  private async finishRun(runId: string, exit: ClaudeRunExit): Promise<void> {
+    const active = this.requireActiveRun(runId);
+    this.activeRuns.delete(runId);
+    await this.deps.runLog.close(runId);
+
+    const outcome = classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
+    this.updateRun(runId, { ...outcome, finishedAt: this.deps.now().toISOString() });
+    await this.persist();
+    this.startQueuedRuns();
+  }
+
+  private failRunAfterError(runId: string, error: unknown): void {
+    this.deps.reportError(`Run ${runId} failed unexpectedly`, error);
+    this.activeRuns.delete(runId);
+    const message = error instanceof Error ? error.message : String(error);
+    this.updateRun(runId, { status: "failed", failureReason: message, finishedAt: this.deps.now().toISOString() });
+    this.deps.runLog
+      .close(runId)
+      .then(() => this.persist())
+      .catch((closeError: unknown) => this.deps.reportError(`Failed to record failure of run ${runId}`, closeError))
+      .finally(() => this.startQueuedRuns());
+  }
+
+  private updateRun(runId: string, patch: Partial<Run>): Run {
+    const next: Run = { ...this.requireRun(runId), ...patch };
+    this.runs.set(runId, next);
+    this.deps.notify({ notification: "run-updated", run: next });
+    return next;
+  }
+
+  private persist(): Promise<void> {
+    return this.deps.store.save({ projects: [...this.projects], runs: this.listRuns() });
+  }
+
+  private requireRun(runId: string): Run {
+    const run = this.runs.get(runId);
+    if (!run) throw new OrchestratorError(`Run ${runId} does not exist`);
+    return run;
+  }
+
+  private requireProject(projectId: string): Project {
+    const project = this.projects.find((candidate) => candidate.id === projectId);
+    if (!project) throw new OrchestratorError(`Project ${projectId} does not exist`);
+    return project;
+  }
+
+  private requireActiveRun(runId: string): ActiveRun {
+    const active = this.activeRuns.get(runId);
+    if (!active) throw new OrchestratorError(`Run ${runId} is not active`);
+    return active;
+  }
+}

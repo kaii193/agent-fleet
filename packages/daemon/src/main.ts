@@ -17,6 +17,7 @@ import { computeWorktreeDiff } from "./worktree-diff.ts";
 const EXIT_CODE_ALREADY_RUNNING = 2;
 const EXIT_CODE_STARTUP_FAILURE = 1;
 const SHUTDOWN_RESPONSE_GRACE_MS = 200;
+const EXIT_CODE_CRASH = 70;
 
 function createDaemonLogger(logFilePath: string) {
   const write = (level: string, message: string) => {
@@ -44,6 +45,12 @@ async function startDaemon(): Promise<void> {
   const config = loadDaemonConfig(process.env);
   await mkdir(config.dataDir, { recursive: true });
   const logger = createDaemonLogger(join(config.dataDir, "daemon.log"));
+  const exitAfterCrash = (kind: string) => (error: unknown) => {
+    logger.error(`${kind}; the daemon is exiting`, error);
+    process.exit(EXIT_CODE_CRASH);
+  };
+  process.on("uncaughtException", exitAfterCrash("Uncaught exception"));
+  process.on("unhandledRejection", exitAfterCrash("Unhandled promise rejection"));
 
   let server: IpcServer | null = null;
   const notify = (notification: DaemonNotification) => server?.broadcast(notification);

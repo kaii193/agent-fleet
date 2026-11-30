@@ -1,23 +1,34 @@
-import { useState, type FormEvent } from "react";
-import type { Project } from "@agent-fleet/shared";
+import { useEffect, useState, type FormEvent } from "react";
+import type { Project, Workflow } from "@agent-fleet/shared";
+import { callDaemon } from "../daemon-api";
+import { ROLE_LABELS } from "./TeamView";
 
 interface NewTaskFormProps {
   projects: readonly Project[];
   preferredProjectId: string | null;
-  onCreateTask: (homeProjectId: string, title: string, description: string) => Promise<boolean>;
+  onCreateTask: (homeProjectId: string, workflowId: string, title: string, description: string) => Promise<boolean>;
+  onError: (error: unknown) => void;
 }
 
-export function NewTaskForm({ projects, preferredProjectId, onCreateTask }: NewTaskFormProps) {
+export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onError }: NewTaskFormProps) {
   const [chosenProjectId, setChosenProjectId] = useState("");
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  const [chosenWorkflowId, setChosenWorkflowId] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
+  const workflowId = chosenWorkflowId || workflows[0]?.id || "";
+  const workflow = workflows.find((candidate) => candidate.id === workflowId);
+
+  useEffect(() => {
+    callDaemon("listWorkflows", {}).then(setWorkflows).catch(onError);
+  }, [onError]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setIsSubmitting(true);
-    const isCreated = await onCreateTask(projectId, title, description);
+    const isCreated = await onCreateTask(projectId, workflowId, title, description);
     setIsSubmitting(false);
     if (isCreated) {
       setTitle("");
@@ -29,10 +40,19 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask }: NewT
 
   return (
     <form className="new-run" onSubmit={submit}>
-      <p className="muted">
-        A planner writes a plan for you to approve. After approval, one developer agent works in each repository that needs changes, in the planned order,
-        then a reviewer checks everything and the work is gathered into a branch.
-      </p>
+      <label htmlFor="task-workflow">Workflow</label>
+      <select id="task-workflow" data-testid="task-workflow-select" value={workflowId} onChange={(event) => setChosenWorkflowId(event.target.value)}>
+        {workflows.map((candidate) => (
+          <option key={candidate.id} value={candidate.id}>
+            {candidate.name}
+          </option>
+        ))}
+      </select>
+      {workflow && (
+        <p className="muted">
+          {workflow.steps.map((step) => `${ROLE_LABELS[step.role]}${step.waitForApproval ? " (waits for you)" : ""}`).join(" → ")} → Gather
+        </p>
+      )}
       <label htmlFor="task-project">Main repository</label>
       <select id="task-project" data-testid="task-project-select" value={projectId} onChange={(event) => setChosenProjectId(event.target.value)}>
         {projects.map((project) => (
@@ -53,8 +73,8 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask }: NewT
         onChange={(event) => setDescription(event.target.value)}
       />
       <div className="modal-actions">
-        <button className="primary" type="submit" data-testid="create-task-button" disabled={isSubmitting || !title.trim()}>
-          Start planning
+        <button className="primary" type="submit" data-testid="create-task-button" disabled={isSubmitting || !title.trim() || !workflowId}>
+          Start task
         </button>
       </div>
     </form>

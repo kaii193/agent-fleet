@@ -13,6 +13,7 @@ import { createRequestHandlers } from "./request-handlers.ts";
 import { startClaudeRun } from "./run-executor.ts";
 import { RunLog } from "./run-log.ts";
 import { StateStore } from "./state-store.ts";
+import { DirectorySkillCatalog } from "./team.ts";
 import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
 
@@ -83,6 +84,7 @@ async function startDaemon(): Promise<void> {
     gather: systemGatherGit,
     autoGather: config.autoGather,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
+    skills: new DirectorySkillCatalog(config.skillsDir),
     tasksRoot: join(config.dataDir, "tasks"),
     agent: config.agent,
     maxConcurrentRuns: config.maxConcurrentRuns,

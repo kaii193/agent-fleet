@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { isDaemonListening, requestDaemon } from "../lib/daemon-client.mjs";
@@ -7,6 +7,7 @@ import { isDaemonListening, requestDaemon } from "../lib/daemon-client.mjs";
 const WORK = join(tmpdir(), "agent-fleet-task-check");
 const PIPE = `\\\\.\\pipe\\agent-fleet-task-${userInfo().username}`;
 const DAEMON_MAIN = resolve(import.meta.dirname, "..", "..", "packages", "daemon", "src", "main.ts");
+const TASK_TIMEOUT_MS = 1_500_000;
 const env = {
   ...process.env,
   AGENT_FLEET_DATA_DIR: join(WORK, "data"),
@@ -14,6 +15,7 @@ const env = {
   AGENT_FLEET_MODEL: "sonnet",
   AGENT_FLEET_MAX_TURNS: "40",
   AGENT_FLEET_MAX_BUDGET_USD: "2",
+  AGENT_FLEET_MAX_CONCURRENT: "3",
 };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
@@ -31,15 +33,24 @@ function makeRepo(name, files) {
   return { path, git };
 }
 
-async function waitForStage(taskId, stages, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
+async function waitForStage(taskId, stages) {
+  const deadline = Date.now() + TASK_TIMEOUT_MS;
   let task;
   while (Date.now() < deadline) {
     task = (await daemon("listTasks")).find((candidate) => candidate.id === taskId);
     if (stages.includes(task?.stage)) return task;
     await sleep(3000);
   }
-  throw new Error(`task stuck at ${task?.stage}`);
+  throw new Error(`task ${taskId} stuck at ${task?.stage}`);
+}
+
+async function describeRuns(label, taskId, names) {
+  for (const run of (await daemon("listRuns")).filter((candidate) => candidate.taskId === taskId)) {
+    const events = await daemon("getRunEvents", { runId: run.id });
+    const model = events.find((event) => event.kind === "session-started")?.model ?? "?";
+    const skills = events.filter((event) => event.kind === "tool-call" && event.toolName === "Skill").map((event) => event.inputSummary);
+    log(`  ${label} ${run.role.padEnd(6)} ${names[run.projectId]} ${run.status} model=${model} skills=[${skills.join(",")}] gather=${run.mergeState} worktree=${run.worktreePath ? "kept" : "removed"}`);
+  }
 }
 
 rmSync(WORK, { recursive: true, force: true });
@@ -51,39 +62,73 @@ spawn("node", [DAEMON_MAIN], { env, detached: true, stdio: "ignore" }).unref();
 for (let attempt = 0; attempt < 50 && !(await isDaemonListening(PIPE)); attempt++) await sleep(200);
 const beProject = await daemon("addProject", { repoPath: be.path });
 const feProject = await daemon("addProject", { repoPath: fe.path });
+const names = { [beProject.id]: "be", [feProject.id]: "fe" };
 const workspace = await daemon("createWorkspace", { name: "Demo", rootPath: WORK });
 await daemon("addWorkspaceRepo", { workspaceId: workspace.id, projectId: beProject.id, role: "backend", hint: "" });
 await daemon("addWorkspaceRepo", { workspaceId: workspace.id, projectId: feProject.id, role: "frontend", hint: "" });
 
-const task = await daemon("createTask", {
+const skills = await daemon("listSkills");
+log(`skills installed: ${skills.length}; default agents: ${(await daemon("listAgents")).map((agent) => `${agent.name}(${agent.role}:${agent.skills})`).join(", ")}`);
+const [standard] = await daemon("listWorkflows");
+log(`default workflow "${standard.name}": ${standard.steps.map((step) => `${step.role}${step.waitForApproval ? "*" : ""}`).join(" > ")}`);
+
+const fastDev = await daemon("saveAgent", { agent: { id: null, name: "Fast dev", role: "dev", model: "haiku", skills: [], instructions: "Keep changes minimal." } });
+const strictReviewer = await daemon("saveAgent", { agent: { id: null, name: "Strict reviewer", role: "review", model: null, skills: ["review-diff"], instructions: "" } });
+const quick = await daemon("saveWorkflow", {
+  workflow: {
+    id: null,
+    name: "Develop and review",
+    steps: [
+      { role: "dev", agentId: fastDev.id, waitForApproval: false },
+      { role: "review", agentId: strictReviewer.id, waitForApproval: true },
+    ],
+  },
+});
+const invalid = await daemon("saveWorkflow", { workflow: { id: null, name: "Bad", steps: [{ role: "review", agentId: strictReviewer.id, waitForApproval: false }] } }).catch((error) => error.message);
+log(`review-only workflow rejected: ${JSON.stringify(invalid)}`);
+
+const standardTask = await daemon("createTask", {
   homeProjectId: beProject.id,
+  workflowId: standard.id,
   title: "Add a GET /health endpoint",
   description: "Document a new GET /health endpoint in be/API.md (returns {status: 'ok'}), and list it in fe/README.md as an endpoint the frontend uses. Only documentation files change.",
 });
-log(`task ${task.id.slice(0, 8)} created, stage=${task.stage}`);
+const quickTask = await daemon("createTask", {
+  homeProjectId: feProject.id,
+  workflowId: quick.id,
+  title: "Add a contact line",
+  description: "Add the line `Contact: support@example.invalid` at the end of README.md.",
+});
 
-const planned = await waitForStage(task.id, ["awaiting-approval", "failed"], 900_000);
-log(`after planning: stage=${planned.stage} order=${JSON.stringify(planned.repoOrder.map((step) => step.map((id) => (id === beProject.id ? "be" : id === feProject.id ? "fe" : id))))} reason=${planned.failureReason}`);
-if (planned.stage === "failed") process.exit(1);
-const documents = await daemon("getTaskDocuments", { taskId: task.id });
-log(`plan file ${documents.plan?.path} (${documents.plan?.content.split("\n").length} lines), first lines:\n${documents.plan?.content.split("\n").slice(0, 6).join("\n")}`);
+const planned = await waitForStage(standardTask.id, ["awaiting-approval", "failed"]);
+log(`standard after plan: stage=${planned.stage} step=${planned.stepIndex} order=${JSON.stringify(planned.repoOrder.map((step) => step.map((id) => names[id])))} reason=${planned.failureReason}`);
+if (planned.stage === "awaiting-approval") await daemon("approveTask", { taskId: standardTask.id });
 
-await daemon("approveTask", { taskId: task.id });
-const finished = await waitForStage(task.id, ["done", "failed"], 1_500_000);
-log(`after approval: stage=${finished.stage} reason=${finished.failureReason}`);
-for (const run of (await daemon("listRuns")).filter((candidate) => candidate.taskId === task.id)) {
-  log(`  ${run.role.padEnd(7)} ${run.projectId === beProject.id ? "be" : "fe"} ${run.status} cost=$${run.totalCostUsd?.toFixed(3)} gather=${run.mergeState} into=${run.mergedInto} worktree=${run.worktreePath ? "kept" : "removed"}`);
+const quickReviewed = await waitForStage(quickTask.id, ["awaiting-approval", "failed"]);
+log(`quick after review: stage=${quickReviewed.stage} step=${quickReviewed.stepIndex} verdict=${quickReviewed.reviewVerdict} reason=${quickReviewed.failureReason}`);
+if (quickReviewed.stage === "awaiting-approval") {
+  const changes = await daemon("requestTaskChanges", { taskId: quickTask.id, note: "x" }).catch((error) => error.message);
+  log(`quick request changes on a review refused: ${JSON.stringify(changes)}`);
+  await daemon("rejectTask", { taskId: quickTask.id });
 }
-const finalDocuments = await daemon("getTaskDocuments", { taskId: task.id });
-log(`review (${finalDocuments.review?.content.split("\n").length ?? 0} lines):\n${finalDocuments.review?.content.split("\n").slice(0, 12).join("\n")}`);
+
+let standardAfter = await waitForStage(standardTask.id, ["done", "awaiting-approval", "failed"]);
+log(`standard after review: stage=${standardAfter.stage} step=${standardAfter.stepIndex} verdict=${standardAfter.reviewVerdict} reason=${standardAfter.failureReason}`);
+if (standardAfter.stage === "awaiting-approval") {
+  await daemon("approveTask", { taskId: standardTask.id });
+  standardAfter = await waitForStage(standardTask.id, ["done", "failed"]);
+  log(`standard after approving the review: stage=${standardAfter.stage}`);
+}
 await sleep(3000);
+
+await describeRuns("standard", standardTask.id, names);
+await describeRuns("quick   ", quickTask.id, names);
+const finalQuick = (await daemon("listTasks")).find((task) => task.id === quickTask.id);
+log(`quick final stage=${finalQuick.stage}`);
 for (const repo of [be, fe]) {
-  const branches = repo.git("branch", "--format=%(refname:short)");
-  const gatherBranch = branches.split("\n").find((branch) => branch.startsWith("fleet/"));
-  log(`${repo.path.endsWith("be") ? "be" : "fe"} branches: ${branches.split("\n").join(", ")}`);
-  if (gatherBranch) log(`   ${gatherBranch} changed: ${repo.git("diff", "--stat", "master", gatherBranch).split("\n").slice(-1)[0]}`);
-  log(`   worktrees: ${repo.git("worktree", "list").split("\n").length} · master status: ${JSON.stringify(repo.git("status", "--porcelain"))}`);
+  const branches = repo.git("branch", "--format=%(refname:short)").split("\n");
+  const gatherBranch = branches.find((branch) => branch.startsWith("fleet/"));
+  const changed = gatherBranch ? repo.git("diff", "--stat", "master", gatherBranch).split("\n").slice(-1)[0] : "no gather branch";
+  log(`${repo.path.endsWith("be") ? "be" : "fe"}: ${changed} · contact line gathered=${gatherBranch ? repo.git("show", `${gatherBranch}:${repo.path.endsWith("be") ? "API.md" : "README.md"}`).includes("Contact:") : false} · master clean=${repo.git("status", "--porcelain") === ""}`);
 }
-log(`be API.md on gather branch mentions /health: ${readFileSync(join(be.path, ".claude", "worktrees", "fleet-gather", "API.md"), "utf8").includes("/health")}`);
-log(`fe README.md on gather branch mentions /health: ${readFileSync(join(fe.path, ".claude", "worktrees", "fleet-gather", "README.md"), "utf8").includes("/health")}`);
 await daemon("shutdown");

@@ -1296,3 +1296,184 @@ tbody tr.selected {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.team {
+  display: grid;
+  gap: 20px;
+}
+
+.team-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.team-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.team-head button {
+  margin-left: auto;
+}
+
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.team-card {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.team-card-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.team-card .role-tag,
+.workflow-steps .role-tag,
+.step-toggle .role-tag {
+  margin-left: 0;
+}
+
+.role-plan {
+  color: var(--running);
+  border-color: var(--running);
+}
+
+.role-dev {
+  color: var(--done);
+  border-color: var(--done);
+}
+
+.role-review {
+  color: var(--attention);
+  border-color: var(--attention);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.workflow-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.workflow-steps li > * + * {
+  margin-left: 6px;
+}
+
+.skill-list {
+  max-height: 240px;
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px;
+}
+
+.skill-option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  align-items: start;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-weight: normal;
+  cursor: pointer;
+}
+
+.skill-option > span {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.skill-option.on {
+  background: var(--soft);
+}
+
+.step-editor {
+  display: grid;
+  gap: 8px;
+}
+
+.step-draft {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 8px;
+  opacity: 0.7;
+}
+
+.step-draft.on {
+  opacity: 1;
+}
+
+.step-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: normal;
+}
+
+.step-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: normal;
+}
+
+.step-now {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.verdict {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.verdict-blocking {
+  color: var(--failed);
+}
+
+.verdict-clear {
+  color: var(--done);
+}

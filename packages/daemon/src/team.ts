@@ -1,0 +1,179 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { AgentProfile, AgentRole, SkillSummary, Workflow, WorkflowStep } from "@agent-fleet/shared";
+
+export class TeamError extends Error {
+  override name = "TeamError";
+}
+
+export interface SkillCatalog {
+  listSkills(): Promise<SkillSummary[]>;
+}
+
+export type AgentDraft = Omit<AgentProfile, "id"> & { id: string | null };
+export type WorkflowDraft = Omit<Workflow, "id"> & { id: string | null };
+
+const SKILL_FILE_NAME = "SKILL.md";
+const MAX_NAME_LENGTH = 80;
+const MAX_INSTRUCTIONS_LENGTH = 10_000;
+const MODEL_PATTERN = /^[A-Za-z0-9._[\]-]+$/;
+const STEP_POSITION: Record<AgentRole, number> = { plan: 0, dev: 1, review: 2 };
+const FRONTMATTER_PATTERN = /^﻿?---\r?\n([\s\S]*?)\r?\n---/;
+
+export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
+
+export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
+  const agents: AgentProfile[] = [
+    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "" },
+    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "" },
+    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["review-diff"], instructions: "" },
+  ];
+  const workflows: Workflow[] = [
+    {
+      id: "workflow-standard",
+      name: "Plan, approve, develop, review",
+      steps: [
+        { role: "plan", agentId: "agent-planner", waitForApproval: true },
+        { role: "dev", agentId: "agent-developer", waitForApproval: false },
+        { role: "review", agentId: "agent-reviewer", waitForApproval: false },
+      ],
+    },
+  ];
+  return { agents, workflows };
+}
+
+function readFrontmatterField(frontmatter: string, field: string): string | null {
+  const line = frontmatter.split(/\r?\n/).find((candidate) => candidate.startsWith(`${field}:`));
+  if (!line) return null;
+  const value = line.slice(field.length + 1).trim().replace(/^["']|["']$/g, "");
+  return value.length > 0 && value !== ">" && value !== "|" ? value : null;
+}
+
+function isFileNotFound(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+export class DirectorySkillCatalog implements SkillCatalog {
+  private readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
+
+  async listSkills(): Promise<SkillSummary[]> {
+    const entries = await readdir(this.root, { withFileTypes: true }).catch((error: unknown) => {
+      if (isFileNotFound(error)) return [];
+      throw error;
+    });
+    const skills: SkillSummary[] = [];
+    for (const entry of entries.filter((candidate) => candidate.isDirectory())) {
+      const text = await readFile(join(this.root, entry.name, SKILL_FILE_NAME), "utf8").catch((error: unknown) => {
+        if (isFileNotFound(error)) return null;
+        throw error;
+      });
+      if (text === null) continue;
+      const frontmatter = FRONTMATTER_PATTERN.exec(text)?.[1] ?? "";
+      skills.push({ name: readFrontmatterField(frontmatter, "name") ?? entry.name, description: readFrontmatterField(frontmatter, "description") ?? "" });
+    }
+    return skills.sort((left, right) => left.name.localeCompare(right.name));
+  }
+}
+
+function requireName(name: string, kind: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) throw new TeamError(`A ${kind} needs a name`);
+  if (trimmed.length > MAX_NAME_LENGTH) throw new TeamError(`${kind} names are limited to ${MAX_NAME_LENGTH} characters`);
+  return trimmed;
+}
+
+export class TeamRegistry {
+  private readonly agents: Map<string, AgentProfile>;
+  private readonly workflows: Map<string, Workflow>;
+  private readonly catalog: SkillCatalog;
+  private readonly createId: () => string;
+
+  constructor(team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[] }, catalog: SkillCatalog, createId: () => string) {
+    this.agents = new Map(team.agents.map((agent) => [agent.id, agent]));
+    this.workflows = new Map(team.workflows.map((workflow) => [workflow.id, workflow]));
+    this.catalog = catalog;
+    this.createId = createId;
+  }
+
+  listSkills(): Promise<SkillSummary[]> {
+    return this.catalog.listSkills();
+  }
+
+  listAgents(): AgentProfile[] {
+    return [...this.agents.values()];
+  }
+
+  listWorkflows(): Workflow[] {
+    return [...this.workflows.values()];
+  }
+
+  requireAgent(agentId: string): AgentProfile {
+    const agent = this.agents.get(agentId);
+    if (!agent) throw new TeamError(`Agent ${agentId} does not exist`);
+    return agent;
+  }
+
+  requireWorkflow(workflowId: string): Workflow {
+    const workflow = this.workflows.get(workflowId);
+    if (!workflow) throw new TeamError(`Workflow ${workflowId} does not exist`);
+    return workflow;
+  }
+
+  async saveAgent(draft: AgentDraft): Promise<AgentProfile> {
+    if (draft.id) this.requireAgent(draft.id);
+    const name = requireName(draft.name, "agent");
+    const model = draft.model?.trim() || null;
+    if (model && !MODEL_PATTERN.test(model)) throw new TeamError(`"${model}" is not a model name`);
+    if (draft.instructions.length > MAX_INSTRUCTIONS_LENGTH) throw new TeamError(`Agent instructions are limited to ${MAX_INSTRUCTIONS_LENGTH} characters`);
+    const skills = [...new Set(draft.skills)];
+    const installed = new Set((await this.catalog.listSkills()).map((skill) => skill.name));
+    const missing = skills.filter((skill) => !installed.has(skill));
+    if (missing.length > 0) throw new TeamError(`These skills are not installed: ${missing.join(", ")}`);
+    if (draft.id) this.assertRoleChangeKeepsWorkflowsValid(draft.id, draft.role);
+
+    const agent: AgentProfile = { id: draft.id ?? this.createId(), name, role: draft.role, model, skills, instructions: draft.instructions.trim() };
+    this.agents.set(agent.id, agent);
+    return agent;
+  }
+
+  deleteAgent(agentId: string): void {
+    this.requireAgent(agentId);
+    const users = this.listWorkflows().filter((workflow) => workflow.steps.some((step) => step.agentId === agentId));
+    if (users.length > 0) throw new TeamError(`The agent is used by: ${users.map((workflow) => workflow.name).join(", ")}`);
+    this.agents.delete(agentId);
+  }
+
+  saveWorkflow(draft: WorkflowDraft): Workflow {
+    if (draft.id) this.requireWorkflow(draft.id);
+    const workflow: Workflow = { id: draft.id ?? this.createId(), name: requireName(draft.name, "workflow"), steps: this.validateSteps(draft.steps) };
+    this.workflows.set(workflow.id, workflow);
+    return workflow;
+  }
+
+  deleteWorkflow(workflowId: string): void {
+    this.requireWorkflow(workflowId);
+    this.workflows.delete(workflowId);
+  }
+
+  private validateSteps(steps: readonly WorkflowStep[]): WorkflowStep[] {
+    if (steps.length === 0) throw new TeamError("A workflow needs at least one step");
+    steps.forEach((step, index) => {
+      const agent = this.requireAgent(step.agentId);
+      if (agent.role !== step.role) throw new TeamError(`${agent.name} is a ${ROLE_LABELS[agent.role]} agent and cannot run the ${ROLE_LABELS[step.role]} step`);
+      const previous = steps[index - 1];
+      if (previous && STEP_POSITION[previous.role] >= STEP_POSITION[step.role]) throw new TeamError("Steps run in the order Plan, Develop, Review, each at most once");
+    });
+    const hasReview = steps.some((step) => step.role === "review");
+    if (hasReview && !steps.some((step) => step.role === "dev")) throw new TeamError("A Review step needs a Develop step to review");
+    return steps.map((step) => ({ role: step.role, agentId: step.agentId, waitForApproval: step.waitForApproval }));
+  }
+
+  private assertRoleChangeKeepsWorkflowsValid(agentId: string, role: AgentRole): void {
+    const conflicting = this.listWorkflows().filter((workflow) => workflow.steps.some((step) => step.agentId === agentId && step.role !== role));
+    if (conflicting.length > 0) throw new TeamError(`Changing the role would break: ${conflicting.map((workflow) => workflow.name).join(", ")}`);
+  }
+}

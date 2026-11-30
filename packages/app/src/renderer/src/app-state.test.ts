@@ -25,6 +25,7 @@ function makeRun(overrides: Partial<Run>): Run {
     resolvesRunId: null,
     taskId: null,
     role: "adhoc",
+    agentId: null,
     extraDirs: [],
     ...overrides,
   };

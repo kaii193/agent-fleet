@@ -10,6 +10,7 @@ import { NewTaskForm } from "./components/NewTaskForm";
 import { RunDetail } from "./components/RunDetail";
 import { TaskDetail } from "./components/TaskDetail";
 import { TasksView } from "./components/TasksView";
+import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
 import { WorkspaceRail } from "./components/WorkspaceRail";
@@ -21,6 +22,7 @@ const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Fleet"],
   ["tasks", "Tasks"],
   ["agents", "Agents"],
+  ["team", "Team"],
 ];
 
 function toAction(notification: DaemonNotification): AppAction {
@@ -159,9 +161,9 @@ export function App() {
 
   const stopRun = (runId: string) => runSafely(async () => dispatch({ type: "run-updated", run: await callDaemon("stopRun", { runId }) }));
 
-  const createTask = async (homeProjectId: string, title: string, description: string): Promise<boolean> => {
+  const createTask = async (homeProjectId: string, workflowId: string, title: string, description: string): Promise<boolean> => {
     try {
-      const task = await callDaemon("createTask", { homeProjectId, title, description });
+      const task = await callDaemon("createTask", { homeProjectId, workflowId, title, description });
       dispatch({ type: "task-updated", task });
       dispatch({ type: "view-changed", view: "tasks" });
       dispatch({ type: "task-selected", taskId: task.id });
@@ -284,7 +286,7 @@ export function App() {
         )}
         {isNewTaskOpen && (
           <Modal title="New task for the agent team" onClose={closeNewTask}>
-            <NewTaskForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateTask={createTask} />
+            <NewTaskForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateTask={createTask} onError={reportError} />
           </Modal>
         )}
         {state.noticeMessage && (
@@ -327,6 +329,8 @@ export function App() {
                 selectedTaskId={state.selectedTaskId}
                 onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
               />
+            ) : state.view === "team" ? (
+              <TeamView onError={reportError} />
             ) : (
               <AgentsView
                 runs={visibleRuns}

@@ -1,5 +1,8 @@
 import { basename } from "node:path";
 import type {
+  AgentProfile,
+  SkillSummary,
+  Workflow,
   RunMergeResult,
   RunRole,
   Task,
@@ -20,6 +23,7 @@ import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
+import { createDefaultTeam, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
 import type { DaemonState, StateStore } from "./state-store.ts";
@@ -44,6 +48,7 @@ export interface OrchestratorDependencies {
   gather: GatherGit;
   autoGather: boolean;
   contextFiles: RunContextFiles;
+  skills: SkillCatalog;
   tasksRoot: string;
   agent: AgentSettings;
   maxConcurrentRuns: number;
@@ -125,6 +130,7 @@ function createRunRecord(fields: Pick<Run, "id" | "projectId" | "prompt" | "work
     mergeNote: null,
     resolvesRunId: null,
     taskId: null,
+    agentId: null,
     role: fields.resolvesRunId ? "resolve" : "adhoc",
     extraDirs: [],
     ...fields,
@@ -145,12 +151,15 @@ export class RunOrchestrator {
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
   private readonly taskCoordinator: TaskCoordinator;
+  private readonly team: TeamRegistry;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
     this.workspaces = [...state.workspaces];
     this.projects = [...state.projects];
     this.runs = new Map(state.runs.map((run) => [run.id, run]));
+    const hasNoTeam = state.agents.length === 0 && state.workflows.length === 0;
+    this.team = new TeamRegistry(hasNoTeam ? createDefaultTeam() : state, deps.skills, deps.createId);
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
   }
 
@@ -163,12 +172,46 @@ export class RunOrchestrator {
     return orchestrator;
   }
 
+  listSkills(): Promise<SkillSummary[]> {
+    return this.team.listSkills();
+  }
+
+  listAgents(): AgentProfile[] {
+    return this.team.listAgents();
+  }
+
+  async saveAgent(draft: AgentDraft): Promise<AgentProfile> {
+    const agent = await this.team.saveAgent(draft);
+    await this.persist();
+    return agent;
+  }
+
+  async deleteAgent(agentId: string): Promise<void> {
+    this.team.deleteAgent(agentId);
+    await this.persist();
+  }
+
+  listWorkflows(): Workflow[] {
+    return this.team.listWorkflows();
+  }
+
+  async saveWorkflow(draft: WorkflowDraft): Promise<Workflow> {
+    const workflow = this.team.saveWorkflow(draft);
+    await this.persist();
+    return workflow;
+  }
+
+  async deleteWorkflow(workflowId: string): Promise<void> {
+    this.team.deleteWorkflow(workflowId);
+    await this.persist();
+  }
+
   listTasks(): Task[] {
     return this.taskCoordinator.listTasks();
   }
 
-  createTask(homeProjectId: string, title: string, description: string): Promise<Task> {
-    return this.taskCoordinator.createTask(homeProjectId, title, description);
+  createTask(homeProjectId: string, workflowId: string, title: string, description: string): Promise<Task> {
+    return this.taskCoordinator.createTask(homeProjectId, this.team.requireWorkflow(workflowId), title, description);
   }
 
   approveTask(taskId: string): Promise<Task> {
@@ -190,6 +233,7 @@ export class RunOrchestrator {
   private createTaskHost(): TaskHost {
     return {
       requireProject: (projectId) => this.requireProject(projectId),
+      requireAgent: (agentId) => this.team.requireAgent(agentId),
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
       startTaskRun: (spec) => this.startTaskRun(spec),
       requireRun: (runId) => this.requireRun(runId),
@@ -225,6 +269,7 @@ export class RunOrchestrator {
       worktreeName: `${spec.role}-${id}`,
       createdAt: this.deps.now().toISOString(),
       taskId: spec.taskId,
+      agentId: spec.agentId,
       role: spec.role,
       extraDirs: spec.extraDirs,
     });
@@ -578,6 +623,7 @@ export class RunOrchestrator {
     }
 
     const { agent } = this.deps;
+    const model = this.team.listAgents().find((profile) => profile.id === run.agentId)?.model ?? agent.model;
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project);
     const args = buildClaudeArgs({
@@ -586,7 +632,7 @@ export class RunOrchestrator {
       addDirs: run.extraDirs,
       maxTurns: agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
-      ...(agent.model ? { model: agent.model } : {}),
+      ...(model ? { model } : {}),
       ...(contextFile ? { appendSystemPromptFile: contextFile } : {}),
     });
     active.handle = this.deps.startRun({
@@ -684,6 +730,8 @@ export class RunOrchestrator {
       projects: [...this.projects],
       runs: this.listRuns(),
       tasks: this.taskCoordinator.listTasks(),
+      agents: this.team.listAgents(),
+      workflows: this.team.listWorkflows(),
     });
   }
 

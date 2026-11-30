@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { Project, Run, Task, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, Project, Run, Task, Workflow, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
@@ -8,6 +8,8 @@ export interface DaemonState {
   projects: Project[];
   runs: Run[];
   tasks: Task[];
+  agents: AgentProfile[];
+  workflows: Workflow[];
 }
 
 export class CorruptStateError extends Error {
@@ -38,6 +40,7 @@ const runSchema = z.object({
   resolvesRunId: z.string().nullable().default(null),
   taskId: z.string().nullable().default(null),
   role: z.enum(["adhoc", "plan", "dev", "review", "resolve"]).default("adhoc"),
+  agentId: z.string().nullable().default(null),
   extraDirs: z.array(z.string()).default([]),
 });
 
@@ -48,12 +51,31 @@ const workspaceSchema = z.object({
   repos: z.array(z.object({ projectId: z.string(), role: z.string(), hint: z.string() })),
 });
 
+const agentRoleSchema = z.enum(["plan", "dev", "review"]);
+
+const agentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: agentRoleSchema,
+  model: z.string().nullable(),
+  skills: z.array(z.string()),
+  instructions: z.string(),
+});
+
+const workflowStepSchema = z.object({ role: agentRoleSchema, agentId: z.string(), waitForApproval: z.boolean() });
+
+const workflowSchema = z.object({ id: z.string(), name: z.string(), steps: z.array(workflowStepSchema) });
+
 const taskSchema = z.object({
   id: z.string(),
   homeProjectId: z.string(),
   title: z.string(),
   description: z.string(),
   stage: z.enum(["planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"]),
+  workflowName: z.string().default(""),
+  steps: z.array(workflowStepSchema).default([]),
+  stepIndex: z.number().default(0),
+  reviewVerdict: z.enum(["blocking", "clear"]).nullable().default(null),
   planRunIds: z.array(z.string()),
   planPath: z.string().nullable(),
   repoOrder: z.array(z.array(z.string())),
@@ -69,12 +91,14 @@ const taskSchema = z.object({
 
 const stateSchema = z.object({
   tasks: z.array(taskSchema).default([]),
+  agents: z.array(agentSchema).default([]),
+  workflows: z.array(workflowSchema).default([]),
   workspaces: z.array(workspaceSchema).default([]),
   projects: z.array(projectSchema),
   runs: z.array(runSchema),
 });
 
-const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [] };
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [] };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

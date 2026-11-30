@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { StatusBadge } from "./StatusBadge";
 import { TaskStageBadge } from "./TasksView";
+import { ROLE_LABELS } from "./TeamView";
 
 interface TaskDetailProps {
   task: Task;
@@ -21,6 +22,8 @@ export function TaskDetail(props: TaskDetailProps) {
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
+  const waitingStep = task.stage === "awaiting-approval" ? task.steps[task.stepIndex] : undefined;
+  const isPlanApproval = waitingStep?.role === "plan";
   const taskRuns = runs.filter((run) => run.taskId === task.id).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 
   useEffect(() => {
@@ -50,6 +53,19 @@ export function TaskDetail(props: TaskDetailProps) {
       <h3 className="task-title">{task.title}</h3>
       {task.description && <p className="drawer-prompt">{task.description}</p>}
       {task.failureReason && <p className="failure">{task.failureReason}</p>}
+      {task.steps.length > 0 && (
+        <p className="muted" data-testid="task-workflow">
+          {task.workflowName}:{" "}
+          {task.steps.map((step, index) => (
+            <span key={step.role} className={index === task.stepIndex && task.stage !== "done" ? "step-now" : undefined}>
+              {index > 0 ? " → " : ""}
+              {ROLE_LABELS[step.role]}
+            </span>
+          ))}
+          {" → Gather"}
+        </p>
+      )}
+      {task.reviewVerdict && <p className={`verdict verdict-${task.reviewVerdict}`}>Review verdict: {task.reviewVerdict}</p>}
 
       {task.repoOrder.length > 0 && (
         <>
@@ -66,28 +82,37 @@ export function TaskDetail(props: TaskDetailProps) {
 
       {task.stage === "awaiting-approval" && (
         <div className="approval" data-testid="task-approval">
+          <p className="muted">
+            {isPlanApproval
+              ? "The plan is ready. Approve it to start development."
+              : "The review is done. Approve to gather the work into a branch, or reject to stop here (the worktrees are kept)."}
+          </p>
           <div className="actions">
             <button type="button" className="primary" data-testid="approve-task-button" disabled={isBusy} onClick={() => act(() => onApprove(task.id))}>
-              Approve plan
+              {isPlanApproval ? "Approve plan" : "Approve and gather"}
             </button>
             <button type="button" data-testid="reject-task-button" disabled={isBusy} onClick={() => act(() => onReject(task.id))}>
               Reject
             </button>
           </div>
-          <textarea data-testid="task-changes-input" rows={3} placeholder="What should change in the plan?" value={note} onChange={(event) => setNote(event.target.value)} />
-          <button
-            type="button"
-            data-testid="request-changes-button"
-            disabled={isBusy || !note.trim()}
-            onClick={() =>
-              act(async () => {
-                await onRequestChanges(task.id, note);
-                setNote("");
-              })
-            }
-          >
-            Request changes
-          </button>
+          {isPlanApproval && (
+            <>
+              <textarea data-testid="task-changes-input" rows={3} placeholder="What should change in the plan?" value={note} onChange={(event) => setNote(event.target.value)} />
+              <button
+                type="button"
+                data-testid="request-changes-button"
+                disabled={isBusy || !note.trim()}
+                onClick={() =>
+                  act(async () => {
+                    await onRequestChanges(task.id, note);
+                    setNote("");
+                  })
+                }
+              >
+                Request changes
+              </button>
+            </>
+          )}
         </div>
       )}
 

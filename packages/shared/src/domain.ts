@@ -6,12 +6,41 @@ export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve";
 
 export type TaskStage = "planning" | "awaiting-approval" | "developing" | "reviewing" | "done" | "failed" | "rejected";
 
+export type AgentRole = "plan" | "dev" | "review";
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: AgentRole;
+  model: string | null;
+  skills: string[];
+  instructions: string;
+}
+
+export interface WorkflowStep {
+  role: AgentRole;
+  agentId: string;
+  waitForApproval: boolean;
+}
+
+export interface Workflow {
+  id: string;
+  name: string;
+  steps: WorkflowStep[];
+}
+
+export type ReviewVerdict = "blocking" | "clear";
+
 export interface Task {
   id: string;
   homeProjectId: string;
   title: string;
   description: string;
   stage: TaskStage;
+  workflowName: string;
+  steps: WorkflowStep[];
+  stepIndex: number;
+  reviewVerdict: ReviewVerdict | null;
   planRunIds: string[];
   planPath: string | null;
   repoOrder: string[][];
@@ -66,5 +95,6 @@ export interface Run {
   resolvesRunId: string | null;
   taskId: string | null;
   role: RunRole;
+  agentId: string | null;
   extraDirs: string[];
 }

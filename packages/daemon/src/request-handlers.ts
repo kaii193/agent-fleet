@@ -18,7 +18,29 @@ const createWorkspaceSchema = z.object({ name: z.string(), rootPath: z.string().
 const addWorkspaceRepoSchema = z.object({ workspaceId: z.string(), projectId: z.string(), role: z.string(), hint: z.string() });
 const workspaceIdSchema = z.object({ workspaceId: z.string() });
 const saveWorkspaceContextSchema = z.object({ workspaceId: z.string(), content: z.string().max(MAX_WORKSPACE_CONTEXT_LENGTH) });
-const createTaskSchema = z.object({ homeProjectId: z.string(), title: z.string(), description: z.string() });
+const createTaskSchema = z.object({ homeProjectId: z.string(), workflowId: z.string(), title: z.string(), description: z.string() });
+const agentRoleSchema = z.enum(["plan", "dev", "review"]);
+const MAX_SKILLS_PER_AGENT = 50;
+const MAX_WORKFLOW_STEPS = 3;
+const saveAgentSchema = z.object({
+  agent: z.object({
+    id: z.string().nullable(),
+    name: z.string(),
+    role: agentRoleSchema,
+    model: z.string().nullable(),
+    skills: z.array(z.string()).max(MAX_SKILLS_PER_AGENT),
+    instructions: z.string(),
+  }),
+});
+const agentIdSchema = z.object({ agentId: z.string() });
+const saveWorkflowSchema = z.object({
+  workflow: z.object({
+    id: z.string().nullable(),
+    name: z.string(),
+    steps: z.array(z.object({ role: agentRoleSchema, agentId: z.string(), waitForApproval: z.boolean() })).max(MAX_WORKFLOW_STEPS),
+  }),
+});
+const workflowIdSchema = z.object({ workflowId: z.string() });
 const taskIdSchema = z.object({ taskId: z.string() });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
@@ -30,13 +52,39 @@ function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: 
 
 export function createRequestHandlers(orchestrator: RunOrchestrator, requestShutdown: () => void): TypedHandlers {
   return {
+    async listSkills(params) {
+      parseParams("listSkills", noParamsSchema, params);
+      return orchestrator.listSkills();
+    },
+    async listAgents(params) {
+      parseParams("listAgents", noParamsSchema, params);
+      return orchestrator.listAgents();
+    },
+    async saveAgent(params) {
+      return orchestrator.saveAgent(parseParams("saveAgent", saveAgentSchema, params).agent);
+    },
+    async deleteAgent(params) {
+      await orchestrator.deleteAgent(parseParams("deleteAgent", agentIdSchema, params).agentId);
+      return { deleted: true };
+    },
+    async listWorkflows(params) {
+      parseParams("listWorkflows", noParamsSchema, params);
+      return orchestrator.listWorkflows();
+    },
+    async saveWorkflow(params) {
+      return orchestrator.saveWorkflow(parseParams("saveWorkflow", saveWorkflowSchema, params).workflow);
+    },
+    async deleteWorkflow(params) {
+      await orchestrator.deleteWorkflow(parseParams("deleteWorkflow", workflowIdSchema, params).workflowId);
+      return { deleted: true };
+    },
     async listTasks(params) {
       parseParams("listTasks", noParamsSchema, params);
       return orchestrator.listTasks();
     },
     async createTask(params) {
-      const { homeProjectId, title, description } = parseParams("createTask", createTaskSchema, params);
-      return orchestrator.createTask(homeProjectId, title, description);
+      const { homeProjectId, workflowId, title, description } = parseParams("createTask", createTaskSchema, params);
+      return orchestrator.createTask(homeProjectId, workflowId, title, description);
     },
     async approveTask(params) {
       return orchestrator.approveTask(parseParams("approveTask", taskIdSchema, params).taskId);

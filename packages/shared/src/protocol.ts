@@ -1,4 +1,4 @@
-import type { Project, Run, Task, Workspace } from "./domain.ts";
+import type { AgentProfile, Project, Run, Task, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -16,9 +16,21 @@ export interface TaskDocuments {
   review: TaskDocument | null;
 }
 
+export interface SkillSummary {
+  name: string;
+  description: string;
+}
+
 export interface DaemonMethods {
+  listSkills: { params: Record<string, never>; result: SkillSummary[] };
+  listAgents: { params: Record<string, never>; result: AgentProfile[] };
+  saveAgent: { params: { agent: Omit<AgentProfile, "id"> & { id: string | null } }; result: AgentProfile };
+  deleteAgent: { params: { agentId: string }; result: { deleted: true } };
+  listWorkflows: { params: Record<string, never>; result: Workflow[] };
+  saveWorkflow: { params: { workflow: Omit<Workflow, "id"> & { id: string | null } }; result: Workflow };
+  deleteWorkflow: { params: { workflowId: string }; result: { deleted: true } };
   listTasks: { params: Record<string, never>; result: Task[] };
-  createTask: { params: { homeProjectId: string; title: string; description: string }; result: Task };
+  createTask: { params: { homeProjectId: string; workflowId: string; title: string; description: string }; result: Task };
   approveTask: { params: { taskId: string }; result: Task };
   rejectTask: { params: { taskId: string }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
@@ -66,6 +78,13 @@ export type WorktreeDeletionResult =
 export type DaemonMethodName = keyof DaemonMethods;
 
 export const DAEMON_METHOD_NAMES = [
+  "listSkills",
+  "listAgents",
+  "saveAgent",
+  "deleteAgent",
+  "listWorkflows",
+  "saveWorkflow",
+  "deleteWorkflow",
   "listTasks",
   "createTask",
   "approveTask",

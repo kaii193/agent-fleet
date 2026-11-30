@@ -6,6 +6,7 @@ import type { AgentSettings } from "./orchestrator.ts";
 
 export interface DaemonConfig {
   dataDir: string;
+  skillsDir: string;
   pipePath: string;
   maxConcurrentRuns: number;
   autoGather: boolean;
@@ -26,6 +27,7 @@ const DEFAULT_ALLOWED_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"] as const
 const environmentSchema = z.object({
   LOCALAPPDATA: z.string().min(1).optional(),
   AGENT_FLEET_DATA_DIR: z.string().min(1).optional(),
+  AGENT_FLEET_SKILLS_DIR: z.string().min(1).optional(),
   AGENT_FLEET_PIPE: z.string().min(1).optional(),
   AGENT_FLEET_MAX_CONCURRENT: z.coerce.number().int().min(1).max(MAX_CONCURRENT_RUNS_LIMIT).optional(),
   AGENT_FLEET_CLAUDE: z.string().min(1).optional(),
@@ -43,6 +45,7 @@ export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
 
   return {
     dataDir: env.AGENT_FLEET_DATA_DIR ?? join(localAppData, "agent-fleet"),
+    skillsDir: env.AGENT_FLEET_SKILLS_DIR ?? join(homedir(), ".claude", "skills"),
     pipePath: env.AGENT_FLEET_PIPE ?? buildDaemonPipePath(userInfo().username),
     maxConcurrentRuns: env.AGENT_FLEET_MAX_CONCURRENT ?? DEFAULT_MAX_CONCURRENT_RUNS,
     autoGather: env.AGENT_FLEET_AUTO_GATHER !== "0",

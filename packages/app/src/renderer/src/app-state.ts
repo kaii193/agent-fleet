@@ -2,7 +2,7 @@ import type { DaemonInfo, Project, Run, RunEvent, Task, Workspace } from "@agent
 import type { DaemonConnectionStatus } from "../../ipc-contract";
 
 export type BoardFilter = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "project"; id: string };
-export type BoardView = "fleet" | "tasks" | "agents";
+export type BoardView = "fleet" | "tasks" | "agents" | "team";
 
 export interface ContextStatus {
   path: string;

@@ -1,4 +1,19 @@
-export type { Project, Run, RunMergeState, RunRole, RunStatus, Task, TaskStage, Workspace, WorkspaceRepo } from "./domain.ts";
+export type {
+  AgentProfile,
+  AgentRole,
+  Project,
+  ReviewVerdict,
+  Run,
+  RunMergeState,
+  RunRole,
+  RunStatus,
+  Task,
+  TaskStage,
+  Workflow,
+  WorkflowStep,
+  Workspace,
+  WorkspaceRepo,
+} from "./domain.ts";
 export type {
   AgentSetup,
   DaemonInfo,
@@ -9,6 +24,7 @@ export type {
   DaemonRequest,
   DaemonResponse,
   RunMergeResult,
+  SkillSummary,
   TaskDocument,
   TaskDocuments,
   WorkspaceContext,

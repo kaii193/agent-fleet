@@ -1,0 +1,60 @@
+import type { Project, Run, RunStatus } from "@agent-fleet/shared";
+
+const ATTENTION_STATUSES: ReadonlySet<RunStatus> = new Set(["failed", "interrupted"]);
+const ATTENTION_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MS_PER_SECOND = 1000;
+const SECONDS_PER_MINUTE = 60;
+const MINUTES_PER_HOUR = 60;
+
+export interface ProjectLane {
+  project: Project;
+  runs: Run[];
+}
+
+export interface ProjectLanes {
+  activeLanes: ProjectLane[];
+  idleProjects: Project[];
+}
+
+function newestFirst(left: Run, right: Run): number {
+  return right.createdAt.localeCompare(left.createdAt);
+}
+
+export function countRunsByStatus(runs: readonly Run[]): Record<RunStatus, number> {
+  const counts: Record<RunStatus, number> = { running: 0, queued: 0, failed: 0, interrupted: 0, stopped: 0, succeeded: 0 };
+  for (const run of runs) counts[run.status] += 1;
+  return counts;
+}
+
+export function groupRunsByProject(projects: readonly Project[], runs: readonly Run[]): ProjectLanes {
+  const lanes = projects.map((project) => ({
+    project,
+    runs: runs.filter((run) => run.projectId === project.id).sort(newestFirst),
+  }));
+  return {
+    activeLanes: lanes.filter((lane) => lane.runs.length > 0),
+    idleProjects: lanes.filter((lane) => lane.runs.length === 0).map((lane) => lane.project),
+  };
+}
+
+export function selectAttentionRuns(runs: readonly Run[], now: Date): Run[] {
+  const cutoff = now.getTime() - ATTENTION_WINDOW_MS;
+  return runs
+    .filter((run) => ATTENTION_STATUSES.has(run.status))
+    .filter((run) => new Date(run.finishedAt ?? run.createdAt).getTime() >= cutoff)
+    .sort(newestFirst);
+}
+
+export function formatElapsed(run: Run, now: Date): string {
+  if (!run.startedAt) return "not started";
+  const end = run.finishedAt ? new Date(run.finishedAt) : now;
+  const totalSeconds = Math.max(0, Math.round((end.getTime() - new Date(run.startedAt).getTime()) / MS_PER_SECOND));
+  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
+  if (minutes < 1) return `${totalSeconds}s`;
+  if (minutes < MINUTES_PER_HOUR) return `${minutes}m`;
+  return `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${minutes % MINUTES_PER_HOUR}m`;
+}
+
+export function summarizePrompt(prompt: string): string {
+  return prompt.split("\n").find((line) => line.trim().length > 0)?.trim() ?? prompt;
+}

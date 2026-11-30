@@ -1,18 +1,23 @@
 import { useState } from "react";
-import type { Run, RunEvent } from "@agent-fleet/shared";
+import type { Project, Run, RunEvent } from "@agent-fleet/shared";
+import { formatElapsed } from "../console-model";
 import { describeRunEvent, formatCost } from "../format";
+import { StatusBadge } from "./StatusBadge";
 
 interface RunDetailProps {
   run: Run;
+  project: Project | undefined;
   events: readonly RunEvent[];
+  now: Date;
   onStopRun: (runId: string) => Promise<void>;
   onLoadDiff: (runId: string) => Promise<string>;
   onDeleteWorktree: (runId: string) => Promise<void>;
+  onClose: () => void;
 }
 
 const STOPPABLE_STATUSES: ReadonlySet<Run["status"]> = new Set(["queued", "running"]);
 
-export function RunDetail({ run, events, onStopRun, onLoadDiff, onDeleteWorktree }: RunDetailProps) {
+export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, onDeleteWorktree, onClose }: RunDetailProps) {
   const [diff, setDiff] = useState<{ runId: string; text: string } | null>(null);
   const isStoppable = STOPPABLE_STATUSES.has(run.status);
   const canDeleteWorktree = !isStoppable && run.worktreePath !== null;
@@ -23,13 +28,36 @@ export function RunDetail({ run, events, onStopRun, onLoadDiff, onDeleteWorktree
   };
 
   return (
-    <section className="run-detail" data-testid="run-detail" data-run-id={run.id}>
-      <header className="run-detail-header">
-        <span className={`status status-${run.status}`} data-testid="run-detail-status">
-          {run.status}
+    <aside className="drawer" data-testid="run-detail" data-run-id={run.id}>
+      <div className="drawer-top">
+        <span data-testid="run-detail-status">
+          <StatusBadge status={run.status} />
         </span>
-        <span>{formatCost(run.totalCostUsd)}</span>
-        <span>{run.permissionDenialCount} denied</span>
+        <button type="button" className="ghost" onClick={onClose} aria-label="Close run details">
+          Close
+        </button>
+      </div>
+      <p className="drawer-prompt">{run.prompt}</p>
+      {run.failureReason && <p className="failure">{run.failureReason}</p>}
+      <dl className="facts">
+        <dt>Project</dt>
+        <dd>{project?.name ?? "unknown"}</dd>
+        <dt>Time</dt>
+        <dd className="mono">{formatElapsed(run, now)}</dd>
+        <dt>Cost</dt>
+        <dd className="mono">{formatCost(run.totalCostUsd)}</dd>
+        <dt>Denied</dt>
+        <dd>{run.permissionDenialCount}</dd>
+        <dt>Branch</dt>
+        <dd className="mono">worktree-{run.worktreeName}</dd>
+        {run.worktreePath && (
+          <>
+            <dt>Worktree</dt>
+            <dd className="mono wrap">{run.worktreePath}</dd>
+          </>
+        )}
+      </dl>
+      <div className="actions">
         {isStoppable && (
           <button data-testid="stop-run-button" type="button" onClick={() => onStopRun(run.id)}>
             Stop
@@ -43,22 +71,21 @@ export function RunDetail({ run, events, onStopRun, onLoadDiff, onDeleteWorktree
             Delete worktree
           </button>
         )}
-      </header>
-      <p className="run-detail-prompt">{run.prompt}</p>
-      {run.failureReason && <p className="failure">{run.failureReason}</p>}
-      {run.worktreePath && <p className="muted">Worktree: {run.worktreePath}</p>}
+      </div>
       {visibleDiff !== null && (
         <pre className="diff" data-testid="run-diff">
           {visibleDiff || "No changes."}
         </pre>
       )}
-      <ol className="event-log">
+      <h3 className="section-title">Activity</h3>
+      <ol className="timeline">
         {events.map((event, index) => (
           <li key={index} data-testid="run-event" className={`event event-${event.kind}`}>
             {describeRunEvent(event)}
           </li>
         ))}
+        {events.length === 0 && <li className="muted">No activity yet.</li>}
       </ol>
-    </section>
+    </aside>
   );
 }

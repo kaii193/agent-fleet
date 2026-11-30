@@ -76,6 +76,10 @@ export class RunOrchestrator {
     return [...this.runs.values()];
   }
 
+  describeCapacity(): { maxConcurrentRuns: number } {
+    return { maxConcurrentRuns: this.deps.maxConcurrentRuns };
+  }
+
   getRunEvents(runId: string): Promise<RunEvent[]> {
     this.requireRun(runId);
     return this.deps.runLog.read(runId);

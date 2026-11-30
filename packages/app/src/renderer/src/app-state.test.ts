@@ -1,6 +1,6 @@
 import type { Run } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
-import { appReducer, INITIAL_APP_STATE, sortRunsNewestFirst, type AppState } from "./app-state";
+import { appReducer, INITIAL_APP_STATE, type AppState } from "./app-state";
 
 function makeRun(overrides: Partial<Run>): Run {
   return {
@@ -64,11 +64,26 @@ describe("appReducer", () => {
   });
 });
 
-describe("sortRunsNewestFirst", () => {
-  it("orders by creation time descending without mutating the input", () => {
-    const runs = [makeRun({ id: "old", createdAt: "2026-11-29T00:00:00.000Z" }), makeRun({ id: "new" })];
+describe("appReducer selection and filters", () => {
+  it("closes the run drawer and drops its events", () => {
+    const selected = appReducer(INITIAL_APP_STATE, { type: "run-selected", runId: "r1", events: [{ kind: "assistant-text", text: "hi" }] });
 
-    expect(sortRunsNewestFirst(runs).map((run) => run.id)).toEqual(["new", "old"]);
-    expect(runs.map((run) => run.id)).toEqual(["old", "new"]);
+    const closed = appReducer(selected, { type: "run-deselected" });
+
+    expect(closed.selectedRunId).toBeNull();
+    expect(closed.selectedRunEvents).toEqual([]);
+  });
+
+  it("filters to one project and back to all", () => {
+    const filtered = appReducer(INITIAL_APP_STATE, { type: "project-filter-changed", projectId: "p1" });
+
+    expect(filtered.projectFilterId).toBe("p1");
+    expect(appReducer(filtered, { type: "project-filter-changed", projectId: null }).projectFilterId).toBeNull();
+  });
+
+  it("stores the daemon's concurrency limit with the snapshot", () => {
+    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3 } });
+
+    expect(loaded.daemonInfo).toEqual({ maxConcurrentRuns: 3 });
   });
 });

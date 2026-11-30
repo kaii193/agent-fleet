@@ -37,6 +37,12 @@ describe("createRequestHandlers", () => {
     expect(shutdownRequests).toBe(1);
   });
 
+  it("reports the configured concurrency limit", async () => {
+    const handlers = createRequestHandlers(await createEmptyOrchestrator(), () => undefined);
+
+    expect(await handlers.getDaemonInfo({})).toEqual({ maxConcurrentRuns: 1 });
+  });
+
   it("rejects params with the wrong shape before reaching the orchestrator", async () => {
     const handlers = createRequestHandlers(await createEmptyOrchestrator(), () => undefined);
 

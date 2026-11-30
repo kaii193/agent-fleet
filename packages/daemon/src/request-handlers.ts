@@ -27,6 +27,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       requestShutdown();
       return { acknowledged: true };
     },
+    async getDaemonInfo(params) {
+      parseParams("getDaemonInfo", noParamsSchema, params);
+      return orchestrator.describeCapacity();
+    },
     async listProjects(params) {
       parseParams("listProjects", noParamsSchema, params);
       return orchestrator.listProjects();

@@ -11,6 +11,11 @@ export interface DaemonMethods {
   getRunDiff: { params: { runId: string }; result: { diff: string } };
   deleteRunWorktree: { params: { runId: string; isUnmergedBranchConfirmed: boolean }; result: WorktreeDeletionResult };
   shutdown: { params: Record<string, never>; result: { acknowledged: true } };
+  getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
+}
+
+export interface DaemonInfo {
+  maxConcurrentRuns: number;
 }
 
 export type WorktreeDeletionResult =
@@ -29,6 +34,7 @@ export const DAEMON_METHOD_NAMES = [
   "getRunDiff",
   "deleteRunWorktree",
   "shutdown",
+  "getDaemonInfo",
 ] as const satisfies readonly DaemonMethodName[];
 
 export function isDaemonMethodName(value: unknown): value is DaemonMethodName {

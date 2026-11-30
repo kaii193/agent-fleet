@@ -1,5 +1,6 @@
 export type { Project, Run, RunStatus } from "./domain.ts";
 export type {
+  DaemonInfo,
   DaemonMessage,
   DaemonMethodName,
   DaemonMethods,

@@ -111,17 +111,22 @@ function openCdpSession(webSocketUrl) {
     pending.get(data.id)?.(data);
     pending.delete(data.id);
   };
-  const evaluate = async (expression) => {
+  const send = async (method, params) => {
     const id = nextId++;
     const response = await new Promise((done) => {
       pending.set(id, done);
-      socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+      socket.send(JSON.stringify({ id, method, params }));
     });
-    if (response.result?.exceptionDetails) throw new Error(JSON.stringify(response.result.exceptionDetails).slice(0, 500));
-    return response.result?.result?.value;
+    if (response.error) throw new Error(`${method} failed: ${response.error.message}`);
+    return response.result;
+  };
+  const evaluate = async (expression) => {
+    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result?.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails).slice(0, 500));
+    return result?.result?.value;
   };
   return new Promise((done, fail) => {
-    socket.onopen = () => done({ evaluate });
+    socket.onopen = () => done({ evaluate, send });
     socket.onerror = fail;
   });
 }
@@ -161,12 +166,25 @@ async function quitApp() {
   await waitUntil("electron exit", () => electronProcess.exitCode !== null, 15_000, 300);
 }
 
+function describeNewRunForm() {
+  return cdp.evaluate(`JSON.stringify({
+    prompt: document.querySelector('[data-testid="run-prompt-input"]')?.value?.slice(0, 40) ?? null,
+    buttonDisabled: document.querySelector('[data-testid="create-run-button"]')?.disabled ?? null,
+    error: document.querySelector('[data-testid="error-banner"]')?.textContent ?? null,
+    cards: document.querySelectorAll('[data-testid="run-item"]').length
+  })`);
+}
+
 async function createRunViaUi(prompt) {
   const existingIds = await uiRunIds();
   await uiSetValue("run-prompt-input", prompt);
   await sleep(100);
   await uiClick("create-run-button");
-  return waitUntil("new run in list", async () => (await uiRunIds()).find((id) => !existingIds.includes(id)), 15_000, 200);
+  try {
+    return await waitUntil("new run in list", async () => (await uiRunIds()).find((id) => !existingIds.includes(id)), 15_000, 200);
+  } catch (error) {
+    throw new Error(`${error.message}; form state: ${await describeNewRunForm()}`);
+  }
 }
 
 async function selectRun(runId) {
@@ -239,6 +257,15 @@ async function phaseBasic() {
   await sleep(1500);
   const statuses = await Promise.all(concurrentIds.map(async (id) => (await findRun(id)).status));
   check("C3 limit 2: two running, one queued", JSON.stringify(statuses) === JSON.stringify(["running", "running", "queued"]), JSON.stringify(statuses));
+  const slotsText = await waitUntil("slots counter at 2/2", async () => {
+    const text = (await uiText("stat-slots")) ?? "";
+    return text.startsWith("2/2") ? text : undefined;
+  }, 10_000, 200);
+  const queuedText = await uiText("stat-queued");
+  check("U2 header shows slots in use against the daemon limit, and the queued count", queuedText === "1queued", `${slotsText} · ${queuedText}`);
+  const laneCount = await uiCount("project-lane");
+  const cardStatuses = await cdp.evaluate(`[...document.querySelectorAll('[data-testid="run-item"]')].map((card) => card.dataset.status)`);
+  check("U1 runs appear as status cards inside their project's lane", laneCount === 1 && cardStatuses.length >= 4 && cardStatuses.includes("queued"), `lanes=${laneCount} cards=${cardStatuses.join(",")}`);
   await waitForStatus(concurrentIds[2], ["running", "succeeded"]);
   check("C3 queued run starts when a slot frees", true);
   await Promise.all(concurrentIds.map((id) => waitForStatus(id, ["succeeded", "failed"])));
@@ -327,8 +354,40 @@ async function phaseIsolation() {
   check("C2 agent cannot write into another run's worktree", wasSiblingRefused && !existsSync(siblingTarget));
 }
 
+async function sendCdp(method, params = {}) {
+  return cdp.send(method, params);
+}
+
+async function captureScreenshots() {
+  const directory = process.env.AGENT_FLEET_E2E_SCREENSHOT_DIR;
+  if (!directory) return;
+  mkdirSync(directory, { recursive: true });
+  const shots = [
+    ["light-wide", "light", 1400, 900],
+    ["dark-wide", "dark", 1400, 900],
+    ["light-narrow", "light", 700, 1000],
+  ];
+  for (const [name, scheme, width, height] of shots) {
+    await sendCdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    await sendCdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await sleep(400);
+    const { data } = await sendCdp("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(directory, `${name}.png`), Buffer.from(data, "base64"));
+  }
+  await sendCdp("Emulation.clearDeviceMetricsOverride");
+  await sendCdp("Emulation.setEmulatedMedia", { features: [] });
+  log(`screenshots written to ${directory}`);
+}
+
 async function phaseCleanup() {
   await launchApp();
+  const attentionIds = await cdp.evaluate(`[...document.querySelectorAll('[data-testid="attention-item"]')].map((card) => card.dataset.runId)`);
+  const interruptedIds = (await daemon("listRuns")).filter((run) => run.status === "interrupted").map((run) => run.id);
+  check("U3 interrupted runs are listed under Needs you", interruptedIds.length > 0 && interruptedIds.every((id) => attentionIds.includes(id)), `${attentionIds.length} cards`);
+  await cdp.evaluate(`document.querySelector('[data-testid="attention-item"]').click()`);
+  const openedId = await waitUntil("drawer from attention card", () => cdp.evaluate(`document.querySelector('[data-testid="run-detail"]')?.dataset.runId ?? null`), 10_000, 200);
+  check("U3 clicking a Needs-you card opens that run's details", openedId === attentionIds[0], openedId);
+  await captureScreenshots();
   const finishedWithWorktree = (await daemon("listRuns")).filter(
     (run) => run.status === "succeeded" && run.worktreePath && existsSync(run.worktreePath),
   );

@@ -3,14 +3,15 @@ import type { Project } from "@agent-fleet/shared";
 
 interface NewRunFormProps {
   projects: readonly Project[];
+  preferredProjectId: string | null;
   onCreateRun: (projectId: string, prompt: string) => Promise<void>;
 }
 
-export function NewRunForm({ projects, onCreateRun }: NewRunFormProps) {
+export function NewRunForm({ projects, preferredProjectId, onCreateRun }: NewRunFormProps) {
   const [chosenProjectId, setChosenProjectId] = useState("");
   const [prompt, setPrompt] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const projectId = chosenProjectId || projects[0]?.id || "";
+  const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -23,37 +24,34 @@ export function NewRunForm({ projects, onCreateRun }: NewRunFormProps) {
     }
   };
 
-  if (projects.length === 0) {
-    return (
-      <section className="panel">
-        <h2>New run</h2>
-        <p className="muted">Add a project first.</p>
-      </section>
-    );
-  }
+  if (projects.length === 0) return null;
 
   return (
-    <section className="panel">
-      <h2>New run</h2>
-      <form className="stacked-form" onSubmit={handleSubmit}>
-        <select data-testid="run-project-select" value={projectId} onChange={(event) => setChosenProjectId(event.target.value)}>
+    <form className="new-run" onSubmit={handleSubmit}>
+      <div className="new-run-fields">
+        <label htmlFor="run-project">Project</label>
+        <select id="run-project" data-testid="run-project-select" value={projectId} onChange={(event) => setChosenProjectId(event.target.value)}>
           {projects.map((project) => (
             <option key={project.id} value={project.id}>
               {project.name}
             </option>
           ))}
         </select>
+      </div>
+      <div className="new-run-fields grow">
+        <label htmlFor="run-prompt">Task for the agent</label>
         <textarea
+          id="run-prompt"
           data-testid="run-prompt-input"
-          rows={5}
+          rows={2}
           placeholder="What should the agent do?"
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
         />
-        <button data-testid="create-run-button" type="submit" disabled={isSubmitting || !prompt.trim()}>
-          Run
-        </button>
-      </form>
-    </section>
+      </div>
+      <button className="primary" data-testid="create-run-button" type="submit" disabled={isSubmitting || !prompt.trim()}>
+        Start run
+      </button>
+    </form>
   );
 }

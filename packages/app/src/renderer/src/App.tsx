@@ -1,19 +1,34 @@
-import { useCallback, useEffect, useReducer } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import type { DaemonNotification } from "@agent-fleet/shared";
-import { appReducer, INITIAL_APP_STATE, sortRunsNewestFirst, type AppAction } from "./app-state";
+import { appReducer, INITIAL_APP_STATE, type AppAction } from "./app-state";
+import { AttentionList } from "./components/AttentionList";
 import { NewRunForm } from "./components/NewRunForm";
-import { ProjectPanel } from "./components/ProjectPanel";
+import { ProjectLanes } from "./components/ProjectLanes";
+import { ProjectRail } from "./components/ProjectRail";
 import { RunDetail } from "./components/RunDetail";
-import { RunList } from "./components/RunList";
+import { StatsBar } from "./components/StatsBar";
+import { selectAttentionRuns } from "./console-model";
 import { callDaemon } from "./daemon-api";
+
+const CLOCK_TICK_MS = 15_000;
 
 function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "run-updated") return { type: "run-updated", run: notification.run };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
 }
 
+function useNow(): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), CLOCK_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
 export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE);
+  const now = useNow();
 
   const reportError = useCallback((error: unknown) => {
     dispatch({ type: "error-raised", message: error instanceof Error ? error.message : String(error) });
@@ -34,8 +49,8 @@ export function App() {
 
   useEffect(() => {
     if (state.connectionStatus !== "connected") return;
-    Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {})])
-      .then(([projects, runs]) => dispatch({ type: "snapshot-loaded", projects, runs }))
+    Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {}), callDaemon("getDaemonInfo", {})])
+      .then(([projects, runs, daemonInfo]) => dispatch({ type: "snapshot-loaded", projects, runs, daemonInfo }))
       .catch(reportError);
   }, [state.connectionStatus, reportError]);
 
@@ -95,54 +110,62 @@ export function App() {
     }
   };
 
+  const filteredProject = state.projects.find((project) => project.id === state.projectFilterId);
+  const visibleProjects = filteredProject ? [filteredProject] : state.projects;
+  const visibleRuns = filteredProject ? state.runs.filter((run) => run.projectId === filteredProject.id) : state.runs;
+  const runningEverywhere = state.runs.filter((run) => run.status === "running").length;
   const selectedRun = state.runs.find((run) => run.id === state.selectedRunId);
 
   return (
     <div className="app">
-      <header className="app-header">
-        <h1>agent-fleet</h1>
-        <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
-          daemon {state.connectionStatus}
-        </span>
-        {state.connectionStatus === "disconnected" && (
-          <button type="button" onClick={() => window.agentFleet.reconnect().catch(reportError)}>
-            Reconnect
-          </button>
+      <ProjectRail
+        projects={state.projects}
+        runs={state.runs}
+        projectFilterId={state.projectFilterId}
+        onFilterChange={(projectId) => dispatch({ type: "project-filter-changed", projectId })}
+        onAddProject={addProject}
+      />
+      <section className="main">
+        <header className="top">
+          <h1>{filteredProject?.name ?? "All projects"}</h1>
+          <StatsBar runs={visibleRuns} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
+          <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
+            daemon {state.connectionStatus}
+          </span>
+          {state.connectionStatus === "disconnected" && (
+            <button type="button" onClick={() => window.agentFleet.reconnect().catch(reportError)}>
+              Reconnect
+            </button>
+          )}
+        </header>
+        {state.errorMessage && (
+          <div className="error-banner" role="alert" data-testid="error-banner">
+            <span>{state.errorMessage}</span>
+            <button type="button" onClick={() => dispatch({ type: "error-dismissed" })}>
+              Dismiss
+            </button>
+          </div>
         )}
-      </header>
-      {state.errorMessage && (
-        <div className="error-banner" role="alert" data-testid="error-banner">
-          <span>{state.errorMessage}</span>
-          <button type="button" onClick={() => dispatch({ type: "error-dismissed" })}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      <div className="layout">
-        <aside className="sidebar">
-          <ProjectPanel projects={state.projects} onAddProject={addProject} />
-          <NewRunForm projects={state.projects} onCreateRun={createRun} />
-          <RunList
-            runs={sortRunsNewestFirst(state.runs)}
-            projects={state.projects}
-            selectedRunId={state.selectedRunId}
-            onSelectRun={selectRun}
-          />
-        </aside>
-        <main className="content">
-          {selectedRun ? (
+        <div className={selectedRun ? "body with-drawer" : "body"}>
+          <div className="board">
+            <NewRunForm projects={state.projects} preferredProjectId={state.projectFilterId} onCreateRun={createRun} />
+            <AttentionList runs={selectAttentionRuns(visibleRuns, now)} projects={state.projects} onSelectRun={selectRun} />
+            <ProjectLanes projects={visibleProjects} runs={visibleRuns} selectedRunId={state.selectedRunId} now={now} onSelectRun={selectRun} />
+          </div>
+          {selectedRun && (
             <RunDetail
               run={selectedRun}
+              project={state.projects.find((project) => project.id === selectedRun.projectId)}
               events={state.selectedRunEvents}
+              now={now}
               onStopRun={stopRun}
               onLoadDiff={loadDiff}
               onDeleteWorktree={deleteWorktree}
+              onClose={() => dispatch({ type: "run-deselected" })}
             />
-          ) : (
-            <p className="muted placeholder">Select a run to see its progress.</p>
           )}
-        </main>
-      </div>
+        </div>
+      </section>
     </div>
   );
 }

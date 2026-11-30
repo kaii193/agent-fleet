@@ -24,9 +24,9 @@ export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Deve
 
 export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
   const agents: AgentProfile[] = [
-    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "" },
-    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "" },
-    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["review-diff"], instructions: "" },
+    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "", projectIds: [] },
+    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "", projectIds: [] },
+    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["review-diff"], instructions: "", projectIds: [] },
   ];
   const workflows: Workflow[] = [
     {
@@ -117,25 +117,35 @@ export class TeamRegistry {
     return agent;
   }
 
+  devAgentFor(projectId: string): AgentProfile | undefined {
+    return this.listAgents().find((agent) => agent.role === "dev" && agent.projectIds.includes(projectId));
+  }
+
+  async assertSkillsInstalled(skills: readonly string[]): Promise<void> {
+    const installed = new Set((await this.catalog.listSkills()).map((skill) => skill.name));
+    const missing = skills.filter((skill) => !installed.has(skill));
+    if (missing.length > 0) throw new TeamError(`These skills are not installed: ${missing.join(", ")}`);
+  }
+
   requireWorkflow(workflowId: string): Workflow {
     const workflow = this.workflows.get(workflowId);
     if (!workflow) throw new TeamError(`Workflow ${workflowId} does not exist`);
     return workflow;
   }
 
-  async saveAgent(draft: AgentDraft): Promise<AgentProfile> {
+  async saveAgent(draft: AgentDraft, knownProjectIds: ReadonlySet<string>): Promise<AgentProfile> {
     if (draft.id) this.requireAgent(draft.id);
     const name = requireName(draft.name, "agent");
     const model = draft.model?.trim() || null;
     if (model && !MODEL_PATTERN.test(model)) throw new TeamError(`"${model}" is not a model name`);
     if (draft.instructions.length > MAX_INSTRUCTIONS_LENGTH) throw new TeamError(`Agent instructions are limited to ${MAX_INSTRUCTIONS_LENGTH} characters`);
     const skills = [...new Set(draft.skills)];
-    const installed = new Set((await this.catalog.listSkills()).map((skill) => skill.name));
-    const missing = skills.filter((skill) => !installed.has(skill));
-    if (missing.length > 0) throw new TeamError(`These skills are not installed: ${missing.join(", ")}`);
+    await this.assertSkillsInstalled(skills);
+    const projectIds = [...new Set(draft.projectIds)];
+    this.assertBindingsValid(draft.id, draft.role, projectIds, knownProjectIds);
     if (draft.id) this.assertRoleChangeKeepsWorkflowsValid(draft.id, draft.role);
 
-    const agent: AgentProfile = { id: draft.id ?? this.createId(), name, role: draft.role, model, skills, instructions: draft.instructions.trim() };
+    const agent: AgentProfile = { id: draft.id ?? this.createId(), name, role: draft.role, model, skills, instructions: draft.instructions.trim(), projectIds };
     this.agents.set(agent.id, agent);
     return agent;
   }
@@ -170,6 +180,15 @@ export class TeamRegistry {
     const hasReview = steps.some((step) => step.role === "review");
     if (hasReview && !steps.some((step) => step.role === "dev")) throw new TeamError("A Review step needs a Develop step to review");
     return steps.map((step) => ({ role: step.role, agentId: step.agentId, waitForApproval: step.waitForApproval }));
+  }
+
+  private assertBindingsValid(agentId: string | null, role: AgentRole, projectIds: readonly string[], knownProjectIds: ReadonlySet<string>): void {
+    if (projectIds.length === 0) return;
+    if (role !== "dev") throw new TeamError("Only Develop agents can be bound to repositories");
+    const unknown = projectIds.filter((projectId) => !knownProjectIds.has(projectId));
+    if (unknown.length > 0) throw new TeamError(`Unknown repositories: ${unknown.join(", ")}`);
+    const taken = this.listAgents().find((agent) => agent.id !== agentId && agent.role === "dev" && agent.projectIds.some((projectId) => projectIds.includes(projectId)));
+    if (taken) throw new TeamError(`${taken.name} is already the developer for one of these repositories`);
   }
 
   private assertRoleChangeKeepsWorkflowsValid(agentId: string, role: AgentRole): void {

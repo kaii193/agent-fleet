@@ -181,7 +181,7 @@ export class RunOrchestrator {
   }
 
   async saveAgent(draft: AgentDraft): Promise<AgentProfile> {
-    const agent = await this.team.saveAgent(draft);
+    const agent = await this.team.saveAgent(draft, new Set(this.projects.map((project) => project.id)));
     await this.persist();
     return agent;
   }
@@ -234,6 +234,8 @@ export class RunOrchestrator {
     return {
       requireProject: (projectId) => this.requireProject(projectId),
       requireAgent: (agentId) => this.team.requireAgent(agentId),
+      devAgentFor: (projectId) => this.team.devAgentFor(projectId),
+      sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
       startTaskRun: (spec) => this.startTaskRun(spec),
       requireRun: (runId) => this.requireRun(runId),
@@ -323,6 +325,16 @@ export class RunOrchestrator {
     const workspace = this.requireWorkspace(workspaceId);
     await this.deps.contextFiles.writeWorkspaceContext(workspace, content);
     return { path: workspaceContextPath(workspace), content };
+  }
+
+  async saveWorkspaceSkills(workspaceId: string, skills: readonly string[]): Promise<Workspace> {
+    const workspace = this.requireWorkspace(workspaceId);
+    const sharedSkills = [...new Set(skills)];
+    await this.team.assertSkillsInstalled(sharedSkills);
+    const updated: Workspace = { ...workspace, sharedSkills };
+    this.workspaces = this.workspaces.map((candidate) => (candidate.id === workspaceId ? updated : candidate));
+    await this.persist();
+    return updated;
   }
 
   listProjects(): Project[] {

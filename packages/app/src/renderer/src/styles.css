@@ -1477,3 +1477,30 @@ tbody tr.selected {
 .verdict-clear {
   color: var(--done);
 }
+
+.chip-repo {
+  border-color: var(--done);
+  color: var(--done);
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: normal;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.chip-toggle.on {
+  border-color: var(--done);
+  background: var(--soft);
+}

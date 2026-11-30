@@ -326,7 +326,7 @@ describe("RunOrchestrator workspaces", () => {
     const { orchestrator, workspace, project } = await workspaceWithProject();
 
     expect(orchestrator.listWorkspaces()).toEqual([
-      { ...workspace, repos: [{ projectId: project.id, role: "core", hint: "owns openapi.yaml" }] },
+      { ...workspace, repos: [{ projectId: project.id, role: "core", hint: "owns openapi.yaml" }], sharedSkills: [] },
     ]);
   });
 

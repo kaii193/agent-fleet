@@ -15,6 +15,7 @@ export interface AgentProfile {
   model: string | null;
   skills: string[];
   instructions: string;
+  projectIds: string[];
 }
 
 export interface WorkflowStep {
@@ -71,6 +72,7 @@ export interface Workspace {
   name: string;
   rootPath: string;
   repos: WorkspaceRepo[];
+  sharedSkills: string[];
 }
 
 export interface Run {

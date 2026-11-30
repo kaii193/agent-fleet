@@ -19,6 +19,8 @@ export interface TaskRunSpec {
 export interface TaskHost {
   requireProject(projectId: string): Project;
   requireAgent(agentId: string): AgentProfile;
+  devAgentFor(projectId: string): AgentProfile | undefined;
+  sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
   startTaskRun(spec: TaskRunSpec): Promise<Run>;
   requireRun(runId: string): Run;
@@ -60,10 +62,14 @@ function describeRepositories(projects: readonly Project[]): string {
   return projects.map((project) => `- ${project.name}: ${project.repoPath}`).join("\n");
 }
 
-function describeAgent(agent: AgentProfile): string {
+function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): string {
   const lines: string[] = [];
-  if (agent.skills.length > 0) {
-    lines.push(`Your skills are: ${agent.skills.join(", ")}. Before doing the work, invoke the skill that fits this step with the Skill tool and follow it; the paths and rules in this prompt override the skill's defaults.`);
+  const ownSkills = agent.skills.filter((skill) => !sharedSkills.includes(skill));
+  if (sharedSkills.length > 0) {
+    lines.push(`Workspace skills every agent here follows: ${sharedSkills.join(", ")}. Invoke each with the Skill tool before you start and keep to its rules.`);
+  }
+  if (ownSkills.length > 0) {
+    lines.push(`Your skills are: ${ownSkills.join(", ")}. Before doing the work, invoke the skill that fits this step with the Skill tool and follow it; the paths and rules in this prompt override the skill's defaults.`);
   }
   if (agent.instructions) lines.push(`Instructions for you as ${agent.name}:\n${agent.instructions}`);
   return lines.join("\n");
@@ -227,7 +233,7 @@ export class TaskCoordinator {
       `You are the planner for agent-fleet task "${task.title}".`,
       task.description ? `\nTask description:\n${task.description}\n` : "",
       previousPlan,
-      describeAgent(agent),
+      describeAgent(agent, this.host.sharedSkillsOf(home.id)),
       "Plan this task. You run unattended: never ask questions; put anything unclear under Open Questions.",
       `Write the plan to exactly ${join(directory, PLAN_FILE)} (this replaces any default location a skill uses).`,
       `Then write ${join(directory, ORDER_FILE)} as JSON {"order": [["repo-name", ...], ...]}: the repositories that need changes, in the order they must change; repositories in the same inner list can change at the same time.`,
@@ -303,7 +309,7 @@ export class TaskCoordinator {
       await this.finishStep(taskId);
       return;
     }
-    const agent = this.host.requireAgent(this.currentStep(taskId).agentId);
+    const stepAgent = this.host.requireAgent(this.currentStep(taskId).agentId);
     const earlierWorktrees = task.devRunIds
       .map((runId) => this.host.requireRun(runId).worktreePath)
       .filter((path): path is string => path !== null);
@@ -311,12 +317,13 @@ export class TaskCoordinator {
     const startedIds: string[] = [];
     for (const projectId of step) {
       const project = this.host.requireProject(projectId);
+      const agent = this.host.devAgentFor(projectId) ?? stepAgent;
       const prompt = [
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}.`,
         task.planPath
           ? `The plan is ${task.planPath} (pass it as plan_path to skills that take one). Treat it as approved for development even though its status line may say otherwise. Implement only the parts that belong to ${project.name}; other repositories are handled by other agents.`
           : `There is no written plan. The task is:\n${task.description || task.title}`,
-        describeAgent(agent),
+        describeAgent(agent, this.host.sharedSkillsOf(projectId)),
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
@@ -357,7 +364,7 @@ export class TaskCoordinator {
       task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
       `The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read.",
-      describeAgent(agent),
+      describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
       "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
       `Write your report to exactly ${reviewPath}. Name file and line for every finding.`,
       "The last line of the report must be exactly `Verdict: blocking` if anything must be fixed before this work is gathered, otherwise `Verdict: clear`.",

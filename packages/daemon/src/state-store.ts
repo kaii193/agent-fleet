@@ -49,6 +49,7 @@ const workspaceSchema = z.object({
   name: z.string(),
   rootPath: z.string(),
   repos: z.array(z.object({ projectId: z.string(), role: z.string(), hint: z.string() })),
+  sharedSkills: z.array(z.string()).default([]),
 });
 
 const agentRoleSchema = z.enum(["plan", "dev", "review"]);
@@ -60,6 +61,7 @@ const agentSchema = z.object({
   model: z.string().nullable(),
   skills: z.array(z.string()),
   instructions: z.string(),
+  projectIds: z.array(z.string()).default([]),
 });
 
 const workflowStepSchema = z.object({ role: agentRoleSchema, agentId: z.string(), waitForApproval: z.boolean() });

@@ -30,8 +30,10 @@ const saveAgentSchema = z.object({
     model: z.string().nullable(),
     skills: z.array(z.string()).max(MAX_SKILLS_PER_AGENT),
     instructions: z.string(),
+    projectIds: z.array(z.string()),
   }),
 });
+const saveWorkspaceSkillsSchema = z.object({ workspaceId: z.string(), skills: z.array(z.string()).max(MAX_SKILLS_PER_AGENT) });
 const agentIdSchema = z.object({ agentId: z.string() });
 const saveWorkflowSchema = z.object({
   workflow: z.object({
@@ -77,6 +79,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async deleteWorkflow(params) {
       await orchestrator.deleteWorkflow(parseParams("deleteWorkflow", workflowIdSchema, params).workflowId);
       return { deleted: true };
+    },
+    async saveWorkspaceSkills(params) {
+      const { workspaceId, skills } = parseParams("saveWorkspaceSkills", saveWorkspaceSkillsSchema, params);
+      return orchestrator.saveWorkspaceSkills(workspaceId, skills);
     },
     async listTasks(params) {
       parseParams("listTasks", noParamsSchema, params);

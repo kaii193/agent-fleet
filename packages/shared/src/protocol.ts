@@ -40,6 +40,7 @@ export interface DaemonMethods {
   addWorkspaceRepo: { params: { workspaceId: string; projectId: string; role: string; hint: string }; result: Workspace };
   getWorkspaceContext: { params: { workspaceId: string }; result: WorkspaceContext };
   saveWorkspaceContext: { params: { workspaceId: string; content: string }; result: WorkspaceContext };
+  saveWorkspaceSkills: { params: { workspaceId: string; skills: string[] }; result: Workspace };
   listProjects: { params: Record<string, never>; result: Project[] };
   addProject: { params: { repoPath: string }; result: Project };
   listRuns: { params: Record<string, never>; result: Run[] };
@@ -96,6 +97,7 @@ export const DAEMON_METHOD_NAMES = [
   "addWorkspaceRepo",
   "getWorkspaceContext",
   "saveWorkspaceContext",
+  "saveWorkspaceSkills",
   "listProjects",
   "addProject",
   "listRuns",

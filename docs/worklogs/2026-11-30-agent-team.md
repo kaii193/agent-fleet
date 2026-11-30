@@ -71,3 +71,41 @@ lint=0
 - The workflow cannot loop back after a blocking review, for example by sending the review to the developer automatically. For now a human approves or rejects.
 - No automated tests were added for team.ts or the workflow paths in task-coordinator, per the user's instruction.
 - The two new skills (`write-requirement`, `review-diff`) live only in `~/.claude/skills`. They are not committed to the kaii-skills repository.
+
+## Follow-up: per-repository developers and workspace shared skills
+
+### Goal
+- Each Develop agent can be bound to repositories. In the Develop step, a repository with a bound agent is developed by that agent; every other repository uses the agent assigned to the step.
+- Each workspace has a list of shared skills. Every agent working in a repository of that workspace gets them in addition to its own skills.
+
+### Success criteria
+1. A repository bound to a Develop agent is developed by that agent. Every other repository uses the agent assigned to the step.
+2. Binding two Develop agents to the same repository is refused. Binding a non-Develop agent to a repository is refused. An unknown shared skill is refused.
+3. A run's skills are the workspace's shared skills plus the agent's own skills, and the run log shows them being invoked.
+4. typecheck, lint, and tests pass.
+
+### Result
+`node scripts/e2e/team-binding-check.mjs` was run with real agents:
+- workspace shared skill: `write-requirement`;
+- FE dev (haiku) bound to `fe`;
+- workflow "Plan and develop".
+
+The script's own report stopped on a JSON parse of a truncated tool summary, which is now fixed. The run rows were then read from the same daemon:
+```
+[09:06:55] workspace shared skills: write-requirement
+[09:06:55] unknown shared skill refused: "saveWorkspaceSkills failed: These skills are not installed: no-such-skill"
+[09:06:55] second dev for fe refused: "saveAgent failed: FE dev is already the developer for one of these repositories"
+[09:06:55] reviewer bound to a repo refused: "saveAgent failed: Only Develop agents can be bound to repositories"
+[09:07:43] task stage=done reason=null
+plan be agent=Planner model=claude-sonnet-5-5 skills=[gf-planning,write-requirement] succeeded gather=null
+dev  be agent=Developer model=claude-sonnet-5-5 skills=[write-requirement,gf-dev-from-plan] succeeded gather=merged
+dev  fe agent=FE dev model=claude-haiku-5-5 skills=[write-requirement] succeeded gather=merged
+```
+I checked screenshots of the Team tab by eye. Agent cards show their repository chips, the workflow card names the bound developers, and there is a new Shared skills section per workspace.
+
+Gates:
+```
+lint=0
+typecheck: no errors
+      Tests  138 passed (138)
+```

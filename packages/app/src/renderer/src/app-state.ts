@@ -22,6 +22,7 @@ export interface AppState {
   selectedRunEvents: RunEvent[];
   editingContextWorkspaceId: string | null;
   errorMessage: string | null;
+  noticeMessage: string | null;
 }
 
 export type AppAction =
@@ -38,7 +39,9 @@ export type AppAction =
   | { type: "context-editor-opened"; workspaceId: string }
   | { type: "context-editor-closed" }
   | { type: "error-raised"; message: string }
-  | { type: "error-dismissed" };
+  | { type: "error-dismissed" }
+  | { type: "notice-raised"; message: string }
+  | { type: "notice-dismissed" };
 
 export const INITIAL_APP_STATE: AppState = {
   connectionStatus: "connecting",
@@ -53,6 +56,7 @@ export const INITIAL_APP_STATE: AppState = {
   selectedRunEvents: [],
   editingContextWorkspaceId: null,
   errorMessage: null,
+  noticeMessage: null,
 };
 
 function upsertById<T extends { id: string }>(items: readonly T[], item: T): T[] {
@@ -95,5 +99,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, errorMessage: action.message };
     case "error-dismissed":
       return { ...state, errorMessage: null };
+    case "notice-raised":
+      return { ...state, noticeMessage: action.message };
+    case "notice-dismissed":
+      return { ...state, noticeMessage: null };
   }
 }

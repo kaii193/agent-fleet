@@ -14,6 +14,7 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
       throw new Error("no runs expected");
     },
     computeWorktreeDiff: async () => "",
+    mergeRun: async () => ({ outcome: "nothing-to-merge", integrationBranch: "fleet/integration" }),
     contextFiles: {
       isDirectory: async () => true,
       readWorkspaceContext: async () => null,

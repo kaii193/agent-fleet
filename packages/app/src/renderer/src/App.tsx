@@ -158,6 +158,21 @@ export function App() {
     }
   };
 
+  const mergeRun = (runId: string) =>
+    runSafely(async () => {
+      const result = await callDaemon("mergeRun", { runId });
+      if (result.outcome === "conflict") {
+        const files = result.conflictedFiles.join(", ");
+        dispatch({ type: "error-raised", message: `Not merged: this run conflicts with ${result.integrationBranch} in ${files}. Nothing was changed.` });
+        return;
+      }
+      const message =
+        result.outcome === "merged"
+          ? `Merged into ${result.integrationBranch} (${result.commit.slice(0, 7)}). Review that branch, then merge it into yours.`
+          : `This run is already in ${result.integrationBranch}.`;
+      dispatch({ type: "notice-raised", message });
+    });
+
   const deleteWorktree = (runId: string) =>
     runSafely(async () => {
       if (!window.confirm("Delete this run's worktree? Uncommitted changes in it will be lost.")) return;
@@ -228,6 +243,14 @@ export function App() {
             <NewRunForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateRun={createRun} />
           </Modal>
         )}
+        {state.noticeMessage && (
+          <div className="notice-banner" role="status" data-testid="notice-banner">
+            <span>{state.noticeMessage}</span>
+            <button type="button" onClick={() => dispatch({ type: "notice-dismissed" })}>
+              Dismiss
+            </button>
+          </div>
+        )}
         {state.errorMessage && (
           <div className="error-banner" role="alert" data-testid="error-banner">
             <span>{state.errorMessage}</span>
@@ -282,6 +305,7 @@ export function App() {
               onStopRun={stopRun}
               onLoadDiff={loadDiff}
               onDeleteWorktree={deleteWorktree}
+              onMergeRun={mergeRun}
               onClose={() => dispatch({ type: "run-deselected" })}
             />
           )}

@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import type {
+  RunMergeResult,
   DaemonInfo,
   DaemonNotification,
   Project,
@@ -18,6 +19,7 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
 import type { DaemonState, StateStore } from "./state-store.ts";
+import type { RunMergeInput } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 
 export interface AgentSettings {
@@ -35,6 +37,7 @@ export interface OrchestratorDependencies {
   startRun: (input: StartClaudeRunInput) => ClaudeRunHandle;
   computeWorktreeDiff: (worktreePath: string, baseCommit: string) => Promise<string>;
   deleteWorktree: (location: WorktreeLocation, isUnmergedBranchConfirmed: boolean) => Promise<WorktreeDeletionResult>;
+  mergeRun: (input: RunMergeInput) => Promise<RunMergeResult>;
   contextFiles: RunContextFiles;
   agent: AgentSettings;
   maxConcurrentRuns: number;
@@ -55,6 +58,12 @@ interface ActiveRun {
 }
 
 const MAX_PROMPT_LENGTH = 20_000;
+const MERGE_SUMMARY_LENGTH = 60;
+
+function summarizeForCommit(prompt: string): string {
+  const firstLine = prompt.split("\n").find((line) => line.trim().length > 0)?.trim() ?? "";
+  return firstLine.length <= MERGE_SUMMARY_LENGTH ? firstLine : `${firstLine.slice(0, MERGE_SUMMARY_LENGTH)}…`;
+}
 const INTERRUPTED_REASON = "The daemon stopped while this run was active";
 
 function isSameRepoPath(left: string, right: string): boolean {
@@ -67,6 +76,7 @@ export class RunOrchestrator {
   private readonly projects: Project[];
   private readonly runs: Map<string, Run>;
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
   private workspaces: Workspace[];
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
@@ -143,6 +153,36 @@ export class RunOrchestrator {
     return this.deps.computeWorktreeDiff(worktreePath, baseCommit);
   }
 
+  async mergeRun(runId: string): Promise<RunMergeResult> {
+    const run = this.requireRun(runId);
+    if (run.status === "queued" || run.status === "running") {
+      throw new OrchestratorError(`Run ${runId} is ${run.status}; wait for it to finish before merging`);
+    }
+    if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to merge`);
+    const project = this.requireProject(run.projectId);
+    const input: RunMergeInput = {
+      repoPath: project.repoPath,
+      worktreePath: run.worktreePath,
+      worktreeName: run.worktreeName,
+      summary: summarizeForCommit(run.prompt),
+    };
+
+    const result = await this.runAfterPreviousMerge(project.repoPath, () => this.deps.mergeRun(input));
+    if (result.outcome === "merged" || result.outcome === "nothing-to-merge") {
+      this.updateRun(runId, { mergedInto: result.integrationBranch });
+      await this.persist();
+    }
+    return result;
+  }
+
+  private runAfterPreviousMerge<T>(repoPath: string, merge: () => Promise<T>): Promise<T> {
+    const previous = this.mergeQueueByRepo.get(repoPath) ?? Promise.resolve();
+    const next = previous.then(merge, merge);
+    const continueQueueEvenIfThisMergeFailed = () => undefined;
+    this.mergeQueueByRepo.set(repoPath, next.then(continueQueueEvenIfThisMergeFailed, continueQueueEvenIfThisMergeFailed));
+    return next;
+  }
+
   async deleteRunWorktree(runId: string, isUnmergedBranchConfirmed: boolean): Promise<WorktreeDeletionResult> {
     const run = this.requireRun(runId);
     if (run.status === "queued" || run.status === "running") {
@@ -203,6 +243,7 @@ export class RunOrchestrator {
       permissionDenialCount: 0,
       failureReason: null,
       lastActivity: null,
+      mergedInto: null,
     };
     this.runs.set(id, run);
     this.deps.notify({ notification: "run-updated", run });

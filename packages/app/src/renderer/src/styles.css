@@ -1105,3 +1105,31 @@ tbody tr.selected {
 .logo {
   flex: none;
 }
+
+.notice-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--done);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--done) 10%, var(--panel));
+}
+
+.badges {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.badge-merged {
+  color: var(--running);
+  background: color-mix(in srgb, var(--running) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--running) 40%, transparent);
+}
+
+.merged-text {
+  color: var(--running);
+}

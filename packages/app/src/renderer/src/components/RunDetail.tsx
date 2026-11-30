@@ -12,15 +12,24 @@ interface RunDetailProps {
   onStopRun: (runId: string) => Promise<void>;
   onLoadDiff: (runId: string) => Promise<string>;
   onDeleteWorktree: (runId: string) => Promise<void>;
+  onMergeRun: (runId: string) => Promise<void>;
   onClose: () => void;
 }
 
 const STOPPABLE_STATUSES: ReadonlySet<Run["status"]> = new Set(["queued", "running"]);
 
-export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, onDeleteWorktree, onClose }: RunDetailProps) {
+export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, onDeleteWorktree, onMergeRun, onClose }: RunDetailProps) {
   const [diff, setDiff] = useState<{ runId: string; text: string } | null>(null);
+  const [isMerging, setIsMerging] = useState(false);
   const isStoppable = STOPPABLE_STATUSES.has(run.status);
   const canDeleteWorktree = !isStoppable && run.worktreePath !== null;
+  const canMerge = canDeleteWorktree && run.mergedInto === null;
+
+  const merge = async () => {
+    setIsMerging(true);
+    await onMergeRun(run.id);
+    setIsMerging(false);
+  };
   const visibleDiff = diff?.runId === run.id ? diff.text : null;
 
   const showDiff = async () => {
@@ -50,6 +59,12 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
         <dd>{run.permissionDenialCount}</dd>
         <dt>Branch</dt>
         <dd className="mono">worktree-{run.worktreeName}</dd>
+        {run.mergedInto && (
+          <>
+            <dt>Merged</dt>
+            <dd className="mono merged-text">into {run.mergedInto}</dd>
+          </>
+        )}
         {run.worktreePath && (
           <>
             <dt>Worktree</dt>
@@ -58,6 +73,11 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
         )}
       </dl>
       <div className="actions">
+        {canMerge && (
+          <button data-testid="merge-run-button" type="button" className="primary" disabled={isMerging} onClick={merge}>
+            {isMerging ? "Merging…" : "Merge into fleet/integration"}
+          </button>
+        )}
         {isStoppable && (
           <button data-testid="stop-run-button" type="button" onClick={() => onStopRun(run.id)}>
             Stop

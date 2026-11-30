@@ -21,7 +21,10 @@ export function RunCard({ run, isSelected, now, onSelect }: RunCardProps) {
       onClick={() => onSelect(run.id)}
     >
       <span className="run-card-row">
-        <StatusBadge status={run.status} />
+        <span className="badges">
+          <StatusBadge status={run.status} />
+          {run.mergedInto && <span className="badge badge-merged">Merged</span>}
+        </span>
         <span className="mono muted">{run.id.slice(0, 8)}</span>
       </span>
       <span className="run-card-title">{summarizePrompt(run.prompt)}</span>

@@ -8,6 +8,7 @@ export type {
   DaemonNotification,
   DaemonRequest,
   DaemonResponse,
+  RunMergeResult,
   WorkspaceContext,
   WorktreeDeletionResult,
 } from "./protocol.ts";

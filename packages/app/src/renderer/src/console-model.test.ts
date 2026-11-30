@@ -23,6 +23,7 @@ function makeRun(overrides: Partial<Run>): Run {
     permissionDenialCount: 0,
     failureReason: null,
     lastActivity: null,
+    mergedInto: null,
     ...overrides,
   };
 }

@@ -35,4 +35,5 @@ export interface Run {
   permissionDenialCount: number;
   failureReason: string | null;
   lastActivity: string | null;
+  mergedInto: string | null;
 }

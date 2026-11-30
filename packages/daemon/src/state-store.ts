@@ -31,6 +31,7 @@ const runSchema = z.object({
   permissionDenialCount: z.number(),
   failureReason: z.string().nullable(),
   lastActivity: z.string().nullable().default(null),
+  mergedInto: z.string().nullable().default(null),
 });
 
 const workspaceSchema = z.object({

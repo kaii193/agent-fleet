@@ -55,6 +55,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       parseParams("getDaemonInfo", noParamsSchema, params);
       return orchestrator.describeDaemon();
     },
+    async mergeRun(params) {
+      return orchestrator.mergeRun(parseParams("mergeRun", runIdSchema, params).runId);
+    },
     async listProjects(params) {
       parseParams("listProjects", noParamsSchema, params);
       return orchestrator.listProjects();

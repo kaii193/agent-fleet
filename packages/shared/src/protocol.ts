@@ -22,7 +22,13 @@ export interface DaemonMethods {
   deleteRunWorktree: { params: { runId: string; isUnmergedBranchConfirmed: boolean }; result: WorktreeDeletionResult };
   shutdown: { params: Record<string, never>; result: { acknowledged: true } };
   getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
+  mergeRun: { params: { runId: string }; result: RunMergeResult };
 }
+
+export type RunMergeResult =
+  | { outcome: "merged"; integrationBranch: string; commit: string }
+  | { outcome: "nothing-to-merge"; integrationBranch: string }
+  | { outcome: "conflict"; integrationBranch: string; conflictedFiles: string[] };
 
 export interface AgentSetup {
   model: string | null;
@@ -58,6 +64,7 @@ export const DAEMON_METHOD_NAMES = [
   "deleteRunWorktree",
   "shutdown",
   "getDaemonInfo",
+  "mergeRun",
 ] as const satisfies readonly DaemonMethodName[];
 
 export function isDaemonMethodName(value: unknown): value is DaemonMethodName {

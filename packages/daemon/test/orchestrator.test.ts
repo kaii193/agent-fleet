@@ -98,6 +98,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
       }
       return { outcome: "deleted", branch };
     },
+    mergeRun: async () => ({ outcome: "merged", integrationBranch: "fleet/integration", commit: "def456" }),
     contextFiles,
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,
@@ -138,6 +139,7 @@ function persistedRun(overrides: Partial<Run>): Run {
     permissionDenialCount: 0,
     failureReason: null,
     lastActivity: null,
+    mergedInto: null,
     ...overrides,
   };
 }

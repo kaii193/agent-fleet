@@ -62,6 +62,7 @@ const agentSchema = z.object({
   skills: z.array(z.string()),
   instructions: z.string(),
   projectIds: z.array(z.string()).default([]),
+  commandAllowlist: z.array(z.string()).default([]),
 });
 
 const workflowStepSchema = z.object({ role: agentRoleSchema, agentId: z.string(), waitForApproval: z.boolean() });

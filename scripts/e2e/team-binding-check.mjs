@@ -52,9 +52,9 @@ const saved = await daemon("saveWorkspaceSkills", { workspaceId: workspace.id, s
 log(`workspace shared skills: ${saved.sharedSkills}`);
 log(`unknown shared skill refused: ${JSON.stringify(await refusal(daemon("saveWorkspaceSkills", { workspaceId: workspace.id, skills: ["no-such-skill"] })))}`);
 
-await daemon("saveAgent", { agent: { id: null, name: "FE dev", role: "dev", model: "haiku", skills: [], instructions: "", projectIds: [fe.id] } });
-log(`second dev for fe refused: ${JSON.stringify(await refusal(daemon("saveAgent", { agent: { id: null, name: "FE dev 2", role: "dev", model: null, skills: [], instructions: "", projectIds: [fe.id] } })))}`);
-log(`reviewer bound to a repo refused: ${JSON.stringify(await refusal(daemon("saveAgent", { agent: { id: null, name: "R", role: "review", model: null, skills: [], instructions: "", projectIds: [be.id] } })))}`);
+await daemon("saveAgent", { agent: { id: null, name: "FE dev", role: "dev", model: "haiku", skills: [], instructions: "", projectIds: [fe.id], commandAllowlist: [] } });
+log(`second dev for fe refused: ${JSON.stringify(await refusal(daemon("saveAgent", { agent: { id: null, name: "FE dev 2", role: "dev", model: null, skills: [], instructions: "", projectIds: [fe.id], commandAllowlist: [] } })))}`);
+log(`reviewer bound to a repo refused: ${JSON.stringify(await refusal(daemon("saveAgent", { agent: { id: null, name: "R", role: "review", model: null, skills: [], instructions: "", projectIds: [be.id], commandAllowlist: [] } })))}`);
 
 const agents = await daemon("listAgents");
 const planner = agents.find((agent) => agent.role === "plan");

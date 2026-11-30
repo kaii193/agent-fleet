@@ -117,6 +117,7 @@ export function TeamView({ onError }: TeamViewProps) {
             <span className="chips">
               <Chips items={agent.projectIds.map(projectName)} className="chip chip-repo" />
               <Chips items={agent.skills} />
+              <Chips items={agent.commandAllowlist.map((command) => `$ ${command}`)} className="chip chip-command" />
             </span>
           </button>
         ))}

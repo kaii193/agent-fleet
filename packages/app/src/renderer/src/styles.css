@@ -1606,3 +1606,4 @@ button.skill-option:hover {
 .skill-option > .clamp-2 {
   display: -webkit-box;
 }
+.chip-command { font-family: ui-monospace, Consolas, monospace; }

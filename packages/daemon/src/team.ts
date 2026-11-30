@@ -17,6 +17,9 @@ const SKILL_FILE_NAME = "SKILL.md";
 const MAX_NAME_LENGTH = 80;
 const MAX_INSTRUCTIONS_LENGTH = 10_000;
 const MODEL_PATTERN = /^[A-Za-z0-9._[\]-]+$/;
+const MAX_ALLOWED_COMMANDS = 20;
+const MAX_COMMAND_LENGTH = 120;
+const ALLOWED_COMMAND_PATTERN = /^[A-Za-z0-9._/:@=+-]+( [A-Za-z0-9._/:@=+-]+)+$/;
 const STEP_POSITION: Record<AgentRole, number> = { plan: 0, dev: 1, review: 2 };
 const FRONTMATTER_PATTERN = /^﻿?---\r?\n([\s\S]*?)\r?\n---/;
 
@@ -24,9 +27,9 @@ export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Deve
 
 export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
   const agents: AgentProfile[] = [
-    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "", projectIds: [] },
-    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "", projectIds: [] },
-    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["gf-review-diff"], instructions: "", projectIds: [] },
+    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "", projectIds: [], commandAllowlist: [] },
+    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "", projectIds: [], commandAllowlist: [] },
+    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["gf-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] },
   ];
   const workflows: Workflow[] = [
     {
@@ -77,6 +80,18 @@ export class DirectorySkillCatalog implements SkillCatalog {
     }
     return skills.sort((left, right) => left.name.localeCompare(right.name));
   }
+}
+
+function normalizeAllowlist(commands: readonly string[]): string[] {
+  const normalized = [...new Set(commands.map((command) => command.trim().replace(/\s+/g, " ")).filter((command) => command.length > 0))];
+  if (normalized.length > MAX_ALLOWED_COMMANDS) throw new TeamError(`An agent can have at most ${MAX_ALLOWED_COMMANDS} allowed commands`);
+  const invalid = normalized.filter((command) => command.length > MAX_COMMAND_LENGTH || !ALLOWED_COMMAND_PATTERN.test(command));
+  if (invalid.length > 0) {
+    throw new TeamError(
+      `Allowed commands must be a program plus at least one subcommand or flag (e.g. "pnpm test"), without shell characters like ; & | $ > < or quotes: ${invalid.join(", ")}`,
+    );
+  }
+  return normalized;
 }
 
 function requireName(name: string, kind: string): string {
@@ -142,10 +157,11 @@ export class TeamRegistry {
     const skills = [...new Set(draft.skills)];
     await this.assertSkillsInstalled(skills);
     const projectIds = [...new Set(draft.projectIds)];
+    const commandAllowlist = normalizeAllowlist(draft.commandAllowlist);
     this.assertBindingsValid(draft.id, draft.role, projectIds, knownProjectIds);
     if (draft.id) this.assertRoleChangeKeepsWorkflowsValid(draft.id, draft.role);
 
-    const agent: AgentProfile = { id: draft.id ?? this.createId(), name, role: draft.role, model, skills, instructions: draft.instructions.trim(), projectIds };
+    const agent: AgentProfile = { id: draft.id ?? this.createId(), name, role: draft.role, model, skills, instructions: draft.instructions.trim(), projectIds, commandAllowlist };
     this.agents.set(agent.id, agent);
     return agent;
   }

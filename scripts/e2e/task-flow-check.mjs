@@ -72,8 +72,8 @@ log(`skills installed: ${skills.length}; default agents: ${(await daemon("listAg
 const [standard] = await daemon("listWorkflows");
 log(`default workflow "${standard.name}": ${standard.steps.map((step) => `${step.role}${step.waitForApproval ? "*" : ""}`).join(" > ")}`);
 
-const fastDev = await daemon("saveAgent", { agent: { id: null, name: "Fast dev", role: "dev", model: "haiku", skills: [], instructions: "Keep changes minimal.", projectIds: [] } });
-const strictReviewer = await daemon("saveAgent", { agent: { id: null, name: "Strict reviewer", role: "review", model: null, skills: ["gf-review-diff"], instructions: "", projectIds: [] } });
+const fastDev = await daemon("saveAgent", { agent: { id: null, name: "Fast dev", role: "dev", model: "haiku", skills: [], instructions: "Keep changes minimal.", projectIds: [], commandAllowlist: [] } });
+const strictReviewer = await daemon("saveAgent", { agent: { id: null, name: "Strict reviewer", role: "review", model: null, skills: ["gf-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] } });
 const quick = await daemon("saveWorkflow", {
   workflow: {
     id: null,

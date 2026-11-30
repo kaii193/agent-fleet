@@ -16,6 +16,7 @@ export interface AgentProfile {
   skills: string[];
   instructions: string;
   projectIds: string[];
+  commandAllowlist: string[];
 }
 
 export interface WorkflowStep {

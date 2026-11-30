@@ -9,6 +9,7 @@ export interface AgentFormValues {
   skills: string[];
   instructions: string;
   projectIds: string[];
+  commandAllowlist: string[];
 }
 
 interface AgentFormProps {
@@ -34,6 +35,7 @@ export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: Agent
   const [chosenSkills, setChosenSkills] = useState<string[]>(agent?.skills ?? []);
   const [projectIds, setProjectIds] = useState<string[]>(agent?.projectIds ?? []);
   const [instructions, setInstructions] = useState(agent?.instructions ?? "");
+  const [allowedCommands, setAllowedCommands] = useState((agent?.commandAllowlist ?? []).join("\n"));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const toggleProject = (projectId: string) =>
@@ -42,7 +44,15 @@ export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: Agent
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setIsSubmitting(true);
-    await onSubmit({ name, role, model: model.trim() || null, skills: chosenSkills, instructions, projectIds: role === "dev" ? projectIds : [] });
+    await onSubmit({
+      name,
+      role,
+      model: model.trim() || null,
+      skills: chosenSkills,
+      instructions,
+      projectIds: role === "dev" ? projectIds : [],
+      commandAllowlist: allowedCommands.split("\n"),
+    });
     setIsSubmitting(false);
   };
 
@@ -76,6 +86,17 @@ export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: Agent
       <label htmlFor="agent-model">Model</label>
       <input id="agent-model" placeholder="blank = daemon default (e.g. sonnet, opus)" value={model} onChange={(event) => setModel(event.target.value)} />
       <SkillPicker id="agent-skill-filter" label="Own skills (workspace shared skills are added automatically)" skills={skills} chosen={chosenSkills} onChange={setChosenSkills} />
+      <label htmlFor="agent-commands">
+        Allowed commands <span className="muted">(one per line, e.g. pnpm test; the agent may run these and add arguments, nothing else)</span>
+      </label>
+      <textarea
+        id="agent-commands"
+        data-testid="agent-commands-input"
+        rows={2}
+        placeholder={"pnpm test\npnpm lint"}
+        value={allowedCommands}
+        onChange={(event) => setAllowedCommands(event.target.value)}
+      />
       <label htmlFor="agent-instructions">Extra instructions</label>
       <textarea
         id="agent-instructions"

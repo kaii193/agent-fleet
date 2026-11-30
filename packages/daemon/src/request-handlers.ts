@@ -31,6 +31,7 @@ const saveAgentSchema = z.object({
     skills: z.array(z.string()).max(MAX_SKILLS_PER_AGENT),
     instructions: z.string(),
     projectIds: z.array(z.string()),
+    commandAllowlist: z.array(z.string()).max(MAX_SKILLS_PER_AGENT),
   }),
 });
 const saveWorkspaceSkillsSchema = z.object({ workspaceId: z.string(), skills: z.array(z.string()).max(MAX_SKILLS_PER_AGENT) });

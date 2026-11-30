@@ -635,12 +635,14 @@ export class RunOrchestrator {
     }
 
     const { agent } = this.deps;
-    const model = this.team.listAgents().find((profile) => profile.id === run.agentId)?.model ?? agent.model;
+    const profile = this.team.listAgents().find((candidate) => candidate.id === run.agentId);
+    const model = profile?.model ?? agent.model;
+    const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
-      allowedTools: ROLE_TOOLS[run.role] ?? agent.allowedTools,
+      allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...allowedCommands],
       addDirs: run.extraDirs,
       maxTurns: agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,

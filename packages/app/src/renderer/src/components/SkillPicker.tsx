@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import type { SkillSummary } from "@agent-fleet/shared";
 
 interface SkillPickerProps {
@@ -17,6 +17,12 @@ export function SkillPicker({ id, label, skills, chosen, onChange }: SkillPicker
   const suggestions = needle
     ? skills.filter((skill) => !chosen.includes(skill.name) && `${skill.name} ${skill.description}`.toLowerCase().includes(needle)).slice(0, MAX_SUGGESTIONS)
     : [];
+
+  const clearOnEscape = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Escape" || !query) return;
+    event.stopPropagation();
+    setQuery("");
+  };
 
   const add = (skillName: string) => {
     onChange([...chosen, skillName]);
@@ -40,18 +46,27 @@ export function SkillPicker({ id, label, skills, chosen, onChange }: SkillPicker
           </button>
         ))}
       </div>
-      <input id={id} placeholder={`Search ${skills.length} installed skills to add`} value={query} onChange={(event) => setQuery(event.target.value)} />
-      {needle && (
-        <div className="skill-list" data-testid="skill-list">
-          {suggestions.map((skill) => (
-            <button type="button" key={skill.name} className="skill-option" onClick={() => add(skill.name)}>
-              <strong>{skill.name}</strong>
-              <span className="muted clamp-2">{skill.description}</span>
-            </button>
-          ))}
-          {suggestions.length === 0 && <p className="muted">No skill matches.</p>}
-        </div>
-      )}
+      <div className="skill-search">
+        <input
+          id={id}
+          autoComplete="off"
+          placeholder={`Search ${skills.length} installed skills to add`}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={clearOnEscape}
+        />
+        {needle && (
+          <div className="skill-list skill-dropdown" data-testid="skill-list">
+            {suggestions.map((skill) => (
+              <button type="button" key={skill.name} className="skill-option" onClick={() => add(skill.name)}>
+                <strong>{skill.name}</strong>
+                <span className="muted clamp-2">{skill.description}</span>
+              </button>
+            ))}
+            {suggestions.length === 0 && <p className="muted">No skill matches.</p>}
+          </div>
+        )}
+      </div>
     </>
   );
 }

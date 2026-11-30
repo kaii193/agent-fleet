@@ -1039,15 +1039,16 @@ tbody tr.selected {
   inset: 0;
   z-index: 10;
   display: grid;
-  place-items: center;
-  padding: 16px;
+  place-items: start center;
+  padding: 8vh 16px 16px;
   background: color-mix(in srgb, #000 45%, transparent);
 }
 
 .modal {
   width: min(640px, 100%);
-  max-height: calc(100vh - 32px);
+  max-height: calc(92vh - 16px);
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 18px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1581,4 +1582,27 @@ button.skill-option {
 
 button.skill-option:hover {
   background: var(--soft);
+}
+
+.skill-search {
+  position: relative;
+}
+
+.skill-search input {
+  width: 100%;
+}
+
+.skill-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  max-height: 220px;
+  background: var(--panel);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+}
+
+.skill-option > .clamp-2 {
+  display: -webkit-box;
 }

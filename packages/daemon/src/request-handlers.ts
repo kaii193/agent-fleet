@@ -53,7 +53,7 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     },
     async getDaemonInfo(params) {
       parseParams("getDaemonInfo", noParamsSchema, params);
-      return orchestrator.describeCapacity();
+      return orchestrator.describeDaemon();
     },
     async listProjects(params) {
       parseParams("listProjects", noParamsSchema, params);

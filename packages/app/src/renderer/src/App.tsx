@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
-import type { DaemonNotification } from "@agent-fleet/shared";
-import { appReducer, INITIAL_APP_STATE, type AppAction } from "./app-state";
+import type { DaemonNotification, WorkspaceContext } from "@agent-fleet/shared";
+import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
+import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
+import { ContextEditor } from "./components/ContextEditor";
+import { Modal } from "./components/Modal";
 import { NewRunForm } from "./components/NewRunForm";
-import { ProjectLanes } from "./components/ProjectLanes";
-import { ProjectRail } from "./components/ProjectRail";
 import { RunDetail } from "./components/RunDetail";
 import { StatsBar } from "./components/StatsBar";
-import { selectAttentionRuns } from "./console-model";
+import { WorkspaceBoard } from "./components/WorkspaceBoard";
+import { WorkspaceRail } from "./components/WorkspaceRail";
+import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
 import { callDaemon } from "./daemon-api";
 
 const CLOCK_TICK_MS = 15_000;
+const VIEWS: ReadonlyArray<[BoardView, string]> = [
+  ["fleet", "Fleet"],
+  ["agents", "Agents"],
+];
 
 function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "run-updated") return { type: "run-updated", run: notification.run };
@@ -26,13 +33,35 @@ function useNow(): Date {
   return now;
 }
 
+function describeBoardTitle(filter: BoardFilter, groups: readonly WorkspaceGroup[]): string {
+  if (filter.kind === "all") return "All Workspaces";
+  const group = groups[0];
+  if (!group) return "Nothing selected";
+  const workspaceName = group.workspace?.name ?? "Not in a workspace";
+  if (filter.kind === "workspace") return workspaceName;
+  return `${workspaceName} / ${group.members[0]?.project.name ?? ""}`;
+}
+
+async function fetchWorkspaces(): Promise<AppAction> {
+  const workspaces = await callDaemon("listWorkspaces", {});
+  const contexts = await Promise.all(workspaces.map((workspace) => callDaemon("getWorkspaceContext", { workspaceId: workspace.id })));
+  const contextStatus: Record<string, ContextStatus> = Object.fromEntries(
+    workspaces.map((workspace, index) => [workspace.id, { path: contexts[index]?.path ?? "", hasContent: Boolean(contexts[index]?.content?.trim()) }]),
+  );
+  return { type: "workspaces-loaded", workspaces, contextStatus };
+}
+
 export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE);
+  const [isNewRunOpen, setIsNewRunOpen] = useState(false);
+  const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
   const now = useNow();
 
   const reportError = useCallback((error: unknown) => {
     dispatch({ type: "error-raised", message: error instanceof Error ? error.message : String(error) });
   }, []);
+
+  const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
 
   useEffect(() => {
     const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
@@ -52,41 +81,73 @@ export function App() {
     Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {}), callDaemon("getDaemonInfo", {})])
       .then(([projects, runs, daemonInfo]) => dispatch({ type: "snapshot-loaded", projects, runs, daemonInfo }))
       .catch(reportError);
-  }, [state.connectionStatus, reportError]);
+    void refreshWorkspaces();
+  }, [state.connectionStatus, reportError, refreshWorkspaces]);
 
-  const addProject = async (repoPath: string) => {
+  const runSafely = async (action: () => Promise<void>) => {
     try {
-      dispatch({ type: "project-added", project: await callDaemon("addProject", { repoPath }) });
+      await action();
     } catch (error) {
       reportError(error);
     }
   };
 
-  const createRun = async (projectId: string, prompt: string) => {
+  const addProject = (repoPath: string) =>
+    runSafely(async () => dispatch({ type: "project-added", project: await callDaemon("addProject", { repoPath }) }));
+
+  const createWorkspace = (name: string, rootPath: string) =>
+    runSafely(async () => {
+      const workspace = await callDaemon("createWorkspace", { name, rootPath });
+      await refreshWorkspaces();
+      dispatch({ type: "filter-changed", filter: { kind: "workspace", id: workspace.id } });
+    });
+
+  const addWorkspaceRepo = (workspaceId: string, projectId: string, role: string, hint: string) =>
+    runSafely(async () => {
+      await callDaemon("addWorkspaceRepo", { workspaceId, projectId, role, hint });
+      await refreshWorkspaces();
+    });
+
+  const loadContext = useCallback(
+    async (workspaceId: string): Promise<WorkspaceContext | null> => {
+      try {
+        return await callDaemon("getWorkspaceContext", { workspaceId });
+      } catch (error) {
+        reportError(error);
+        return null;
+      }
+    },
+    [reportError],
+  );
+
+  const saveContext = async (workspaceId: string, content: string): Promise<boolean> => {
+    try {
+      await callDaemon("saveWorkspaceContext", { workspaceId, content });
+      await refreshWorkspaces();
+      return true;
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  };
+
+  const createRun = async (projectId: string, prompt: string): Promise<boolean> => {
     try {
       const run = await callDaemon("createRun", { projectId, prompt });
       dispatch({ type: "run-updated", run });
       dispatch({ type: "run-selected", runId: run.id, events: [] });
+      setIsNewRunOpen(false);
+      return true;
     } catch (error) {
       reportError(error);
+      return false;
     }
   };
 
-  const selectRun = async (runId: string) => {
-    try {
-      dispatch({ type: "run-selected", runId, events: await callDaemon("getRunEvents", { runId }) });
-    } catch (error) {
-      reportError(error);
-    }
-  };
+  const selectRun = (runId: string) =>
+    runSafely(async () => dispatch({ type: "run-selected", runId, events: await callDaemon("getRunEvents", { runId }) }));
 
-  const stopRun = async (runId: string) => {
-    try {
-      dispatch({ type: "run-updated", run: await callDaemon("stopRun", { runId }) });
-    } catch (error) {
-      reportError(error);
-    }
-  };
+  const stopRun = (runId: string) => runSafely(async () => dispatch({ type: "run-updated", run: await callDaemon("stopRun", { runId }) }));
 
   const loadDiff = async (runId: string): Promise<string> => {
     try {
@@ -97,37 +158,41 @@ export function App() {
     }
   };
 
-  const deleteWorktree = async (runId: string) => {
-    if (!window.confirm("Delete this run's worktree? Uncommitted changes in it will be lost.")) return;
-    try {
+  const deleteWorktree = (runId: string) =>
+    runSafely(async () => {
+      if (!window.confirm("Delete this run's worktree? Uncommitted changes in it will be lost.")) return;
       const firstAttempt = await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: false });
       if (firstAttempt.outcome === "deleted") return;
       const confirmation = `Branch ${firstAttempt.branch} has commits that are not merged. Delete the branch and its commits anyway?`;
       if (!window.confirm(confirmation)) return;
       await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: true });
-    } catch (error) {
-      reportError(error);
-    }
-  };
+    });
 
-  const filteredProject = state.projects.find((project) => project.id === state.projectFilterId);
-  const visibleProjects = filteredProject ? [filteredProject] : state.projects;
-  const visibleRuns = filteredProject ? state.runs.filter((run) => run.projectId === filteredProject.id) : state.runs;
+  const allGroups = groupProjectsByWorkspace(state.workspaces, state.projects);
+  const visibleGroups = applyBoardFilter(allGroups, state.filter);
+  const visibleProjectIds = new Set(visibleGroups.flatMap((group) => group.members.map((member) => member.project.id)));
+  const visibleRuns = state.runs.filter((run) => visibleProjectIds.has(run.projectId));
+  const unassignedProjects = allGroups.find((group) => group.workspace === null)?.members.map((member) => member.project) ?? [];
   const runningEverywhere = state.runs.filter((run) => run.status === "running").length;
   const selectedRun = state.runs.find((run) => run.id === state.selectedRunId);
+  const editingWorkspace = state.workspaces.find((workspace) => workspace.id === state.editingContextWorkspaceId);
+  const preferredProjectId = visibleGroups.length === 1 && visibleGroups[0]?.members.length === 1 ? (visibleGroups[0].members[0]?.project.id ?? null) : null;
+  const title = describeBoardTitle(state.filter, visibleGroups);
+  const hasDrawer = Boolean(selectedRun || editingWorkspace);
 
   return (
     <div className="app">
-      <ProjectRail
-        projects={state.projects}
+      <WorkspaceRail
+        groups={allGroups}
         runs={state.runs}
-        projectFilterId={state.projectFilterId}
-        onFilterChange={(projectId) => dispatch({ type: "project-filter-changed", projectId })}
+        filter={state.filter}
+        onFilterChange={(filter) => dispatch({ type: "filter-changed", filter })}
         onAddProject={addProject}
+        onCreateWorkspace={createWorkspace}
       />
       <section className="main">
         <header className="top">
-          <h1>{filteredProject?.name ?? "All projects"}</h1>
+          <h1>{title}</h1>
           <StatsBar runs={visibleRuns} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
           <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
             daemon {state.connectionStatus}
@@ -138,6 +203,31 @@ export function App() {
             </button>
           )}
         </header>
+        <div className="toolbar">
+          <div className="tabs" role="tablist">
+            {VIEWS.map(([view, label]) => (
+              <button
+                key={view}
+                type="button"
+                role="tab"
+                data-testid={`tab-${view}`}
+                aria-selected={state.view === view}
+                className={state.view === view ? "on" : undefined}
+                onClick={() => dispatch({ type: "view-changed", view })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="primary" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setIsNewRunOpen(true)}>
+            + New run
+          </button>
+        </div>
+        {isNewRunOpen && (
+          <Modal title="New run" onClose={closeNewRun}>
+            <NewRunForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateRun={createRun} />
+          </Modal>
+        )}
         {state.errorMessage && (
           <div className="error-banner" role="alert" data-testid="error-banner">
             <span>{state.errorMessage}</span>
@@ -146,12 +236,43 @@ export function App() {
             </button>
           </div>
         )}
-        <div className={selectedRun ? "body with-drawer" : "body"}>
+        <div className={hasDrawer ? "body with-drawer" : "body"}>
           <div className="board">
-            <NewRunForm projects={state.projects} preferredProjectId={state.projectFilterId} onCreateRun={createRun} />
-            <AttentionList runs={selectAttentionRuns(visibleRuns, now)} projects={state.projects} onSelectRun={selectRun} />
-            <ProjectLanes projects={visibleProjects} runs={visibleRuns} selectedRunId={state.selectedRunId} now={now} onSelectRun={selectRun} />
+            {state.view === "fleet" ? (
+              <>
+                <AttentionList runs={selectAttentionRuns(visibleRuns, now)} projects={state.projects} onSelectRun={selectRun} />
+                <WorkspaceBoard
+                  groups={visibleGroups}
+                  unassignedProjects={unassignedProjects}
+                  contextStatus={state.contextStatus}
+                  runs={visibleRuns}
+                  selectedRunId={state.selectedRunId}
+                  now={now}
+                  onSelectRun={selectRun}
+                  onEditContext={(workspaceId) => dispatch({ type: "context-editor-opened", workspaceId })}
+                  onAddRepo={addWorkspaceRepo}
+                />
+              </>
+            ) : (
+              <AgentsView
+                runs={visibleRuns}
+                projects={state.projects}
+                workspaces={state.workspaces}
+                daemonInfo={state.daemonInfo}
+                selectedRunId={state.selectedRunId}
+                now={now}
+                onSelectRun={selectRun}
+              />
+            )}
           </div>
+          {editingWorkspace && (
+            <ContextEditor
+              workspace={editingWorkspace}
+              onLoad={loadContext}
+              onSave={saveContext}
+              onClose={() => dispatch({ type: "context-editor-closed" })}
+            />
+          )}
           {selectedRun && (
             <RunDetail
               run={selectedRun}

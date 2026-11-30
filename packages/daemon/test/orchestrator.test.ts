@@ -137,6 +137,7 @@ function persistedRun(overrides: Partial<Run>): Run {
     totalCostUsd: null,
     permissionDenialCount: 0,
     failureReason: null,
+    lastActivity: null,
     ...overrides,
   };
 }
@@ -227,6 +228,18 @@ describe("RunOrchestrator runs", () => {
       permissionDenialCount: 2,
       finishedAt: "2026-11-30T00:00:00.000Z",
     });
+  });
+
+  it("keeps the latest thing the agent did as the run's activity", async () => {
+    const { orchestrator, project, startedRuns } = await createOrchestratorWithProject();
+    const run = await orchestrator.createRun(project.id, "work");
+    await settle();
+    const onEvent = startedRuns[0]?.input.onEvent ?? (() => undefined);
+
+    onEvent({ kind: "tool-call", toolUseId: "t1", toolName: "Edit", inputSummary: '{"file_path":"src/app.ts"}' });
+    onEvent({ kind: "tool-result", toolUseId: "t1", isError: false, summary: "ok" });
+
+    expect(orchestrator.listRuns().find((candidate) => candidate.id === run.id)?.lastActivity).toBe("Edit app.ts");
   });
 
   it("marks a run failed when claude reports an error result", async () => {

@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import type {
+  DaemonInfo,
   DaemonNotification,
   Project,
   Run,
@@ -10,6 +11,7 @@ import type {
 } from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
+import { describeRunActivity } from "./run-activity.ts";
 import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
@@ -122,8 +124,12 @@ export class RunOrchestrator {
     return [...this.runs.values()];
   }
 
-  describeCapacity(): { maxConcurrentRuns: number } {
-    return { maxConcurrentRuns: this.deps.maxConcurrentRuns };
+  describeDaemon(): DaemonInfo {
+    const { agent, maxConcurrentRuns } = this.deps;
+    return {
+      maxConcurrentRuns,
+      agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
+    };
   }
 
   getRunEvents(runId: string): Promise<RunEvent[]> {
@@ -196,6 +202,7 @@ export class RunOrchestrator {
       totalCostUsd: null,
       permissionDenialCount: 0,
       failureReason: null,
+      lastActivity: null,
     };
     this.runs.set(id, run);
     this.deps.notify({ notification: "run-updated", run });
@@ -294,19 +301,24 @@ export class RunOrchestrator {
     this.deps.runLog.append(runId, event);
     this.deps.notify({ notification: "run-event", runId, event });
 
+    const activity = describeRunActivity(event);
+    const patch: Partial<Run> = activity ? { lastActivity: activity } : {};
+
     if (event.kind === "session-started") {
-      this.updateRun(runId, { sessionId: event.sessionId, worktreePath: event.cwd });
+      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd });
       this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save state for run ${runId}`, error));
       return;
     }
     if (event.kind === "permission-denied") {
-      this.updateRun(runId, { permissionDenialCount: this.requireRun(runId).permissionDenialCount + 1 });
+      this.updateRun(runId, { ...patch, permissionDenialCount: this.requireRun(runId).permissionDenialCount + 1 });
       return;
     }
     if (event.kind === "result") {
       this.requireActiveRun(runId).reportedResult = { isError: event.isError, subtype: event.subtype };
-      this.updateRun(runId, { totalCostUsd: event.totalCostUsd, sessionId: event.sessionId });
+      this.updateRun(runId, { ...patch, totalCostUsd: event.totalCostUsd, sessionId: event.sessionId });
+      return;
     }
+    if (activity) this.updateRun(runId, patch);
   }
 
   private async finishRun(runId: string, exit: ClaudeRunExit): Promise<void> {

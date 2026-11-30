@@ -18,6 +18,7 @@ function makeRun(overrides: Partial<Run>): Run {
     totalCostUsd: null,
     permissionDenialCount: 0,
     failureReason: null,
+    lastActivity: null,
     ...overrides,
   };
 }
@@ -75,15 +76,15 @@ describe("appReducer selection and filters", () => {
   });
 
   it("filters to one project and back to all", () => {
-    const filtered = appReducer(INITIAL_APP_STATE, { type: "project-filter-changed", projectId: "p1" });
+    const filtered = appReducer(INITIAL_APP_STATE, { type: "filter-changed", filter: { kind: "project", id: "p1" } });
 
-    expect(filtered.projectFilterId).toBe("p1");
-    expect(appReducer(filtered, { type: "project-filter-changed", projectId: null }).projectFilterId).toBeNull();
+    expect(filtered.filter).toEqual({ kind: "project", id: "p1" });
+    expect(appReducer(filtered, { type: "filter-changed", filter: { kind: "all" } }).filter).toEqual({ kind: "all" });
   });
 
   it("stores the daemon's concurrency limit with the snapshot", () => {
-    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3 } });
+    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3, agent: { model: null, allowedTools: ["Read"], maxTurns: 30, maxBudgetUsd: 2 } } });
 
-    expect(loaded.daemonInfo).toEqual({ maxConcurrentRuns: 3 });
+    expect(loaded.daemonInfo?.maxConcurrentRuns).toBe(3);
   });
 });

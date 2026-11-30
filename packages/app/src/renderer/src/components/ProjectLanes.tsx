@@ -13,7 +13,7 @@ interface ProjectLanesProps {
 export function ProjectLanes({ projects, runs, selectedRunId, now, onSelectRun }: ProjectLanesProps) {
   const { activeLanes, idleProjects } = groupRunsByProject(projects, runs);
 
-  if (projects.length === 0) return <p className="muted empty">Add a git repository on the left to start.</p>;
+  if (projects.length === 0) return <p className="muted idle">No repositories here yet.</p>;
 
   return (
     <section className="lanes">

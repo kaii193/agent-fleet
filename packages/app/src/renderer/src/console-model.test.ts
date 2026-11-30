@@ -22,6 +22,7 @@ function makeRun(overrides: Partial<Run>): Run {
     totalCostUsd: null,
     permissionDenialCount: 0,
     failureReason: null,
+    lastActivity: null,
     ...overrides,
   };
 }

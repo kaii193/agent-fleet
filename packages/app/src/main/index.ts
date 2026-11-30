@@ -8,7 +8,7 @@ import { connectOrLaunchDaemon } from "./daemon-connection";
 
 const MAIN_WINDOW_WIDTH = 1280;
 const MAIN_WINDOW_HEIGHT = 860;
-const APP_TITLE = "agent-fleet";
+const APP_TITLE = "Agent Fleet";
 
 const pipePath = process.env["AGENT_FLEET_PIPE"] ?? buildDaemonPipePath(userInfo().username);
 const daemonEntryPath = join(app.getAppPath(), "..", "daemon", "src", "main.ts");

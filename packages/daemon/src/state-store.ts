@@ -30,6 +30,7 @@ const runSchema = z.object({
   totalCostUsd: z.number().nullable(),
   permissionDenialCount: z.number(),
   failureReason: z.string().nullable(),
+  lastActivity: z.string().nullable().default(null),
 });
 
 const workspaceSchema = z.object({

@@ -1,37 +1,57 @@
-import type { DaemonInfo, Project, Run, RunEvent } from "@agent-fleet/shared";
+import type { DaemonInfo, Project, Run, RunEvent, Workspace } from "@agent-fleet/shared";
 import type { DaemonConnectionStatus } from "../../ipc-contract";
+
+export type BoardFilter = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "project"; id: string };
+export type BoardView = "fleet" | "agents";
+
+export interface ContextStatus {
+  path: string;
+  hasContent: boolean;
+}
 
 export interface AppState {
   connectionStatus: DaemonConnectionStatus;
   daemonInfo: DaemonInfo | null;
+  workspaces: Workspace[];
+  contextStatus: Record<string, ContextStatus>;
   projects: Project[];
   runs: Run[];
-  projectFilterId: string | null;
+  filter: BoardFilter;
+  view: BoardView;
   selectedRunId: string | null;
   selectedRunEvents: RunEvent[];
+  editingContextWorkspaceId: string | null;
   errorMessage: string | null;
 }
 
 export type AppAction =
   | { type: "connection-changed"; status: DaemonConnectionStatus }
   | { type: "snapshot-loaded"; projects: Project[]; runs: Run[]; daemonInfo: DaemonInfo }
+  | { type: "workspaces-loaded"; workspaces: Workspace[]; contextStatus: Record<string, ContextStatus> }
   | { type: "project-added"; project: Project }
-  | { type: "project-filter-changed"; projectId: string | null }
+  | { type: "filter-changed"; filter: BoardFilter }
+  | { type: "view-changed"; view: BoardView }
   | { type: "run-updated"; run: Run }
   | { type: "run-selected"; runId: string; events: RunEvent[] }
   | { type: "run-deselected" }
   | { type: "run-event-received"; runId: string; event: RunEvent }
+  | { type: "context-editor-opened"; workspaceId: string }
+  | { type: "context-editor-closed" }
   | { type: "error-raised"; message: string }
   | { type: "error-dismissed" };
 
 export const INITIAL_APP_STATE: AppState = {
   connectionStatus: "connecting",
   daemonInfo: null,
+  workspaces: [],
+  contextStatus: {},
   projects: [],
   runs: [],
-  projectFilterId: null,
+  filter: { kind: "all" },
+  view: "fleet",
   selectedRunId: null,
   selectedRunEvents: [],
+  editingContextWorkspaceId: null,
   errorMessage: null,
 };
 
@@ -51,18 +71,26 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, connectionStatus: action.status };
     case "snapshot-loaded":
       return { ...state, projects: action.projects, runs: action.runs, daemonInfo: action.daemonInfo };
+    case "workspaces-loaded":
+      return { ...state, workspaces: action.workspaces, contextStatus: action.contextStatus };
     case "project-added":
       return { ...state, projects: upsertById(state.projects, action.project) };
-    case "project-filter-changed":
-      return { ...state, projectFilterId: action.projectId };
+    case "filter-changed":
+      return { ...state, filter: action.filter };
+    case "view-changed":
+      return { ...state, view: action.view };
     case "run-updated":
       return { ...state, runs: upsertById(state.runs, action.run) };
     case "run-selected":
-      return { ...state, selectedRunId: action.runId, selectedRunEvents: action.events };
+      return { ...state, selectedRunId: action.runId, selectedRunEvents: action.events, editingContextWorkspaceId: null };
     case "run-deselected":
       return { ...state, selectedRunId: null, selectedRunEvents: [] };
     case "run-event-received":
       return appendEventIfSelected(state, action.runId, action.event);
+    case "context-editor-opened":
+      return { ...state, editingContextWorkspaceId: action.workspaceId, selectedRunId: null, selectedRunEvents: [] };
+    case "context-editor-closed":
+      return { ...state, editingContextWorkspaceId: null };
     case "error-raised":
       return { ...state, errorMessage: action.message };
     case "error-dismissed":

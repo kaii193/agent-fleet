@@ -1,0 +1,145 @@
+import { useState, type FormEvent } from "react";
+import type { Run } from "@agent-fleet/shared";
+import type { BoardFilter } from "../app-state";
+import { countRunsByStatus, type WorkspaceGroup } from "../console-model";
+import { Logo } from "./Logo";
+
+interface WorkspaceRailProps {
+  groups: readonly WorkspaceGroup[];
+  runs: readonly Run[];
+  filter: BoardFilter;
+  onFilterChange: (filter: BoardFilter) => void;
+  onAddProject: (repoPath: string) => Promise<void>;
+  onCreateWorkspace: (name: string, rootPath: string) => Promise<void>;
+}
+
+function RunPips({ runs }: { runs: readonly Run[] }) {
+  const counts = countRunsByStatus(runs);
+  const needsAttention = counts.failed + counts.interrupted;
+  return (
+    <span className="pips">
+      {needsAttention > 0 && <span className="pip pip-failed">{needsAttention}</span>}
+      {counts.running > 0 && <span className="pip pip-running">{counts.running}</span>}
+      {counts.queued > 0 && <span className="pip pip-queued">{counts.queued}</span>}
+    </span>
+  );
+}
+
+function isSameFilter(left: BoardFilter, right: BoardFilter): boolean {
+  if (left.kind === "all" || right.kind === "all") return left.kind === right.kind;
+  return left.kind === right.kind && left.id === right.id;
+}
+
+export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProject, onCreateWorkspace }: WorkspaceRailProps) {
+  const [repoPath, setRepoPath] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [workspaceFolder, setWorkspaceFolder] = useState("");
+  const [isAddingProject, setIsAddingProject] = useState(false);
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+  const [openForm, setOpenForm] = useState<"workspace" | "project" | null>(null);
+  const toggleForm = (form: "workspace" | "project") => setOpenForm((current) => (current === form ? null : form));
+
+  const itemClass = (target: BoardFilter, base: string) => (isSameFilter(filter, target) ? `${base} on` : base);
+  const runsOf = (projectIds: readonly string[]) => runs.filter((run) => projectIds.includes(run.projectId));
+
+  const submitProject = async (event: FormEvent) => {
+    event.preventDefault();
+    setIsAddingProject(true);
+    try {
+      await onAddProject(repoPath);
+      setRepoPath("");
+      setOpenForm(null);
+    } finally {
+      setIsAddingProject(false);
+    }
+  };
+
+  const submitWorkspace = async (event: FormEvent) => {
+    event.preventDefault();
+    setIsCreatingWorkspace(true);
+    try {
+      await onCreateWorkspace(workspaceName, workspaceFolder);
+      setWorkspaceName("");
+      setWorkspaceFolder("");
+      setOpenForm(null);
+    } finally {
+      setIsCreatingWorkspace(false);
+    }
+  };
+
+  return (
+    <nav className="rail">
+      <div className="brand">
+        <Logo />
+        <span>Agent Fleet</span>
+      </div>
+      <button type="button" className={itemClass({ kind: "all" }, "rail-item")} onClick={() => onFilterChange({ kind: "all" })}>
+        <span>All Workspaces</span>
+        <RunPips runs={runs} />
+      </button>
+      {groups.map(({ workspace, members }) => {
+        const memberIds = members.map((member) => member.project.id);
+        return (
+          <div className="rail-group" key={workspace?.id ?? "ungrouped"}>
+            {workspace ? (
+              <button
+                type="button"
+                data-testid="workspace-item"
+                className={itemClass({ kind: "workspace", id: workspace.id }, "rail-group-head")}
+                onClick={() => onFilterChange({ kind: "workspace", id: workspace.id })}
+              >
+                <span>{workspace.name}</span>
+                <RunPips runs={runsOf(memberIds)} />
+              </button>
+            ) : (
+              <div className="rail-group-head static">Not in a workspace</div>
+            )}
+            {members.map(({ project, role }) => (
+              <button
+                type="button"
+                key={project.id}
+                data-testid="project-item"
+                title={project.repoPath}
+                className={itemClass({ kind: "project", id: project.id }, "rail-item nested")}
+                onClick={() => onFilterChange({ kind: "project", id: project.id })}
+              >
+                <span className="rail-name">
+                  {project.name}
+                  {role && <em className="role-tag">{role}</em>}
+                </span>
+                <RunPips runs={runsOf([project.id])} />
+              </button>
+            ))}
+          </div>
+        );
+      })}
+      <div className="rail-forms">
+        <div className="rail-add">
+          <button type="button" data-testid="open-create-workspace" className={openForm === "workspace" ? "on" : undefined} onClick={() => toggleForm("workspace")}>
+            + Workspace
+          </button>
+          <button type="button" data-testid="open-add-project" className={openForm === "project" ? "on" : undefined} onClick={() => toggleForm("project")}>
+            + Repository
+          </button>
+        </div>
+        {openForm === "workspace" && (
+          <form className="rail-form" onSubmit={submitWorkspace}>
+            <input autoFocus data-testid="workspace-name-input" aria-label="Workspace name" placeholder="Name, e.g. GoFind" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} />
+            <input data-testid="workspace-folder-input" aria-label="Workspace folder" placeholder="Folder, e.g. C:\GoFind\Projects" value={workspaceFolder} onChange={(event) => setWorkspaceFolder(event.target.value)} />
+            <button className="primary" data-testid="create-workspace-button" type="submit" disabled={isCreatingWorkspace || !workspaceName.trim() || !workspaceFolder.trim()}>
+              Create
+            </button>
+          </form>
+        )}
+        {openForm === "project" && (
+          <form className="rail-form" onSubmit={submitProject}>
+            <input autoFocus data-testid="repo-path-input" aria-label="Repository path" placeholder="C:\path\to\git\repo" value={repoPath} onChange={(event) => setRepoPath(event.target.value)} />
+            <button className="primary" data-testid="add-project-button" type="submit" disabled={isAddingProject || !repoPath.trim()}>
+              Add
+            </button>
+          </form>
+        )}
+      </div>
+    </nav>
+  );
+}

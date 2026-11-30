@@ -1,4 +1,32 @@
-import type { Project, Run, RunStatus } from "@agent-fleet/shared";
+import type { Project, Run, RunStatus, Workspace } from "@agent-fleet/shared";
+import type { BoardFilter } from "./app-state";
+
+export interface WorkspaceGroup {
+  workspace: Workspace | null;
+  members: Array<{ project: Project; role: string | null }>;
+}
+
+export function groupProjectsByWorkspace(workspaces: readonly Workspace[], projects: readonly Project[]): WorkspaceGroup[] {
+  const projectById = new Map(projects.map((project) => [project.id, project]));
+  const grouped = workspaces.map((workspace) => ({
+    workspace,
+    members: workspace.repos.flatMap((repo) => {
+      const project = projectById.get(repo.projectId);
+      return project ? [{ project, role: repo.role }] : [];
+    }),
+  }));
+  const groupedIds = new Set(workspaces.flatMap((workspace) => workspace.repos.map((repo) => repo.projectId)));
+  const ungrouped = projects.filter((project) => !groupedIds.has(project.id)).map((project) => ({ project, role: null }));
+  return ungrouped.length > 0 ? [...grouped, { workspace: null, members: ungrouped }] : grouped;
+}
+
+export function applyBoardFilter(groups: readonly WorkspaceGroup[], filter: BoardFilter): WorkspaceGroup[] {
+  if (filter.kind === "all") return [...groups];
+  if (filter.kind === "workspace") return groups.filter((group) => group.workspace?.id === filter.id);
+  return groups
+    .map((group) => ({ ...group, members: group.members.filter((member) => member.project.id === filter.id) }))
+    .filter((group) => group.members.length > 0);
+}
 
 const ATTENTION_STATUSES: ReadonlySet<RunStatus> = new Set(["failed", "interrupted"]);
 const ATTENTION_WINDOW_MS = 24 * 60 * 60 * 1000;

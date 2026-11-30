@@ -1,5 +1,6 @@
 export type { Project, Run, RunStatus, Workspace, WorkspaceRepo } from "./domain.ts";
 export type {
+  AgentSetup,
   DaemonInfo,
   DaemonMessage,
   DaemonMethodName,

@@ -24,8 +24,16 @@ export interface DaemonMethods {
   getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
 }
 
+export interface AgentSetup {
+  model: string | null;
+  allowedTools: string[];
+  maxTurns: number;
+  maxBudgetUsd: number;
+}
+
 export interface DaemonInfo {
   maxConcurrentRuns: number;
+  agent: AgentSetup;
 }
 
 export type WorktreeDeletionResult =

@@ -177,6 +177,8 @@ function describeNewRunForm() {
 
 async function createRunViaUi(prompt) {
   const existingIds = await uiRunIds();
+  await uiClick("open-new-run");
+  await waitUntil("new run dialog", async () => (await uiCount("run-prompt-input")) === 1, 5_000, 100);
   await uiSetValue("run-prompt-input", prompt);
   await sleep(100);
   await uiClick("create-run-button");
@@ -208,6 +210,11 @@ function waitForStatus(runId, statuses, timeoutMs = AGENT_RUN_TIMEOUT_MS) {
   }, timeoutMs);
 }
 
+async function uiOpenAddProject() {
+  if ((await uiCount("repo-path-input")) === 0) await uiClick("open-add-project");
+  await waitUntil("add project form", async () => (await uiCount("repo-path-input")) === 1, 5_000, 100);
+}
+
 async function phaseBasic() {
   await stopDaemonIfRunning();
   rmSync(DATA_DIR, { recursive: true, force: true });
@@ -215,12 +222,14 @@ async function phaseBasic() {
   prepareRepo();
   await launchApp();
 
+  await uiOpenAddProject();
   await uiSetValue("repo-path-input", join(WORK_DIR, "definitely-not-a-repo"));
   await sleep(100);
   await uiClick("add-project-button");
   const errorText = await waitUntil("error banner", () => uiText("error-banner"), 10_000, 200);
   check("C1 rejects a non-git path with a clear error", errorText.includes("is not a git repository"), errorText);
 
+  await uiOpenAddProject();
   await uiSetValue("repo-path-input", REPO);
   await sleep(100);
   await uiClick("add-project-button");

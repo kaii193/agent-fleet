@@ -8,6 +8,7 @@ export interface DaemonConfig {
   dataDir: string;
   pipePath: string;
   maxConcurrentRuns: number;
+  autoGather: boolean;
   agent: AgentSettings;
 }
 
@@ -31,6 +32,7 @@ const environmentSchema = z.object({
   AGENT_FLEET_MODEL: z.string().min(1).optional(),
   AGENT_FLEET_MAX_TURNS: z.coerce.number().int().min(1).optional(),
   AGENT_FLEET_MAX_BUDGET_USD: z.coerce.number().positive().optional(),
+  AGENT_FLEET_AUTO_GATHER: z.enum(["0", "1"]).optional(),
 });
 
 export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
@@ -43,6 +45,7 @@ export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
     dataDir: env.AGENT_FLEET_DATA_DIR ?? join(localAppData, "agent-fleet"),
     pipePath: env.AGENT_FLEET_PIPE ?? buildDaemonPipePath(userInfo().username),
     maxConcurrentRuns: env.AGENT_FLEET_MAX_CONCURRENT ?? DEFAULT_MAX_CONCURRENT_RUNS,
+    autoGather: env.AGENT_FLEET_AUTO_GATHER !== "0",
     agent: {
       executable: env.AGENT_FLEET_CLAUDE ?? DEFAULT_CLAUDE_EXECUTABLE,
       allowedTools: DEFAULT_ALLOWED_TOOLS,

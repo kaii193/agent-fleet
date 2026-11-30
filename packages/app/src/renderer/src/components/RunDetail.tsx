@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Project, Run, RunEvent } from "@agent-fleet/shared";
 import { formatElapsed } from "../console-model";
 import { describeRunEvent, formatCost } from "../format";
+import { GatherBadge } from "./GatherBadge";
 import { StatusBadge } from "./StatusBadge";
 
 interface RunDetailProps {
@@ -23,7 +24,7 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
   const [isMerging, setIsMerging] = useState(false);
   const isStoppable = STOPPABLE_STATUSES.has(run.status);
   const canDeleteWorktree = !isStoppable && run.worktreePath !== null;
-  const canMerge = canDeleteWorktree && run.mergedInto === null;
+  const canGather = canDeleteWorktree && run.status === "succeeded" && (run.mergeState === null || run.mergeState === "needs-you");
 
   const merge = async () => {
     setIsMerging(true);
@@ -41,6 +42,7 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
       <div className="drawer-top">
         <span data-testid="run-detail-status">
           <StatusBadge status={run.status} />
+          <GatherBadge run={run} />
         </span>
         <button type="button" className="ghost" onClick={onClose} aria-label="Close run details">
           Close
@@ -59,10 +61,12 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
         <dd>{run.permissionDenialCount}</dd>
         <dt>Branch</dt>
         <dd className="mono">worktree-{run.worktreeName}</dd>
-        {run.mergedInto && (
+        {run.mergeNote && (
           <>
-            <dt>Merged</dt>
-            <dd className="mono merged-text">into {run.mergedInto}</dd>
+            <dt>Gather</dt>
+            <dd className={run.mergeState === "needs-you" ? "failure" : "merged-text"} data-testid="gather-note">
+              {run.mergeNote}
+            </dd>
           </>
         )}
         {run.worktreePath && (
@@ -73,9 +77,9 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
         )}
       </dl>
       <div className="actions">
-        {canMerge && (
+        {canGather && (
           <button data-testid="merge-run-button" type="button" className="primary" disabled={isMerging} onClick={merge}>
-            {isMerging ? "Merging…" : "Merge into fleet/integration"}
+            {isMerging ? "Gathering…" : run.mergeState === "needs-you" ? "Retry gather" : "Gather into branch"}
           </button>
         )}
         {isStoppable && (

@@ -98,7 +98,12 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
       }
       return { outcome: "deleted", branch };
     },
-    mergeRun: async () => ({ outcome: "merged", integrationBranch: "fleet/integration", commit: "def456" }),
+    gather: {
+      mergeRun: async () => ({ outcome: "nothing-to-merge", integrationBranch: "fleet/20261130-0000" }),
+      prepareResolution: async () => ({ worktreePath: "C:/wt/resolve", baseCommit: "abc", conflictedFiles: [] }),
+      completeResolution: async () => ({ outcome: "resolved", gatherBranch: "fleet/20261130-0000", commit: "def" }),
+    },
+    autoGather: false,
     contextFiles,
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,
@@ -140,6 +145,9 @@ function persistedRun(overrides: Partial<Run>): Run {
     failureReason: null,
     lastActivity: null,
     mergedInto: null,
+    mergeState: null,
+    mergeNote: null,
+    resolvesRunId: null,
     ...overrides,
   };
 }

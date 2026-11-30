@@ -1,5 +1,7 @@
 export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "stopped" | "interrupted";
 
+export type RunMergeState = "waiting" | "resolving" | "merged" | "needs-you";
+
 export interface Project {
   id: string;
   name: string;
@@ -36,4 +38,7 @@ export interface Run {
   failureReason: string | null;
   lastActivity: string | null;
   mergedInto: string | null;
+  mergeState: RunMergeState | null;
+  mergeNote: string | null;
+  resolvesRunId: string | null;
 }

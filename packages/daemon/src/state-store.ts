@@ -32,6 +32,9 @@ const runSchema = z.object({
   failureReason: z.string().nullable(),
   lastActivity: z.string().nullable().default(null),
   mergedInto: z.string().nullable().default(null),
+  mergeState: z.enum(["waiting", "resolving", "merged", "needs-you"]).nullable().default(null),
+  mergeNote: z.string().nullable().default(null),
+  resolvesRunId: z.string().nullable().default(null),
 });
 
 const workspaceSchema = z.object({

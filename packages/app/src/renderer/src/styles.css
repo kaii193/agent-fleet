@@ -1133,3 +1133,30 @@ tbody tr.selected {
 .merged-text {
   color: var(--running);
 }
+
+.badge-resolver {
+  color: var(--ink);
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.badge-gather-waiting {
+  color: var(--queued);
+  background: color-mix(in srgb, var(--queued) 14%, transparent);
+}
+
+.badge-gather-resolving {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+}
+
+.badge-gather-merged {
+  color: var(--running);
+  background: color-mix(in srgb, var(--running) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--running) 40%, transparent);
+}
+
+.badge-gather-needs-you {
+  color: var(--failed);
+  background: color-mix(in srgb, var(--failed) 14%, transparent);
+}

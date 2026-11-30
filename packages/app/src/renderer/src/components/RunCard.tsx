@@ -1,6 +1,7 @@
 import type { Run } from "@agent-fleet/shared";
 import { formatElapsed, summarizePrompt } from "../console-model";
 import { formatCost } from "../format";
+import { GatherBadge } from "./GatherBadge";
 import { StatusBadge } from "./StatusBadge";
 
 interface RunCardProps {
@@ -23,7 +24,7 @@ export function RunCard({ run, isSelected, now, onSelect }: RunCardProps) {
       <span className="run-card-row">
         <span className="badges">
           <StatusBadge status={run.status} />
-          {run.mergedInto && <span className="badge badge-merged">Merged</span>}
+          <GatherBadge run={run} />
         </span>
         <span className="mono muted">{run.id.slice(0, 8)}</span>
       </span>

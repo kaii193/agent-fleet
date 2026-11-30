@@ -19,10 +19,12 @@ export function AttentionList({ runs, projects, onSelectRun }: AttentionListProp
         {runs.map((run) => (
           <button type="button" key={run.id} className="attention-card" data-testid="attention-item" data-run-id={run.id} onClick={() => onSelectRun(run.id)}>
             <span className="muted">
-              {projectNameById.get(run.projectId) ?? "unknown project"} · {STATUS_LABELS[run.status]}
+              {projectNameById.get(run.projectId) ?? "unknown project"} · {run.mergeState === "needs-you" ? "Gather needs you" : STATUS_LABELS[run.status]}
             </span>
             <strong>{summarizePrompt(run.prompt)}</strong>
-            {run.failureReason && <span className="run-card-reason">{run.failureReason}</span>}
+            {(run.mergeState === "needs-you" ? run.mergeNote : run.failureReason) && (
+              <span className="run-card-reason">{run.mergeState === "needs-you" ? run.mergeNote : run.failureReason}</span>
+            )}
             <span className="attention-action">See what happened →</span>
           </button>
         ))}

@@ -19,7 +19,7 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
 import type { DaemonState, StateStore } from "./state-store.ts";
-import type { RunMergeInput } from "./run-merge.ts";
+import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 
 export interface AgentSettings {
@@ -37,7 +37,8 @@ export interface OrchestratorDependencies {
   startRun: (input: StartClaudeRunInput) => ClaudeRunHandle;
   computeWorktreeDiff: (worktreePath: string, baseCommit: string) => Promise<string>;
   deleteWorktree: (location: WorktreeLocation, isUnmergedBranchConfirmed: boolean) => Promise<WorktreeDeletionResult>;
-  mergeRun: (input: RunMergeInput) => Promise<RunMergeResult>;
+  gather: GatherGit;
+  autoGather: boolean;
   contextFiles: RunContextFiles;
   agent: AgentSettings;
   maxConcurrentRuns: number;
@@ -60,11 +61,61 @@ interface ActiveRun {
 const MAX_PROMPT_LENGTH = 20_000;
 const MERGE_SUMMARY_LENGTH = 60;
 
+const INTERRUPTED_REASON = "The daemon stopped while this run was active";
+const GATHER_LOST_REASON = "The daemon restarted before this run was gathered; gather it again or resolve it yourself";
+const SHORT_ID_LENGTH = 8;
+const RESOLVER_EXPLANATION_LENGTH = 400;
+
 function summarizeForCommit(prompt: string): string {
   const firstLine = prompt.split("\n").find((line) => line.trim().length > 0)?.trim() ?? "";
   return firstLine.length <= MERGE_SUMMARY_LENGTH ? firstLine : `${firstLine.slice(0, MERGE_SUMMARY_LENGTH)}…`;
 }
-const INTERRUPTED_REASON = "The daemon stopped while this run was active";
+
+function shortId(id: string): string {
+  return id.slice(0, SHORT_ID_LENGTH);
+}
+
+function branchStampFrom(moment: Date): string {
+  return moment.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+}
+
+function buildResolverPrompt(original: Run, conflictedFiles: readonly string[], gatherBranch: string): string {
+  return [
+    `You are resolving git merge conflicts so that agent run ${shortId(original.id)} can join the gather branch ${gatherBranch}.`,
+    "This worktree starts from the tip of that branch, which already holds work from runs that finished earlier. That earlier work must stay intact.",
+    `Git stopped with conflicts in: ${conflictedFiles.join(", ")}.`,
+    "",
+    "The incoming run's task was:",
+    original.prompt,
+    "",
+    "Do this:",
+    "1. Open each conflicted file and find every block between <<<<<<< and >>>>>>>.",
+    "2. Combine both sides so the earlier work and the incoming task both still hold. If they truly contradict, keep the earlier behaviour and fit the incoming change around it.",
+    "3. Remove every conflict marker line (<<<<<<<, =======, >>>>>>>). Change nothing outside the conflicted regions unless both sides need it to work together.",
+    "4. Do not try to run git; agent-fleet commits your result when you finish.",
+    "Finish with two or three lines saying what you combined.",
+  ].join("\n");
+}
+
+function createRunRecord(fields: Pick<Run, "id" | "projectId" | "prompt" | "worktreeName" | "createdAt"> & Partial<Run>): Run {
+  return {
+    status: "queued",
+    startedAt: null,
+    finishedAt: null,
+    sessionId: null,
+    worktreePath: null,
+    baseCommit: null,
+    totalCostUsd: null,
+    permissionDenialCount: 0,
+    failureReason: null,
+    lastActivity: null,
+    mergedInto: null,
+    mergeState: null,
+    mergeNote: null,
+    resolvesRunId: null,
+    ...fields,
+  };
+}
 
 function isSameRepoPath(left: string, right: string): boolean {
   const normalize = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
@@ -77,6 +128,7 @@ export class RunOrchestrator {
   private readonly runs: Map<string, Run>;
   private readonly activeRuns = new Map<string, ActiveRun>();
   private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
+  private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
@@ -135,9 +187,10 @@ export class RunOrchestrator {
   }
 
   describeDaemon(): DaemonInfo {
-    const { agent, maxConcurrentRuns } = this.deps;
+    const { agent, maxConcurrentRuns, autoGather } = this.deps;
     return {
       maxConcurrentRuns,
+      autoGather,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
     };
   }
@@ -153,26 +206,146 @@ export class RunOrchestrator {
     return this.deps.computeWorktreeDiff(worktreePath, baseCommit);
   }
 
-  async mergeRun(runId: string): Promise<RunMergeResult> {
+  async mergeRun(runId: string): Promise<Run> {
     const run = this.requireRun(runId);
     if (run.status === "queued" || run.status === "running") {
-      throw new OrchestratorError(`Run ${runId} is ${run.status}; wait for it to finish before merging`);
+      throw new OrchestratorError(`Run ${runId} is ${run.status}; wait for it to finish before gathering it`);
     }
-    if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to merge`);
+    if (run.mergeState === "merged") throw new OrchestratorError(`Run ${runId} is already gathered into ${run.mergedInto}`);
+    if (run.mergeState === "waiting" || run.mergeState === "resolving") {
+      throw new OrchestratorError(`Run ${runId} is already being gathered`);
+    }
+    if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to gather`);
+    this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error));
+    return this.requireRun(runId);
+  }
+
+  private gatherRun(runId: string): Promise<RunMergeResult> {
+    const project = this.requireProject(this.requireRun(runId).projectId);
+    this.updateRun(runId, { mergeState: "waiting", mergeNote: "Waiting for its turn to be gathered" });
+    return this.runAfterPreviousMerge(project.repoPath, () => this.gatherRunNow(runId));
+  }
+
+  private async gatherRunNow(runId: string): Promise<RunMergeResult> {
+    const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
-    const input: RunMergeInput = {
+    if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to gather`);
+
+    const result = await this.deps.gather.mergeRun({
       repoPath: project.repoPath,
       worktreePath: run.worktreePath,
       worktreeName: run.worktreeName,
       summary: summarizeForCommit(run.prompt),
-    };
-
-    const result = await this.runAfterPreviousMerge(project.repoPath, () => this.deps.mergeRun(input));
-    if (result.outcome === "merged" || result.outcome === "nothing-to-merge") {
-      this.updateRun(runId, { mergedInto: result.integrationBranch });
-      await this.persist();
+      branchStamp: branchStampFrom(this.deps.now()),
+    });
+    if (result.outcome === "conflict") {
+      await this.resolveConflict(run, project, result.conflictedFiles, result.integrationBranch);
+      return result;
     }
+    const note = result.outcome === "merged" ? `Gathered into ${result.integrationBranch}` : `Already in ${result.integrationBranch}; nothing to add`;
+    await this.markGathered(runId, result.integrationBranch, note);
     return result;
+  }
+
+  private async resolveConflict(original: Run, project: Project, conflictedFiles: readonly string[], gatherBranch: string): Promise<void> {
+    const resolverId = this.deps.createId();
+    const resolverName = `resolve-${resolverId}`;
+    const workspace = await this.deps.gather.prepareResolution(project.repoPath, original.worktreeName, resolverName);
+    const resolver = createRunRecord({
+      id: resolverId,
+      projectId: project.id,
+      prompt: buildResolverPrompt(original, workspace.conflictedFiles.length > 0 ? workspace.conflictedFiles : conflictedFiles, gatherBranch),
+      worktreeName: resolverName,
+      createdAt: this.deps.now().toISOString(),
+      baseCommit: workspace.baseCommit,
+      worktreePath: workspace.worktreePath,
+      resolvesRunId: original.id,
+    });
+    this.runs.set(resolverId, resolver);
+    this.deps.notify({ notification: "run-updated", run: resolver });
+
+    if (workspace.conflictedFiles.length === 0) {
+      this.updateRun(resolverId, { status: "succeeded", finishedAt: this.deps.now().toISOString() });
+      await this.completeResolutionRun(resolverId);
+      return;
+    }
+
+    this.updateRun(original.id, {
+      mergeState: "resolving",
+      mergeNote: `Conflicts with ${gatherBranch} in ${conflictedFiles.join(", ")}; run ${shortId(resolverId)} is resolving them`,
+    });
+    await this.persist();
+    const resolutionFinished = new Promise<void>((resolve) => this.pendingResolutions.set(resolverId, resolve));
+    this.startQueuedRuns();
+    await resolutionFinished;
+  }
+
+  private async completeResolutionRun(resolverId: string): Promise<void> {
+    try {
+      const resolver = this.requireRun(resolverId);
+      const originalId = resolver.resolvesRunId ?? "";
+      const original = this.requireRun(originalId);
+      const project = this.requireProject(resolver.projectId);
+
+      if (resolver.status !== "succeeded") {
+        this.markNeedsYou(originalId, `Resolving run ${shortId(resolverId)} ended as ${resolver.status}; both worktrees are kept for you`);
+        return;
+      }
+      const completion = await this.deps.gather.completeResolution(project.repoPath, resolver.worktreeName, summarizeForCommit(original.prompt));
+      if (completion.outcome === "markers-remain") {
+        const note = `Conflict markers remain in ${completion.files.join(", ")} after run ${shortId(resolverId)}; both worktrees are kept for you`;
+        this.markNeedsYou(originalId, note);
+        this.markNeedsYou(resolverId, note);
+        return;
+      }
+      const explanation = await this.readResolverExplanation(resolverId);
+      await this.markGathered(resolverId, completion.gatherBranch, `Resolved the conflicts of run ${shortId(originalId)}`);
+      await this.markGathered(
+        originalId,
+        completion.gatherBranch,
+        `Gathered into ${completion.gatherBranch} after run ${shortId(resolverId)} resolved conflicts. Resolver: ${explanation}`,
+      );
+    } finally {
+      this.releaseResolution(resolverId);
+    }
+  }
+
+  private async readResolverExplanation(resolverId: string): Promise<string> {
+    const events = await this.deps.runLog.read(resolverId);
+    const result = events.findLast((event) => event.kind === "result");
+    const text = result?.kind === "result" ? result.resultText.replace(/\s+/g, " ").trim() : "";
+    if (!text) return "no explanation given";
+    return text.length <= RESOLVER_EXPLANATION_LENGTH ? text : `${text.slice(0, RESOLVER_EXPLANATION_LENGTH)}…`;
+  }
+
+  private releaseResolution(resolverId: string): void {
+    const release = this.pendingResolutions.get(resolverId);
+    this.pendingResolutions.delete(resolverId);
+    release?.();
+  }
+
+  private async markGathered(runId: string, gatherBranch: string, note: string): Promise<void> {
+    this.updateRun(runId, { mergedInto: gatherBranch, mergeState: "merged", mergeNote: note });
+    await this.removeWorktreeAfterGather(runId);
+    await this.persist();
+  }
+
+  private async removeWorktreeAfterGather(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    if (!run.worktreePath) return;
+    const project = this.requireProject(run.projectId);
+    try {
+      await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: run.worktreePath, worktreeName: run.worktreeName }, true);
+      this.updateRun(runId, { worktreePath: null });
+    } catch (error) {
+      this.deps.reportError(`Run ${runId} was gathered but its worktree could not be removed`, error);
+      this.updateRun(runId, { mergeNote: `${run.mergeNote ?? "Gathered"}; its worktree could not be removed` });
+    }
+  }
+
+  private markNeedsYou(runId: string, note: string): void {
+    this.updateRun(runId, { mergeState: "needs-you", mergeNote: note });
+    this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save state for run ${runId}`, error));
   }
 
   private runAfterPreviousMerge<T>(repoPath: string, merge: () => Promise<T>): Promise<T> {
@@ -227,24 +400,7 @@ export class RunOrchestrator {
     if (workspace) await this.deps.contextFiles.assertWorkspaceContextReady(workspace);
 
     const id = this.deps.createId();
-    const run: Run = {
-      id,
-      projectId,
-      prompt: trimmedPrompt,
-      worktreeName: `run-${id}`,
-      status: "queued",
-      createdAt: this.deps.now().toISOString(),
-      startedAt: null,
-      finishedAt: null,
-      sessionId: null,
-      worktreePath: null,
-      baseCommit: null,
-      totalCostUsd: null,
-      permissionDenialCount: 0,
-      failureReason: null,
-      lastActivity: null,
-      mergedInto: null,
-    };
+    const run = createRunRecord({ id, projectId, prompt: trimmedPrompt, worktreeName: `run-${id}`, createdAt: this.deps.now().toISOString() });
     this.runs.set(id, run);
     this.deps.notify({ notification: "run-updated", run });
     await this.persist();
@@ -281,11 +437,15 @@ export class RunOrchestrator {
 
   private async markActiveRunsInterrupted(): Promise<void> {
     const runsLeftRunning = this.listRuns().filter((run) => run.status === "running");
-    if (runsLeftRunning.length === 0) return;
+    const gathersLeftHalfway = this.listRuns().filter((run) => run.mergeState === "waiting" || run.mergeState === "resolving");
+    if (runsLeftRunning.length === 0 && gathersLeftHalfway.length === 0) return;
 
     const finishedAt = this.deps.now().toISOString();
     for (const run of runsLeftRunning) {
       this.updateRun(run.id, { status: "interrupted", finishedAt, failureReason: INTERRUPTED_REASON });
+    }
+    for (const run of gathersLeftHalfway) {
+      this.updateRun(run.id, { mergeState: "needs-you", mergeNote: GATHER_LOST_REASON });
     }
     await this.persist();
   }
@@ -307,8 +467,7 @@ export class RunOrchestrator {
   private async executeRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
-    const baseCommit = await this.deps.git.readHeadCommit(project.repoPath);
-    this.updateRun(runId, { baseCommit });
+    if (!run.baseCommit) this.updateRun(runId, { baseCommit: await this.deps.git.readHeadCommit(project.repoPath) });
 
     const active = this.requireActiveRun(runId);
     if (active.isStopRequested) {
@@ -371,6 +530,23 @@ export class RunOrchestrator {
     this.updateRun(runId, { ...outcome, finishedAt: this.deps.now().toISOString() });
     await this.persist();
     this.startQueuedRuns();
+    this.continueGathering(runId);
+  }
+
+  private continueGathering(runId: string): void {
+    const run = this.requireRun(runId);
+    if (run.resolvesRunId) {
+      this.completeResolutionRun(runId).catch((error: unknown) => this.reportGatherFailure(run.resolvesRunId ?? runId, error));
+      return;
+    }
+    const isReadyToGather = run.status === "succeeded" && run.worktreePath !== null && this.deps.autoGather;
+    if (!isReadyToGather) return;
+    this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error));
+  }
+
+  private reportGatherFailure(runId: string, error: unknown): void {
+    this.deps.reportError(`Gathering run ${runId} failed`, error);
+    this.markNeedsYou(runId, `Could not be gathered: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   private failRunAfterError(runId: string, error: unknown): void {
@@ -382,7 +558,10 @@ export class RunOrchestrator {
       .close(runId)
       .then(() => this.persist())
       .catch((closeError: unknown) => this.deps.reportError(`Failed to record failure of run ${runId}`, closeError))
-      .finally(() => this.startQueuedRuns());
+      .finally(() => {
+        this.startQueuedRuns();
+        this.continueGathering(runId);
+      });
   }
 
   private updateRun(runId: string, patch: Partial<Run>): Run {

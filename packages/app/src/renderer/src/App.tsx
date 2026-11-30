@@ -160,17 +160,8 @@ export function App() {
 
   const mergeRun = (runId: string) =>
     runSafely(async () => {
-      const result = await callDaemon("mergeRun", { runId });
-      if (result.outcome === "conflict") {
-        const files = result.conflictedFiles.join(", ");
-        dispatch({ type: "error-raised", message: `Not merged: this run conflicts with ${result.integrationBranch} in ${files}. Nothing was changed.` });
-        return;
-      }
-      const message =
-        result.outcome === "merged"
-          ? `Merged into ${result.integrationBranch} (${result.commit.slice(0, 7)}). Review that branch, then merge it into yours.`
-          : `This run is already in ${result.integrationBranch}.`;
-      dispatch({ type: "notice-raised", message });
+      dispatch({ type: "run-updated", run: await callDaemon("mergeRun", { runId }) });
+      dispatch({ type: "notice-raised", message: "Gathering started. The run card shows when it is gathered, being resolved, or needs you." });
     });
 
   const deleteWorktree = (runId: string) =>

@@ -14,7 +14,12 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
       throw new Error("no runs expected");
     },
     computeWorktreeDiff: async () => "",
-    mergeRun: async () => ({ outcome: "nothing-to-merge", integrationBranch: "fleet/integration" }),
+    gather: {
+      mergeRun: async () => ({ outcome: "nothing-to-merge", integrationBranch: "fleet/20261130-0000" }),
+      prepareResolution: async () => ({ worktreePath: "C:/wt/resolve", baseCommit: "abc", conflictedFiles: [] }),
+      completeResolution: async () => ({ outcome: "resolved", gatherBranch: "fleet/20261130-0000", commit: "def" }),
+    },
+    autoGather: false,
     contextFiles: {
       isDirectory: async () => true,
       readWorkspaceContext: async () => null,
@@ -50,6 +55,7 @@ describe("createRequestHandlers", () => {
 
     expect(await handlers.getDaemonInfo({})).toEqual({
       maxConcurrentRuns: 1,
+      autoGather: false,
       agent: { model: null, allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1 },
     });
   });

@@ -20,6 +20,9 @@ function makeRun(overrides: Partial<Run>): Run {
     failureReason: null,
     lastActivity: null,
     mergedInto: null,
+    mergeState: null,
+    mergeNote: null,
+    resolvesRunId: null,
     ...overrides,
   };
 }
@@ -84,7 +87,7 @@ describe("appReducer selection and filters", () => {
   });
 
   it("stores the daemon's concurrency limit with the snapshot", () => {
-    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3, agent: { model: null, allowedTools: ["Read"], maxTurns: 30, maxBudgetUsd: 2 } } });
+    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3, autoGather: true, agent: { model: null, allowedTools: ["Read"], maxTurns: 30, maxBudgetUsd: 2 } } });
 
     expect(loaded.daemonInfo?.maxConcurrentRuns).toBe(3);
   });

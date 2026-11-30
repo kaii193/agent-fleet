@@ -22,7 +22,7 @@ export interface DaemonMethods {
   deleteRunWorktree: { params: { runId: string; isUnmergedBranchConfirmed: boolean }; result: WorktreeDeletionResult };
   shutdown: { params: Record<string, never>; result: { acknowledged: true } };
   getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
-  mergeRun: { params: { runId: string }; result: RunMergeResult };
+  mergeRun: { params: { runId: string }; result: Run };
 }
 
 export type RunMergeResult =
@@ -39,6 +39,7 @@ export interface AgentSetup {
 
 export interface DaemonInfo {
   maxConcurrentRuns: number;
+  autoGather: boolean;
   agent: AgentSetup;
 }
 

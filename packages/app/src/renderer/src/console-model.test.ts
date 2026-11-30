@@ -24,6 +24,9 @@ function makeRun(overrides: Partial<Run>): Run {
     failureReason: null,
     lastActivity: null,
     mergedInto: null,
+    mergeState: null,
+    mergeNote: null,
+    resolvesRunId: null,
     ...overrides,
   };
 }

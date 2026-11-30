@@ -1,4 +1,4 @@
-export type { Project, Run, RunStatus, Workspace, WorkspaceRepo } from "./domain.ts";
+export type { Project, Run, RunMergeState, RunStatus, Workspace, WorkspaceRepo } from "./domain.ts";
 export type {
   AgentSetup,
   DaemonInfo,

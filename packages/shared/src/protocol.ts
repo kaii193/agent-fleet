@@ -1,7 +1,17 @@
-import type { Project, Run } from "./domain.ts";
+import type { Project, Run, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
+export interface WorkspaceContext {
+  path: string;
+  content: string | null;
+}
+
 export interface DaemonMethods {
+  listWorkspaces: { params: Record<string, never>; result: Workspace[] };
+  createWorkspace: { params: { name: string; rootPath: string }; result: Workspace };
+  addWorkspaceRepo: { params: { workspaceId: string; projectId: string; role: string; hint: string }; result: Workspace };
+  getWorkspaceContext: { params: { workspaceId: string }; result: WorkspaceContext };
+  saveWorkspaceContext: { params: { workspaceId: string; content: string }; result: WorkspaceContext };
   listProjects: { params: Record<string, never>; result: Project[] };
   addProject: { params: { repoPath: string }; result: Project };
   listRuns: { params: Record<string, never>; result: Run[] };
@@ -25,6 +35,11 @@ export type WorktreeDeletionResult =
 export type DaemonMethodName = keyof DaemonMethods;
 
 export const DAEMON_METHOD_NAMES = [
+  "listWorkspaces",
+  "createWorkspace",
+  "addWorkspaceRepo",
+  "getWorkspaceContext",
+  "saveWorkspaceContext",
   "listProjects",
   "addProject",
   "listRuns",

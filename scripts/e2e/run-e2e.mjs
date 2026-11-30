@@ -420,6 +420,36 @@ async function phaseCleanup() {
   await quitApp();
 }
 
+async function phaseWorkspace() {
+  if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
+  const project = (await daemon("listProjects"))[0];
+  const workspace = (await daemon("listWorkspaces")).find((candidate) => candidate.name === "E2E")
+    ?? (await daemon("createWorkspace", { name: "E2E", rootPath: WORK_DIR }));
+  if (!workspace.repos.some((repo) => repo.projectId === project.id)) {
+    await daemon("addWorkspaceRepo", { workspaceId: workspace.id, projectId: project.id, role: "core", hint: "the only repository" });
+  }
+  const contextPath = join(WORK_DIR, "AGENTS.md");
+  rmSync(contextPath, { force: true });
+
+  const refusal = await daemon("createRun", { projectId: project.id, prompt: "Reply with the word ok." }).then(
+    () => "created",
+    (error) => error.message,
+  );
+  check("W3 no run starts while the workspace AGENTS.md is missing, and the error names it", refusal.includes(contextPath), refusal);
+
+  await daemon("saveWorkspaceContext", { workspaceId: workspace.id, content: "# E2E workspace\nWORKSPACE-CODEWORD: kestrel\n" });
+  writeFileSync(join(REPO, "CLAUDE.md"), "# Repo rules\nREPO-CODEWORD: tamarin\n");
+  const run = await daemon("createRun", {
+    projectId: project.id,
+    prompt: "Without using any tools, reply with exactly one line: workspace=<the WORKSPACE-CODEWORD or NONE> repo=<the REPO-CODEWORD or NONE>",
+  });
+  await waitForStatus(run.id, ["succeeded", "failed"], 120_000);
+  const answer = (await daemon("getRunEvents", { runId: run.id })).find((event) => event.kind === "result")?.resultText ?? "";
+  check("W2 the run received the workspace AGENTS.md", answer.includes("workspace=kestrel"), answer.trim());
+  check("R1 the run received the repository's CLAUDE.md", answer.includes("repo=tamarin"), answer.trim());
+  rmSync(join(REPO, "CLAUDE.md"), { force: true });
+}
+
 async function phaseShutdown() {
   if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
   const daemonPid = latestDaemonPid();
@@ -436,6 +466,7 @@ const PHASES = {
   restart: phaseRestart,
   isolation: phaseIsolation,
   cleanup: phaseCleanup,
+  workspace: phaseWorkspace,
   shutdown: phaseShutdown,
 };
 

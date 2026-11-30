@@ -6,6 +6,7 @@ import { CorruptRunLogError, RunLog } from "../src/run-log.ts";
 import { CorruptStateError, StateStore, type DaemonState } from "../src/state-store.ts";
 
 const SAMPLE_STATE: DaemonState = {
+  workspaces: [],
   projects: [{ id: "p1", name: "demo", repoPath: "C:/repos/demo" }],
   runs: [],
 };
@@ -18,7 +19,7 @@ describe("StateStore", () => {
   it("loads an empty state when no file exists yet", async () => {
     const store = new StateStore(join(await createTempDir(), "state.json"));
 
-    expect(await store.load()).toEqual({ projects: [], runs: [] });
+    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [] });
   });
 
   it("round-trips a saved state and leaves no temporary file behind", async () => {
@@ -39,6 +40,13 @@ describe("StateStore", () => {
     await Promise.all([store.save(SAMPLE_STATE), store.save(renamed)]);
 
     expect(await store.load()).toEqual(renamed);
+  });
+
+  it("loads a state file written before workspaces existed", async () => {
+    const filePath = join(await createTempDir(), "state.json");
+    await writeFile(filePath, JSON.stringify({ projects: SAMPLE_STATE.projects, runs: [] }));
+
+    expect(await new StateStore(filePath).load()).toEqual(SAMPLE_STATE);
   });
 
   it("refuses to load a file that is not JSON instead of silently resetting it", async () => {

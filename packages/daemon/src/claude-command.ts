@@ -4,6 +4,7 @@ export interface ClaudeRunOptions {
   maxTurns: number;
   maxBudgetUsd: number;
   model?: string;
+  appendSystemPromptFile?: string;
 }
 
 export class InvalidRunOptionsError extends Error {
@@ -71,5 +72,6 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
 
   if (deniedShellTools.length > 0) args.push("--disallowedTools", deniedShellTools.join(","));
   if (options.model) args.push("--model", options.model);
+  if (options.appendSystemPromptFile) args.push("--append-system-prompt-file", options.appendSystemPromptFile);
   return args;
 }

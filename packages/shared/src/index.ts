@@ -1,4 +1,4 @@
-export type { Project, Run, RunStatus } from "./domain.ts";
+export type { Project, Run, RunStatus, Workspace, WorkspaceRepo } from "./domain.ts";
 export type {
   DaemonInfo,
   DaemonMessage,
@@ -7,6 +7,7 @@ export type {
   DaemonNotification,
   DaemonRequest,
   DaemonResponse,
+  WorkspaceContext,
   WorktreeDeletionResult,
 } from "./protocol.ts";
 export { buildDaemonPipePath, DAEMON_METHOD_NAMES, isDaemonMethodName } from "./protocol.ts";

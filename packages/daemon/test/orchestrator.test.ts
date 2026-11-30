@@ -2,6 +2,7 @@ import type { DaemonNotification, Run, RunEvent } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import type { GitClient } from "../src/git.ts";
 import { RunOrchestrator, OrchestratorError, type OrchestratorDependencies } from "../src/orchestrator.ts";
+import { WorkspaceContextMissingError, type RunContextFiles } from "../src/run-context.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../src/run-executor.ts";
 import type { DaemonState } from "../src/state-store.ts";
 
@@ -27,12 +28,29 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createHarness(initialState: DaemonState = { projects: [], runs: [] }) {
+function createHarness(initialState: DaemonState = { workspaces: [], projects: [], runs: [] }) {
   const startedRuns: FakeRun[] = [];
   const savedStates: DaemonState[] = [];
   const notifications: DaemonNotification[] = [];
   const deletionRequests: Array<{ worktreePath: string; isUnmergedBranchConfirmed: boolean }> = [];
+  const workspaceContexts = new Map<string, string>();
+  const preparedContexts: Array<{ runId: string; workspaceName: string | null }> = [];
   let idCounter = 0;
+
+  const contextFiles: RunContextFiles = {
+    isDirectory: async (path) => !path.includes("missing-folder"),
+    readWorkspaceContext: async (workspace) => workspaceContexts.get(workspace.id) ?? null,
+    writeWorkspaceContext: async (workspace, content) => {
+      workspaceContexts.set(workspace.id, content);
+    },
+    assertWorkspaceContextReady: async (workspace) => {
+      if (!workspaceContexts.get(workspace.id)?.trim()) throw new WorkspaceContextMissingError(`needs ${workspace.rootPath}/AGENTS.md`);
+    },
+    prepareRunContext: async (runId, workspace) => {
+      preparedContexts.push({ runId, workspaceName: workspace?.name ?? null });
+      return workspace ? `C:/data/run-contexts/${runId}.context.md` : null;
+    },
+  };
 
   const git: GitClient = {
     async resolveRepoRoot(path) {
@@ -80,6 +98,7 @@ function createHarness(initialState: DaemonState = { projects: [], runs: [] }) {
       }
       return { outcome: "deleted", branch };
     },
+    contextFiles,
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,
     notify: (notification) => notifications.push(notification),
@@ -88,7 +107,7 @@ function createHarness(initialState: DaemonState = { projects: [], runs: [] }) {
     createId: () => `id${++idCounter}`,
   };
 
-  return { deps, startedRuns, savedStates, notifications, deletionRequests };
+  return { deps, startedRuns, savedStates, notifications, deletionRequests, workspaceContexts, preparedContexts };
 }
 
 async function createOrchestratorWithProject(initialState?: DaemonState) {
@@ -266,6 +285,83 @@ describe("RunOrchestrator runs", () => {
   });
 });
 
+describe("RunOrchestrator workspaces", () => {
+  async function workspaceWithProject() {
+    const harness = await createOrchestratorWithProject();
+    const workspace = await harness.orchestrator.createWorkspace("GoFind", "C:/GoFind/Projects");
+    await harness.orchestrator.addWorkspaceRepo(workspace.id, harness.project.id, "core", "owns openapi.yaml");
+    return { ...harness, workspace };
+  }
+
+  it("creates a workspace and adds a project to it with its role", async () => {
+    const { orchestrator, workspace, project } = await workspaceWithProject();
+
+    expect(orchestrator.listWorkspaces()).toEqual([
+      { ...workspace, repos: [{ projectId: project.id, role: "core", hint: "owns openapi.yaml" }] },
+    ]);
+  });
+
+  it("refuses a workspace folder that does not exist", async () => {
+    const { orchestrator } = await createOrchestratorWithProject();
+
+    await expect(orchestrator.createWorkspace("Ghost", "C:/missing-folder")).rejects.toThrow("does not exist");
+  });
+
+  it("refuses to put one project in two workspaces", async () => {
+    const { orchestrator, project } = await workspaceWithProject();
+    const other = await orchestrator.createWorkspace("Other", "C:/Other");
+
+    await expect(orchestrator.addWorkspaceRepo(other.id, project.id, "core", "")).rejects.toThrow('already belongs to workspace "GoFind"');
+  });
+
+  it("persists workspaces with the rest of the state", async () => {
+    const { savedStates, workspace } = await workspaceWithProject();
+
+    expect(savedStates.at(-1)?.workspaces.map((saved) => saved.id)).toEqual([workspace.id]);
+  });
+
+  it("refuses to create a run while the workspace AGENTS.md is missing or empty", async () => {
+    const { orchestrator, project, startedRuns } = await workspaceWithProject();
+
+    await expect(orchestrator.createRun(project.id, "work")).rejects.toThrow(WorkspaceContextMissingError);
+    expect(orchestrator.listRuns()).toEqual([]);
+    expect(startedRuns).toEqual([]);
+  });
+
+  it("passes the prepared context file to claude once AGENTS.md exists", async () => {
+    const { orchestrator, project, workspace, startedRuns, preparedContexts } = await workspaceWithProject();
+    await orchestrator.saveWorkspaceContext(workspace.id, "# GoFind\nshared rules");
+
+    const run = await orchestrator.createRun(project.id, "work");
+    await settle();
+
+    expect(preparedContexts).toEqual([{ runId: run.id, workspaceName: "GoFind" }]);
+    expect(startedRuns[0]?.input.args).toEqual(
+      expect.arrayContaining(["--append-system-prompt-file", `C:/data/run-contexts/${run.id}.context.md`]),
+    );
+  });
+
+  it("reads back the saved workspace context with its path", async () => {
+    const { orchestrator, workspace } = await workspaceWithProject();
+    await orchestrator.saveWorkspaceContext(workspace.id, "rules");
+
+    const context = await orchestrator.getWorkspaceContext(workspace.id);
+
+    expect(context.content).toBe("rules");
+    expect(context.path.replaceAll("\\", "/")).toBe("C:/GoFind/Projects/AGENTS.md");
+  });
+
+  it("still prepares context for a project outside any workspace, without the flag when there is nothing to add", async () => {
+    const { orchestrator, project, startedRuns, preparedContexts } = await createOrchestratorWithProject();
+
+    await orchestrator.createRun(project.id, "work");
+    await settle();
+
+    expect(preparedContexts).toEqual([{ runId: "id2", workspaceName: null }]);
+    expect(startedRuns[0]?.input.args).not.toContain("--append-system-prompt-file");
+  });
+});
+
 describe("RunOrchestrator diff", () => {
   it("diffs the run worktree against the commit it started from", async () => {
     const { orchestrator, project, startedRuns } = await createOrchestratorWithProject();
@@ -380,7 +476,7 @@ describe("RunOrchestrator restart", () => {
   const project = { id: "p1", name: "demo", repoPath: REPO_PATH };
 
   it("marks runs that were running when the daemon stopped as interrupted", async () => {
-    const harness = createHarness({ projects: [project], runs: [persistedRun({ id: "old", status: "running" })] });
+    const harness = createHarness({ workspaces: [], projects: [project], runs: [persistedRun({ id: "old", status: "running" })] });
 
     const orchestrator = await RunOrchestrator.create(harness.deps);
 
@@ -390,7 +486,7 @@ describe("RunOrchestrator restart", () => {
   });
 
   it("resumes runs that were still queued", async () => {
-    const harness = createHarness({ projects: [project], runs: [persistedRun({ id: "waiting", status: "queued", startedAt: null })] });
+    const harness = createHarness({ workspaces: [], projects: [project], runs: [persistedRun({ id: "waiting", status: "queued", startedAt: null })] });
 
     const orchestrator = await RunOrchestrator.create(harness.deps);
     await settle();
@@ -401,7 +497,7 @@ describe("RunOrchestrator restart", () => {
 
   it("keeps finished runs untouched", async () => {
     const finished = persistedRun({ id: "done", status: "succeeded", finishedAt: "2026-11-29T00:01:00.000Z" });
-    const harness = createHarness({ projects: [project], runs: [finished] });
+    const harness = createHarness({ workspaces: [], projects: [project], runs: [finished] });
 
     const orchestrator = await RunOrchestrator.create(harness.deps);
 

@@ -1,9 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { Project, Run } from "@agent-fleet/shared";
+import type { Project, Run, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
+  workspaces: Workspace[];
   projects: Project[];
   runs: Run[];
 }
@@ -31,9 +32,20 @@ const runSchema = z.object({
   failureReason: z.string().nullable(),
 });
 
-const stateSchema = z.object({ projects: z.array(projectSchema), runs: z.array(runSchema) });
+const workspaceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  rootPath: z.string(),
+  repos: z.array(z.object({ projectId: z.string(), role: z.string(), hint: z.string() })),
+});
 
-const EMPTY_STATE: DaemonState = { projects: [], runs: [] };
+const stateSchema = z.object({
+  workspaces: z.array(workspaceSchema).default([]),
+  projects: z.array(projectSchema),
+  runs: z.array(runSchema),
+});
+
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [] };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

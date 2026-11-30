@@ -6,6 +6,19 @@ export interface Project {
   repoPath: string;
 }
 
+export interface WorkspaceRepo {
+  projectId: string;
+  role: string;
+  hint: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  rootPath: string;
+  repos: WorkspaceRepo[];
+}
+
 export interface Run {
   id: string;
   projectId: string;

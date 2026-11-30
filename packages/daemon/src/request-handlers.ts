@@ -13,6 +13,11 @@ const addProjectSchema = z.object({ repoPath: z.string() });
 const createRunSchema = z.object({ projectId: z.string(), prompt: z.string() });
 const runIdSchema = z.object({ runId: z.string() });
 const deleteWorktreeSchema = z.object({ runId: z.string(), isUnmergedBranchConfirmed: z.boolean() });
+const MAX_WORKSPACE_CONTEXT_LENGTH = 200_000;
+const createWorkspaceSchema = z.object({ name: z.string(), rootPath: z.string().min(1) });
+const addWorkspaceRepoSchema = z.object({ workspaceId: z.string(), projectId: z.string(), role: z.string(), hint: z.string() });
+const workspaceIdSchema = z.object({ workspaceId: z.string() });
+const saveWorkspaceContextSchema = z.object({ workspaceId: z.string(), content: z.string().max(MAX_WORKSPACE_CONTEXT_LENGTH) });
 
 function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: unknown): T {
   const parsed = schema.safeParse(params);
@@ -22,6 +27,25 @@ function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: 
 
 export function createRequestHandlers(orchestrator: RunOrchestrator, requestShutdown: () => void): TypedHandlers {
   return {
+    async listWorkspaces(params) {
+      parseParams("listWorkspaces", noParamsSchema, params);
+      return orchestrator.listWorkspaces();
+    },
+    async createWorkspace(params) {
+      const { name, rootPath } = parseParams("createWorkspace", createWorkspaceSchema, params);
+      return orchestrator.createWorkspace(name, rootPath);
+    },
+    async addWorkspaceRepo(params) {
+      const { workspaceId, projectId, role, hint } = parseParams("addWorkspaceRepo", addWorkspaceRepoSchema, params);
+      return orchestrator.addWorkspaceRepo(workspaceId, projectId, role, hint);
+    },
+    async getWorkspaceContext(params) {
+      return orchestrator.getWorkspaceContext(parseParams("getWorkspaceContext", workspaceIdSchema, params).workspaceId);
+    },
+    async saveWorkspaceContext(params) {
+      const { workspaceId, content } = parseParams("saveWorkspaceContext", saveWorkspaceContextSchema, params);
+      return orchestrator.saveWorkspaceContext(workspaceId, content);
+    },
     async shutdown(params) {
       parseParams("shutdown", noParamsSchema, params);
       requestShutdown();

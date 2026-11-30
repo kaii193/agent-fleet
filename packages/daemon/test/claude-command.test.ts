@@ -71,6 +71,13 @@ describe("buildClaudeArgs", () => {
     expect(args).not.toContain("--disallowedTools");
   });
 
+  it("appends the run context file to the system prompt only when one is given", () => {
+    expect(buildClaudeArgs(VALID_OPTIONS)).not.toContain("--append-system-prompt-file");
+    const args = buildClaudeArgs({ ...VALID_OPTIONS, appendSystemPromptFile: "C:/data/run-contexts/r1.context.md" });
+
+    expect(valueAfter(args, "--append-system-prompt-file")).toBe("C:/data/run-contexts/r1.context.md");
+  });
+
   it("adds the model only when one is given", () => {
     expect(buildClaudeArgs(VALID_OPTIONS)).not.toContain("--model");
     expect(valueAfter(buildClaudeArgs({ ...VALID_OPTIONS, model: "sonnet" }), "--model")).toBe("sonnet");

@@ -4,7 +4,7 @@ import { createRequestHandlers, InvalidParamsError } from "../src/request-handle
 
 async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
   return RunOrchestrator.create({
-    store: { load: async () => ({ projects: [], runs: [] }), save: async () => undefined },
+    store: { load: async () => ({ workspaces: [], projects: [], runs: [] }), save: async () => undefined },
     runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
     git: {
       resolveRepoRoot: async () => "C:/repo",
@@ -14,6 +14,13 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
       throw new Error("no runs expected");
     },
     computeWorktreeDiff: async () => "",
+    contextFiles: {
+      isDirectory: async () => true,
+      readWorkspaceContext: async () => null,
+      writeWorkspaceContext: async () => undefined,
+      assertWorkspaceContextReady: async () => undefined,
+      prepareRunContext: async () => null,
+    },
     deleteWorktree: async () => ({ outcome: "deleted", branch: "b" }),
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1, model: null },
     maxConcurrentRuns: 1,

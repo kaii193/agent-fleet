@@ -1,8 +1,18 @@
 import { basename } from "node:path";
-import type { DaemonNotification, Project, Run, RunEvent, WorktreeDeletionResult } from "@agent-fleet/shared";
+import type {
+  DaemonNotification,
+  Project,
+  Run,
+  RunEvent,
+  Workspace,
+  WorkspaceContext,
+  WorktreeDeletionResult,
+} from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
+import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
+import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
 import type { DaemonState, StateStore } from "./state-store.ts";
@@ -23,6 +33,7 @@ export interface OrchestratorDependencies {
   startRun: (input: StartClaudeRunInput) => ClaudeRunHandle;
   computeWorktreeDiff: (worktreePath: string, baseCommit: string) => Promise<string>;
   deleteWorktree: (location: WorktreeLocation, isUnmergedBranchConfirmed: boolean) => Promise<WorktreeDeletionResult>;
+  contextFiles: RunContextFiles;
   agent: AgentSettings;
   maxConcurrentRuns: number;
   notify: (notification: DaemonNotification) => void;
@@ -54,9 +65,11 @@ export class RunOrchestrator {
   private readonly projects: Project[];
   private readonly runs: Map<string, Run>;
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private workspaces: Workspace[];
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
+    this.workspaces = [...state.workspaces];
     this.projects = [...state.projects];
     this.runs = new Map(state.runs.map((run) => [run.id, run]));
   }
@@ -66,6 +79,39 @@ export class RunOrchestrator {
     await orchestrator.markActiveRunsInterrupted();
     orchestrator.startQueuedRuns();
     return orchestrator;
+  }
+
+  listWorkspaces(): Workspace[] {
+    return [...this.workspaces];
+  }
+
+  async createWorkspace(name: string, rootPath: string): Promise<Workspace> {
+    const trimmedRoot = rootPath.trim();
+    if (!(await this.deps.contextFiles.isDirectory(trimmedRoot))) {
+      throw new OrchestratorError(`Workspace folder ${trimmedRoot} does not exist`);
+    }
+    const workspace = buildWorkspace(this.deps.createId(), name, trimmedRoot, this.workspaces);
+    this.workspaces = [...this.workspaces, workspace];
+    await this.persist();
+    return workspace;
+  }
+
+  async addWorkspaceRepo(workspaceId: string, projectId: string, role: string, hint: string): Promise<Workspace> {
+    this.requireProject(projectId);
+    this.workspaces = addRepoToWorkspace(this.workspaces, workspaceId, { projectId, role, hint });
+    await this.persist();
+    return this.requireWorkspace(workspaceId);
+  }
+
+  async getWorkspaceContext(workspaceId: string): Promise<WorkspaceContext> {
+    const workspace = this.requireWorkspace(workspaceId);
+    return { path: workspaceContextPath(workspace), content: await this.deps.contextFiles.readWorkspaceContext(workspace) };
+  }
+
+  async saveWorkspaceContext(workspaceId: string, content: string): Promise<WorkspaceContext> {
+    const workspace = this.requireWorkspace(workspaceId);
+    await this.deps.contextFiles.writeWorkspaceContext(workspace, content);
+    return { path: workspaceContextPath(workspace), content };
   }
 
   listProjects(): Project[] {
@@ -131,6 +177,8 @@ export class RunOrchestrator {
     if (trimmedPrompt.length > MAX_PROMPT_LENGTH) {
       throw new OrchestratorError(`Prompt is ${trimmedPrompt.length} characters; the limit is ${MAX_PROMPT_LENGTH}`);
     }
+    const workspace = findWorkspaceOfProject(this.workspaces, projectId);
+    if (workspace) await this.deps.contextFiles.assertWorkspaceContextReady(workspace);
 
     const id = this.deps.createId();
     const run: Run = {
@@ -221,12 +269,15 @@ export class RunOrchestrator {
     }
 
     const { agent } = this.deps;
+    const workspace = findWorkspaceOfProject(this.workspaces, project.id);
+    const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
       allowedTools: agent.allowedTools,
       maxTurns: agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
       ...(agent.model ? { model: agent.model } : {}),
+      ...(contextFile ? { appendSystemPromptFile: contextFile } : {}),
     });
     active.handle = this.deps.startRun({
       executable: agent.executable,
@@ -289,7 +340,13 @@ export class RunOrchestrator {
   }
 
   private persist(): Promise<void> {
-    return this.deps.store.save({ projects: [...this.projects], runs: this.listRuns() });
+    return this.deps.store.save({ workspaces: this.listWorkspaces(), projects: [...this.projects], runs: this.listRuns() });
+  }
+
+  private requireWorkspace(workspaceId: string): Workspace {
+    const workspace = this.workspaces.find((candidate) => candidate.id === workspaceId);
+    if (!workspace) throw new OrchestratorError(`Workspace ${workspaceId} does not exist`);
+    return workspace;
   }
 
   private requireRun(runId: string): Run {

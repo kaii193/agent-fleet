@@ -7,6 +7,7 @@ import { loadDaemonConfig } from "./config.ts";
 import { systemGit } from "./git.ts";
 import { DaemonAlreadyRunningError, startIpcServer, type IpcServer, type RequestHandlers } from "./ipc-server.ts";
 import { RunOrchestrator } from "./orchestrator.ts";
+import { RunContextWriter } from "./run-context.ts";
 import { createRequestHandlers } from "./request-handlers.ts";
 import { startClaudeRun } from "./run-executor.ts";
 import { RunLog } from "./run-log.ts";
@@ -78,6 +79,7 @@ async function startDaemon(): Promise<void> {
     startRun: startClaudeRun,
     computeWorktreeDiff,
     deleteWorktree: deleteRunWorktree,
+    contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     agent: config.agent,
     maxConcurrentRuns: config.maxConcurrentRuns,
     notify,

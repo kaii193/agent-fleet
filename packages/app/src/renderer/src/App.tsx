@@ -6,7 +6,7 @@ import { AttentionList } from "./components/AttentionList";
 import { ContextEditor } from "./components/ContextEditor";
 import { Modal } from "./components/Modal";
 import { NewRunForm } from "./components/NewRunForm";
-import { NewTaskForm } from "./components/NewTaskForm";
+import { NewTaskForm, type TaskDraft } from "./components/NewTaskForm";
 import { RunDetail } from "./components/RunDetail";
 import { TaskDetail } from "./components/TaskDetail";
 import { TasksView } from "./components/TasksView";
@@ -161,9 +161,9 @@ export function App() {
 
   const stopRun = (runId: string) => runSafely(async () => dispatch({ type: "run-updated", run: await callDaemon("stopRun", { runId }) }));
 
-  const createTask = async (homeProjectId: string, workflowId: string, title: string, description: string): Promise<boolean> => {
+  const createTask = async (draft: TaskDraft): Promise<boolean> => {
     try {
-      const task = await callDaemon("createTask", { homeProjectId, workflowId, title, description });
+      const task = await callDaemon("createTask", draft);
       dispatch({ type: "task-updated", task });
       dispatch({ type: "view-changed", view: "tasks" });
       dispatch({ type: "task-selected", taskId: task.id });

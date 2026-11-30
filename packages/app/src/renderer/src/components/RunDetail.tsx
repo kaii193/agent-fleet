@@ -50,6 +50,13 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
       </div>
       <p className="drawer-prompt">{run.prompt}</p>
       {run.failureReason && <p className="failure">{run.failureReason}</p>}
+      {run.goalRounds !== null && (
+        <p className={`goal-line goal-${run.goalOutcome ?? "running"}`} data-testid="run-goal">
+          🎯 {run.goalOutcome === "met" ? "Goal met" : run.goalOutcome === "not-met" ? "Goal not met" : "Goal loop running"} · {run.goalFeedbackCount}/{run.goalRounds} failed
+          checks
+          {run.goalOutcome !== "met" && run.goalFeedback && <span className="muted"> · last: {run.goalFeedback}</span>}
+        </p>
+      )}
       <dl className="facts">
         <dt>Project</dt>
         <dd>{project?.name ?? "unknown"}</dd>

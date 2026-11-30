@@ -16,6 +16,12 @@ interface TaskDetailProps {
   onClose: () => void;
 }
 
+function describeGoal(run: Run): string {
+  if (run.goalOutcome === "met") return `goal met · ${run.goalFeedbackCount} retries`;
+  if (run.goalOutcome === "not-met") return `goal not met · ${run.goalFeedbackCount} checks`;
+  return `goal loop · ${run.goalFeedbackCount} checks so far`;
+}
+
 export function TaskDetail(props: TaskDetailProps) {
   const { task, projects, runs, onLoadDocuments, onApprove, onReject, onRequestChanges, onSelectRun, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
@@ -63,6 +69,11 @@ export function TaskDetail(props: TaskDetailProps) {
             </span>
           ))}
           {" → Gather"}
+        </p>
+      )}
+      {task.goal && (
+        <p className="goal-line" data-testid="task-goal">
+          🎯 {task.goal.condition} <span className="muted">(gives up after {task.goal.rounds} failed checks)</span>
         </p>
       )}
       {task.reviewVerdict && <p className={`verdict verdict-${task.reviewVerdict}`}>Review verdict: {task.reviewVerdict}</p>}
@@ -126,6 +137,7 @@ export function TaskDetail(props: TaskDetailProps) {
                   <span className="role-tag">{run.role}</span>
                   <span>{projectName(run.projectId)}</span>
                   <StatusBadge status={run.status} />
+                  {run.goalRounds !== null && <span className={`chip goal-${run.goalOutcome ?? "running"}`}>{describeGoal(run)}</span>}
                   <span className="muted clamp-2">{run.mergeNote ?? run.lastActivity ?? ""}</span>
                 </button>
               </li>

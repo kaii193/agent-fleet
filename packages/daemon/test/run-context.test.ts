@@ -24,7 +24,7 @@ describe("RunContextWriter", () => {
     await writeFile(join(workspaceRoot, "AGENTS.md"), "core owns the API\n");
     await writeFile(join(repoPath, "CLAUDE.md"), "use pnpm\n");
 
-    const contextFile = await writer.prepareRunContext("run-1", workspace, project);
+    const contextFile = await writer.prepareRunContext("run-1", workspace, project, null);
     const text = await readFile(contextFile ?? "", "utf8");
 
     expect(text).toContain(`# Workspace context (from ${join(workspaceRoot, "AGENTS.md")})`);
@@ -35,7 +35,7 @@ describe("RunContextWriter", () => {
   });
 
   it("refuses to prepare a run when the workspace AGENTS.md is missing, naming the file", async () => {
-    await expect(writer.prepareRunContext("run-1", workspace, project)).rejects.toThrow(join(workspaceRoot, "AGENTS.md"));
+    await expect(writer.prepareRunContext("run-1", workspace, project, null)).rejects.toThrow(join(workspaceRoot, "AGENTS.md"));
   });
 
   it("treats a whitespace-only AGENTS.md as missing", async () => {
@@ -47,14 +47,14 @@ describe("RunContextWriter", () => {
   it("includes only the repository instructions for a project outside any workspace", async () => {
     await writeFile(join(repoPath, "CLAUDE.md"), "use pnpm\n");
 
-    const text = await readFile((await writer.prepareRunContext("run-1", null, project)) ?? "", "utf8");
+    const text = await readFile((await writer.prepareRunContext("run-1", null, project, null)) ?? "", "utf8");
 
     expect(text).not.toContain("Workspace context");
     expect(text).toContain("use pnpm");
   });
 
   it("returns no file when there is nothing to add", async () => {
-    expect(await writer.prepareRunContext("run-1", null, project)).toBeNull();
+    expect(await writer.prepareRunContext("run-1", null, project, null)).toBeNull();
   });
 
   it("writes and reads back the workspace AGENTS.md", async () => {

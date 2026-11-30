@@ -19,6 +19,8 @@ const MIN_TASK_ID_PREFIX = 4;
 const DEFAULT_TASK_LIMIT = 20;
 const MAX_TASK_LIMIT = 100;
 const TASK_STAGES = ["planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
+const DEFAULT_GOAL_ROUNDS = 9;
+const MAX_GOAL_ROUNDS = 30;
 const APPROVAL_NOTE = "Approving, rejecting and requesting changes happen in the Agent Fleet app (Tasks tab); agents cannot do it through this server.";
 
 function defineTool<Schema extends z.ZodType>(definition: {
@@ -115,6 +117,7 @@ function describeRun(run: Run, projects: readonly Project[], agents: readonly Ag
     status: run.status,
     gather: run.mergeState,
     gatheredInto: run.mergedInto,
+    goal: run.goalRounds === null ? null : { outcome: run.goalOutcome ?? "in progress", checkRounds: run.goalFeedbackCount, lastCheck: run.goalFeedback },
     lastActivity: run.lastActivity,
     costUsd: run.totalCostUsd,
   };
@@ -153,19 +156,25 @@ export const TOOLS: readonly McpTool[] = [
     description: [
       "Hand a task to the Agent Fleet agent team. Agents plan it, develop it in isolated git worktrees (one per repository, in dependency order), review it, and gather the work into a fleet/ branch.",
       "Write the description as a task prompt: the goal (the end state and why) and how to verify it is achieved (commands that pass/fail, numbers to beat). A GitHub issue written by gf-write-issues can be pasted as is.",
+      "Pass `goal` to make the implement step a goal loop: the developer keeps working until a separate checker sees the condition met (or `goal_rounds` checks fail). With `goal` and no `workflow`, the task skips planning and runs only the goal loop (plus a review if `review` is true). Write the goal as checkable evidence, e.g. '`pnpm test -- search` passes and `pnpm lint` reports no errors'; the developer agent must be allowed to run those commands (agent setting: allowed commands).",
       APPROVAL_NOTE,
     ].join(" "),
     input: z.object({
       repository: z.string().min(1).describe("Main repository: its name from list_repositories, or its path. Other repositories in the same workspace can be changed too."),
       title: z.string().min(1).max(200).describe("Short outcome-first title."),
       description: z.string().max(20_000).describe("The task prompt: goal plus how achievement is verified."),
-      workflow: z.string().optional().describe("Workflow name from list_workflows; defaults to the first workflow."),
+      workflow: z.string().optional().describe("Workflow name from list_workflows. Defaults to the first workflow, unless `goal` is given without a workflow (then: goal loop only)."),
+      goal: z.string().max(4000).optional().describe("Condition the implement step loops on until a checker sees it met, written as checkable evidence."),
+      goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional().describe(`How many failed checks before the loop gives up and the task stops for a person (default ${DEFAULT_GOAL_ROUNDS}).`),
+      review: z.boolean().optional().describe("For a goal-only task: also run a review before gathering."),
     }),
     async run(args, daemon) {
       const [projects, workflows] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {})]);
       const repository = findRepository(projects, args.repository);
-      const workflow = findWorkflow(workflows, args.workflow);
-      const task = await daemon("createTask", { homeProjectId: repository.id, workflowId: workflow.id, title: args.title, description: args.description });
+      const goal = args.goal?.trim() ? { condition: args.goal.trim(), rounds: args.goal_rounds ?? DEFAULT_GOAL_ROUNDS } : null;
+      const isGoalOnly = goal !== null && args.workflow === undefined;
+      const workflowId = isGoalOnly ? null : findWorkflow(workflows, args.workflow).id;
+      const task = await daemon("createTask", { homeProjectId: repository.id, workflowId, title: args.title, description: args.description, goal, review: args.review ?? false });
       return { ...summarizeTask(task, projects), next: describeNextStep(task), note: APPROVAL_NOTE };
     },
   }),
@@ -199,6 +208,7 @@ export const TOOLS: readonly McpTool[] = [
       return {
         ...summarizeTask(task, projects),
         description: task.description,
+        goal: task.goal,
         next: describeNextStep(task),
         steps: describeWorkflow(task, agents),
         currentStep: task.steps[task.stepIndex]?.role ?? null,

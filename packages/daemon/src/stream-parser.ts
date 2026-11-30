@@ -2,6 +2,9 @@ import type { RunEvent } from "@agent-fleet/shared";
 import { z } from "zod";
 
 const SUMMARY_MAX_LENGTH = 200;
+const GOAL_FEEDBACK_MAX_LENGTH = 1000;
+const GOAL_FEEDBACK_PREFIX = "Stop hook feedback:";
+const GOAL_CAP_NOTIFICATION_KEY = "stop-hook-block-cap";
 const RAW_LINE_MAX_LENGTH = 500;
 
 const envelopeSchema = z.object({ type: z.string() });
@@ -22,6 +25,8 @@ const permissionDeniedSchema = z.object({
 });
 
 const systemSubtypeSchema = z.object({ subtype: z.string() });
+
+const notificationSchema = z.object({ subtype: z.literal("notification"), key: z.string(), text: z.string().optional() });
 
 const assistantSchema = z.object({
   message: z.object({
@@ -52,6 +57,7 @@ const userSchema = z.object({
             is_error: z.boolean().optional(),
             content: toolResultContentSchema.optional(),
           }),
+          z.object({ type: z.literal("text"), text: z.string() }),
           z.object({ type: z.string() }),
         ]),
       ),
@@ -111,6 +117,11 @@ function handleSystemLine(line: unknown, raw: string): RunEvent[] {
     return [{ kind: "permission-denied", toolName: denial.data.tool_name, reason }];
   }
 
+  const notification = notificationSchema.safeParse(line);
+  if (notification.success && notification.data.key === GOAL_CAP_NOTIFICATION_KEY) {
+    return [{ kind: "goal-gave-up", text: notification.data.text ?? "The goal was still not met when the round limit was reached" }];
+  }
+
   return [];
 }
 
@@ -140,6 +151,9 @@ function handleUserLine(line: unknown, raw: string): RunEvent[] {
   if (typeof user.data.message.content === "string") return [];
 
   return user.data.message.content.flatMap((block): RunEvent[] => {
+    if ("text" in block && block.text.startsWith(GOAL_FEEDBACK_PREFIX)) {
+      return [{ kind: "goal-feedback", text: truncate(block.text.slice(GOAL_FEEDBACK_PREFIX.length).trim(), GOAL_FEEDBACK_MAX_LENGTH) }];
+    }
     if (!("tool_use_id" in block)) return [];
     return [
       {

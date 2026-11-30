@@ -1,4 +1,4 @@
-import type { AgentProfile, Project, Run, Task, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, Project, Run, Task, TaskGoal, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -30,7 +30,10 @@ export interface DaemonMethods {
   saveWorkflow: { params: { workflow: Omit<Workflow, "id"> & { id: string | null } }; result: Workflow };
   deleteWorkflow: { params: { workflowId: string }; result: { deleted: true } };
   listTasks: { params: Record<string, never>; result: Task[] };
-  createTask: { params: { homeProjectId: string; workflowId: string; title: string; description: string }; result: Task };
+  createTask: {
+    params: { homeProjectId: string; workflowId: string | null; title: string; description: string; goal: TaskGoal | null; review: boolean };
+    result: Task;
+  };
   approveTask: { params: { taskId: string }; result: Task };
   rejectTask: { params: { taskId: string }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };

@@ -21,6 +21,7 @@ export interface StartClaudeRunInput {
   args: readonly string[];
   cwd: string;
   prompt: string;
+  env?: Readonly<Record<string, string>> | undefined;
   onEvent: (event: RunEvent) => void;
 }
 
@@ -32,6 +33,7 @@ function appendToTail(tail: string, chunk: string): string {
 export function startClaudeRun(input: StartClaudeRunInput): ClaudeRunHandle {
   const child = spawn(input.executable, input.args, {
     cwd: input.cwd,
+    env: { ...process.env, ...input.env },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });

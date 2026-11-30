@@ -142,6 +142,18 @@ export class TeamRegistry {
     if (missing.length > 0) throw new TeamError(`These skills are not installed: ${missing.join(", ")}`);
   }
 
+  goalWorkflow(options: { includeReview: boolean }): Workflow {
+    const developer = this.listAgents().find((agent) => agent.role === "dev");
+    if (!developer) throw new TeamError("A goal task needs at least one Develop agent; add one in the Team tab");
+    const steps: WorkflowStep[] = [{ role: "dev", agentId: developer.id, waitForApproval: false }];
+    if (options.includeReview) {
+      const reviewer = this.listAgents().find((agent) => agent.role === "review");
+      if (!reviewer) throw new TeamError("Reviewing a goal task needs a Review agent; add one in the Team tab");
+      steps.push({ role: "review", agentId: reviewer.id, waitForApproval: false });
+    }
+    return { id: "goal", name: options.includeReview ? "Goal, then review" : "Goal", steps };
+  }
+
   requireWorkflow(workflowId: string): Workflow {
     const workflow = this.workflows.get(workflowId);
     if (!workflow) throw new TeamError(`Workflow ${workflowId} does not exist`);

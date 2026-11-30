@@ -1607,3 +1607,32 @@ button.skill-option:hover {
   display: -webkit-box;
 }
 .chip-command { font-family: ui-monospace, Consolas, monospace; }
+
+.mode-switch {
+  justify-self: start;
+}
+
+.rounds-input {
+  width: 64px;
+}
+
+.goal-line {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.goal-met {
+  color: var(--done);
+  border-color: var(--done);
+}
+
+.goal-not-met {
+  color: var(--failed);
+  border-color: var(--failed);
+}
+
+.goal-running {
+  color: var(--running);
+  border-color: var(--running);
+}

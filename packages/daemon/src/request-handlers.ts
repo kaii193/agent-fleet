@@ -18,7 +18,16 @@ const createWorkspaceSchema = z.object({ name: z.string(), rootPath: z.string().
 const addWorkspaceRepoSchema = z.object({ workspaceId: z.string(), projectId: z.string(), role: z.string(), hint: z.string() });
 const workspaceIdSchema = z.object({ workspaceId: z.string() });
 const saveWorkspaceContextSchema = z.object({ workspaceId: z.string(), content: z.string().max(MAX_WORKSPACE_CONTEXT_LENGTH) });
-const createTaskSchema = z.object({ homeProjectId: z.string(), workflowId: z.string(), title: z.string(), description: z.string() });
+const MAX_GOAL_LENGTH = 4000;
+const MAX_GOAL_ROUNDS = 30;
+const createTaskSchema = z.object({
+  homeProjectId: z.string(),
+  workflowId: z.string().nullable(),
+  title: z.string(),
+  description: z.string(),
+  goal: z.object({ condition: z.string().trim().min(1).max(MAX_GOAL_LENGTH), rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS) }).nullable(),
+  review: z.boolean(),
+});
 const agentRoleSchema = z.enum(["plan", "dev", "review"]);
 const MAX_SKILLS_PER_AGENT = 50;
 const MAX_WORKFLOW_STEPS = 3;
@@ -90,8 +99,7 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       return orchestrator.listTasks();
     },
     async createTask(params) {
-      const { homeProjectId, workflowId, title, description } = parseParams("createTask", createTaskSchema, params);
-      return orchestrator.createTask(homeProjectId, workflowId, title, description);
+      return orchestrator.createTask(parseParams("createTask", createTaskSchema, params));
     },
     async approveTask(params) {
       return orchestrator.approveTask(parseParams("approveTask", taskIdSchema, params).taskId);

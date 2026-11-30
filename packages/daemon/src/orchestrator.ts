@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import type {
   AgentProfile,
   SkillSummary,
+  TaskGoal,
   Workflow,
   RunMergeResult,
   RunRole,
@@ -19,6 +20,7 @@ import type {
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
 import { describeRunActivity } from "./run-activity.ts";
+import { readGoalVerdict, type GoalVerdict } from "./goal-verdict.ts";
 import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
@@ -66,6 +68,8 @@ interface ActiveRun {
   handle: ClaudeRunHandle | null;
   isStopRequested: boolean;
   reportedResult: ReportedResult | null;
+  isGoalArmed: boolean;
+  goalVerdict: GoalVerdict | null;
 }
 
 const MAX_PROMPT_LENGTH = 20_000;
@@ -76,6 +80,10 @@ const GATHER_LOST_REASON = "The daemon restarted before this run was gathered; g
 const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
+const GOAL_ROUND_CAP_ENV = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
+const GOAL_ARMED_PREFIX = "Goal set:";
+const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checked the goal";
+const GOAL_NO_VERDICT_FEEDBACK = "The developer stopped without reporting whether the goal was met";
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   plan: [...READ_TOOLS, "Write", "Skill"],
   dev: [...READ_TOOLS, "Edit", "Write", "Skill"],
@@ -131,6 +139,11 @@ function createRunRecord(fields: Pick<Run, "id" | "projectId" | "prompt" | "work
     resolvesRunId: null,
     taskId: null,
     agentId: null,
+    instructions: null,
+    goalRounds: null,
+    goalOutcome: null,
+    goalFeedbackCount: 0,
+    goalFeedback: null,
     role: fields.resolvesRunId ? "resolve" : "adhoc",
     extraDirs: [],
     ...fields,
@@ -210,8 +223,10 @@ export class RunOrchestrator {
     return this.taskCoordinator.listTasks();
   }
 
-  createTask(homeProjectId: string, workflowId: string, title: string, description: string): Promise<Task> {
-    return this.taskCoordinator.createTask(homeProjectId, this.team.requireWorkflow(workflowId), title, description);
+  createTask(input: { homeProjectId: string; workflowId: string | null; title: string; description: string; goal: TaskGoal | null; review: boolean }): Promise<Task> {
+    if (input.workflowId === null && input.goal === null) throw new OrchestratorError("A task needs a workflow, a goal, or both");
+    const workflow = input.workflowId === null ? this.team.goalWorkflow({ includeReview: input.review }) : this.team.requireWorkflow(input.workflowId);
+    return this.taskCoordinator.createTask({ homeProjectId: input.homeProjectId, workflow, title: input.title, description: input.description, goal: input.goal });
   }
 
   approveTask(taskId: string): Promise<Task> {
@@ -272,6 +287,8 @@ export class RunOrchestrator {
       createdAt: this.deps.now().toISOString(),
       taskId: spec.taskId,
       agentId: spec.agentId,
+      instructions: spec.instructions,
+      goalRounds: spec.goalRounds,
       role: spec.role,
       extraDirs: spec.extraDirs,
     });
@@ -618,7 +635,7 @@ export class RunOrchestrator {
   }
 
   private launchRun(runId: string): void {
-    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null });
+    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null });
     this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
     this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
   }
@@ -639,7 +656,7 @@ export class RunOrchestrator {
     const model = profile?.model ?? agent.model;
     const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
-    const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project);
+    const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
       allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...allowedCommands],
@@ -654,6 +671,7 @@ export class RunOrchestrator {
       args,
       cwd: project.repoPath,
       prompt: run.prompt,
+      env: run.goalRounds === null ? undefined : { [GOAL_ROUND_CAP_ENV]: String(run.goalRounds) },
       onEvent: (event) => this.recordEvent(runId, event),
     });
 
@@ -676,8 +694,21 @@ export class RunOrchestrator {
       this.updateRun(runId, { ...patch, permissionDenialCount: this.requireRun(runId).permissionDenialCount + 1 });
       return;
     }
+    if (event.kind === "assistant-text" && event.text.trimStart().startsWith(GOAL_ARMED_PREFIX)) {
+      this.requireActiveRun(runId).isGoalArmed = true;
+    }
+    if (event.kind === "goal-feedback") {
+      this.updateRun(runId, { ...patch, goalFeedbackCount: this.requireRun(runId).goalFeedbackCount + 1, goalFeedback: event.text });
+      return;
+    }
+    if (event.kind === "goal-gave-up") {
+      this.updateRun(runId, { ...patch, goalOutcome: "not-met" });
+      return;
+    }
     if (event.kind === "result") {
-      this.requireActiveRun(runId).reportedResult = { isError: event.isError, subtype: event.subtype };
+      const active = this.requireActiveRun(runId);
+      active.reportedResult = { isError: event.isError, subtype: event.subtype };
+      active.goalVerdict = readGoalVerdict(event.resultText);
       this.updateRun(runId, { ...patch, totalCostUsd: event.totalCostUsd, sessionId: event.sessionId });
       return;
     }
@@ -690,10 +721,19 @@ export class RunOrchestrator {
     await this.deps.runLog.close(runId);
 
     const outcome = classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
-    this.updateRun(runId, { ...outcome, finishedAt: this.deps.now().toISOString() });
+    this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), finishedAt: this.deps.now().toISOString() });
     await this.persist();
     this.startQueuedRuns();
     this.continueGathering(runId);
+  }
+
+  private settleGoal(runId: string, active: ActiveRun, status: Run["status"]): Partial<Run> {
+    const run = this.requireRun(runId);
+    if (run.goalRounds === null || run.goalOutcome !== null || status !== "succeeded") return {};
+    if (!active.isGoalArmed) return { goalOutcome: "not-met", goalFeedback: GOAL_NOT_ARMED_FEEDBACK };
+    if (!active.goalVerdict) return { goalOutcome: "not-met", goalFeedback: GOAL_NO_VERDICT_FEEDBACK };
+    if (!active.goalVerdict.isMet) return { goalOutcome: "not-met", goalFeedback: active.goalVerdict.reason };
+    return { goalOutcome: "met" };
   }
 
   private continueGathering(runId: string): void {

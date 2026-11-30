@@ -14,7 +14,7 @@ export interface RunContextFiles {
   readWorkspaceContext(workspace: Workspace): Promise<string | null>;
   writeWorkspaceContext(workspace: Workspace, content: string): Promise<void>;
   assertWorkspaceContextReady(workspace: Workspace): Promise<void>;
-  prepareRunContext(runId: string, workspace: Workspace | null, project: Project): Promise<string | null>;
+  prepareRunContext(runId: string, workspace: Workspace | null, project: Project, instructions: string | null): Promise<string | null>;
 }
 
 function isFileNotFound(error: unknown): boolean {
@@ -37,8 +37,10 @@ function hasContent(text: string | null): text is string {
 export function composeRunContext(
   workspaceContext: { path: string; content: string } | null,
   repositoryInstructions: { path: string; content: string } | null,
+  taskInstructions: string | null = null,
 ): string | null {
   const sections: string[] = [];
+  if (taskInstructions) sections.push(`# Your task (from Agent Fleet)\n\n${taskInstructions.trim()}`);
   if (workspaceContext) {
     sections.push(`# Workspace context (from ${workspaceContext.path})\n\n${workspaceContext.content.trim()}`);
   }
@@ -76,11 +78,15 @@ export class RunContextWriter implements RunContextFiles {
     await this.loadRequiredWorkspaceContext(workspace);
   }
 
-  async prepareRunContext(runId: string, workspace: Workspace | null, project: Project): Promise<string | null> {
+  async prepareRunContext(runId: string, workspace: Workspace | null, project: Project, instructions: string | null): Promise<string | null> {
     const workspaceContext = workspace ? await this.loadRequiredWorkspaceContext(workspace) : null;
     const instructionsPath = join(project.repoPath, REPOSITORY_INSTRUCTIONS_FILE_NAME);
-    const instructions = await readOptionalFile(instructionsPath);
-    const composed = composeRunContext(workspaceContext, hasContent(instructions) ? { path: instructionsPath, content: instructions } : null);
+    const repositoryInstructions = await readOptionalFile(instructionsPath);
+    const composed = composeRunContext(
+      workspaceContext,
+      hasContent(repositoryInstructions) ? { path: instructionsPath, content: repositoryInstructions } : null,
+      instructions,
+    );
     if (composed === null) return null;
 
     await mkdir(this.directory, { recursive: true });

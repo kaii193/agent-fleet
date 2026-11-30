@@ -34,6 +34,10 @@ export function describeRunActivity(event: RunEvent): string | null {
       return event.text.trim() ? shorten(event.text) : null;
     case "result":
       return `Finished: ${event.subtype}`;
+    case "goal-feedback":
+      return shorten(`Goal not met yet: ${event.text}`);
+    case "goal-gave-up":
+      return "Gave up: goal still not met at the round limit";
     case "tool-result":
     case "unparseable":
       return null;

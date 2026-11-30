@@ -4,6 +4,8 @@ export type RunEvent =
   | { kind: "tool-call"; toolUseId: string; toolName: string; inputSummary: string }
   | { kind: "tool-result"; toolUseId: string; isError: boolean; summary: string }
   | { kind: "permission-denied"; toolName: string; reason: string }
+  | { kind: "goal-feedback"; text: string }
+  | { kind: "goal-gave-up"; text: string }
   | {
       kind: "result";
       subtype: string;

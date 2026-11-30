@@ -41,6 +41,11 @@ const runSchema = z.object({
   taskId: z.string().nullable().default(null),
   role: z.enum(["adhoc", "plan", "dev", "review", "resolve"]).default("adhoc"),
   agentId: z.string().nullable().default(null),
+  instructions: z.string().nullable().default(null),
+  goalRounds: z.number().nullable().default(null),
+  goalOutcome: z.enum(["met", "not-met"]).nullable().default(null),
+  goalFeedbackCount: z.number().default(0),
+  goalFeedback: z.string().nullable().default(null),
   extraDirs: z.array(z.string()).default([]),
 });
 
@@ -79,6 +84,7 @@ const taskSchema = z.object({
   steps: z.array(workflowStepSchema).default([]),
   stepIndex: z.number().default(0),
   reviewVerdict: z.enum(["blocking", "clear"]).nullable().default(null),
+  goal: z.object({ condition: z.string(), rounds: z.number() }).nullable().default(null),
   planRunIds: z.array(z.string()),
   planPath: z.string().nullable(),
   repoOrder: z.array(z.array(z.string())),

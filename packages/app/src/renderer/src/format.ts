@@ -20,6 +20,10 @@ export function describeRunEvent(event: RunEvent): string {
       return `⛔ ${event.toolName} denied: ${event.reason}`;
     case "result":
       return `Finished: ${event.subtype} after ${event.numTurns} turns, ${formatCost(event.totalCostUsd)}`;
+    case "goal-feedback":
+      return `🎯 Goal not met yet: ${event.text}`;
+    case "goal-gave-up":
+      return `🎯 Gave up: ${event.text}`;
     case "unparseable":
       return `Unrecognised output: ${event.raw}`;
   }

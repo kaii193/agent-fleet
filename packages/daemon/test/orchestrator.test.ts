@@ -153,6 +153,11 @@ function persistedRun(overrides: Partial<Run>): Run {
     taskId: null,
     role: "adhoc",
     agentId: null,
+    instructions: null,
+    goalRounds: null,
+    goalOutcome: null,
+    goalFeedbackCount: 0,
+    goalFeedback: null,
     extraDirs: [],
     ...overrides,
   };

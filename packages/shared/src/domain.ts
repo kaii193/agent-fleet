@@ -33,6 +33,13 @@ export interface Workflow {
 
 export type ReviewVerdict = "blocking" | "clear";
 
+export interface TaskGoal {
+  condition: string;
+  rounds: number;
+}
+
+export type GoalOutcome = "met" | "not-met";
+
 export interface Task {
   id: string;
   homeProjectId: string;
@@ -43,6 +50,7 @@ export interface Task {
   steps: WorkflowStep[];
   stepIndex: number;
   reviewVerdict: ReviewVerdict | null;
+  goal: TaskGoal | null;
   planRunIds: string[];
   planPath: string | null;
   repoOrder: string[][];
@@ -100,4 +108,9 @@ export interface Run {
   role: RunRole;
   agentId: string | null;
   extraDirs: string[];
+  instructions: string | null;
+  goalRounds: number | null;
+  goalOutcome: GoalOutcome | null;
+  goalFeedbackCount: number;
+  goalFeedback: string | null;
 }

@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
+import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -14,6 +15,16 @@ export interface TaskRunSpec {
   agentId: string;
   prompt: string;
   extraDirs: string[];
+  instructions: string | null;
+  goalRounds: number | null;
+}
+
+export interface NewTask {
+  homeProjectId: string;
+  workflow: Workflow;
+  title: string;
+  description: string;
+  goal: TaskGoal | null;
 }
 
 export interface TaskHost {
@@ -40,6 +51,7 @@ const PLAN_FILE = "plan.md";
 const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const DIFF_DIRECTORY = "diffs";
+const DEFAULT_GOAL_ROUNDS = 9;
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
 
@@ -105,7 +117,7 @@ export class TaskCoordinator {
     }
   }
 
-  async createTask(homeProjectId: string, workflow: Workflow, title: string, description: string): Promise<Task> {
+  async createTask({ homeProjectId, workflow, title, description, goal }: NewTask): Promise<Task> {
     this.host.requireProject(homeProjectId);
     const trimmedTitle = title.trim();
     if (!trimmedTitle) throw new TaskError("A task needs a title");
@@ -123,6 +135,7 @@ export class TaskCoordinator {
       steps: workflow.steps.map((step) => ({ ...step })),
       stepIndex: 0,
       reviewVerdict: null,
+      goal,
       planRunIds: [],
       planPath: null,
       repoOrder: [],
@@ -179,6 +192,12 @@ export class TaskCoordinator {
       return;
     }
     if (run.role === "plan") await this.finishPlanning(task.id);
+    if (run.role === "dev" && run.goalOutcome === "not-met") {
+      const project = this.host.requireProject(run.projectId);
+      this.fail(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
+      await this.host.persist();
+      return;
+    }
     if (run.role === "dev") await this.continueDevelopment(task.id);
     if (run.role === "review") await this.finishReview(task.id);
   }
@@ -247,6 +266,8 @@ export class TaskCoordinator {
       projectId: home.id,
       agentId: agent.id,
       prompt,
+      instructions: null,
+      goalRounds: null,
       extraDirs: [directory, ...others.map((project) => project.repoPath)],
     });
     this.update(taskId, { stage: "planning", planRunIds: [...task.planRunIds, run.id], planPath: null, repoOrder: [] });
@@ -318,7 +339,7 @@ export class TaskCoordinator {
     for (const projectId of step) {
       const project = this.host.requireProject(projectId);
       const agent = this.host.devAgentFor(projectId) ?? stepAgent;
-      const prompt = [
+      const instructions = [
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}.`,
         task.planPath
           ? `The plan is ${task.planPath} (pass it as plan_path to skills that take one). Treat it as approved for development even though its status line may say otherwise. Implement only the parts that belong to ${project.name}; other repositories are handled by other agents.`
@@ -328,11 +349,27 @@ export class TaskCoordinator {
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
-      const run = await this.host.startTaskRun({ taskId, role: "dev", projectId, agentId: agent.id, prompt, extraDirs: [directory, ...earlierWorktrees] });
+      const goal = this.goalFor(task, project);
+      const run = await this.host.startTaskRun({
+        taskId,
+        role: "dev",
+        projectId,
+        agentId: agent.id,
+        prompt: goal ? `/goal ${goal}` : instructions,
+        instructions: goal ? `${instructions}\n${GOAL_VERDICT_INSTRUCTION}` : null,
+        goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
+        extraDirs: [directory, ...earlierWorktrees],
+      });
       startedIds.push(run.id);
     }
     this.update(taskId, { devRunIds: [...this.requireTask(taskId).devRunIds, ...startedIds] });
     await this.host.persist();
+  }
+
+  private goalFor(task: Task, project: Project): string | null {
+    if (task.goal) return task.goal.condition;
+    if (!task.planPath) return null;
+    return `Every acceptance criterion in ${task.planPath} that belongs to ${project.name} is met, each one shown by running its check in this session and seeing it pass.`;
   }
 
   private async continueDevelopment(taskId: string): Promise<void> {
@@ -371,7 +408,7 @@ export class TaskCoordinator {
       "Do not change any code. You run unattended: never ask questions.",
     ].join("\n");
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
-    const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, extraDirs: [directory, ...devWorktrees] });
+    const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, extraDirs: [directory, ...devWorktrees] });
     this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null, reviewVerdict: null });
     await this.host.persist();
   }

@@ -109,6 +109,12 @@ export function App() {
     callDaemon("listAgents", {}).then(setAgentProfiles, reportError);
   }, [reportError]);
 
+  const setMaxConcurrentRuns = (count: number) =>
+    runSafely(async () => {
+      await callDaemon("setMaxConcurrentRuns", { count });
+      reloadSnapshot();
+    });
+
   const refreshAll = () => {
     reloadSnapshot();
     void refreshWorkspaces();
@@ -401,6 +407,7 @@ export function App() {
                   selectedRunId={state.selectedRunId}
                   now={now}
                   onSelectRun={selectRun}
+                  onSetMaxConcurrentRuns={setMaxConcurrentRuns}
                 />
                 <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
               </>

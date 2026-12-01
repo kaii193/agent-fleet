@@ -122,6 +122,8 @@ const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 3_600_000;
 const WAITING_FOR_PERSON_LIMIT_MS = 2 * MS_PER_HOUR;
 const STALE_PULL_REQUEST_HOURS = 24;
+const MIN_CONCURRENT_RUNS = 1;
+const MAX_CONCURRENT_RUNS = 16;
 const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
 const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 const DEFAULT_REVIEW_ROUNDS = 3;
@@ -224,6 +226,7 @@ export class RunOrchestrator {
   private riskWorkflows: RiskWorkflows = {};
   private pumping: Promise<void> = Promise.resolve();
   private latestSweep: SweepReport | null = null;
+  private maxConcurrentRunsOverride: number | null = null;
   private sweepInFlight: Promise<SweepReport> | null = null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
@@ -235,6 +238,7 @@ export class RunOrchestrator {
     this.team = new TeamRegistry(hasNoTeam ? createDefaultTeam() : state, deps.skills, deps.createId);
     this.teamFile = { path: state.teamFile, loadedAt: null, error: null };
     this.repositorySettings = new Map(state.repositorySettings.map((settings) => [settings.projectId, settings]));
+    this.maxConcurrentRunsOverride = state.maxConcurrentRuns ?? null;
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
     this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
       repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
@@ -457,7 +461,7 @@ export class RunOrchestrator {
 
   private async startWaitingTasks(): Promise<void> {
     const tasks = this.taskCoordinator.listTasks();
-    for (const task of pickTasksToStart(tasks, this.deps.maxConcurrentRuns - countActiveTasks(tasks))) {
+    for (const task of pickTasksToStart(tasks, this.maxConcurrentRuns() - countActiveTasks(tasks))) {
       await this.taskCoordinator.pull(task.id).catch((error: unknown) => this.deps.reportError(`Starting task ${task.id} failed`, error));
     }
   }
@@ -697,9 +701,9 @@ export class RunOrchestrator {
   }
 
   describeDaemon(): DaemonInfo {
-    const { agent, maxConcurrentRuns, autoGather, issuePollMinutes, sweep } = this.deps;
+    const { agent, autoGather, issuePollMinutes, sweep } = this.deps;
     return {
-      maxConcurrentRuns,
+      maxConcurrentRuns: this.maxConcurrentRuns(),
       autoGather,
       issuePollMinutes,
       sweepMinutes: sweep.intervalMinutes,
@@ -791,6 +795,21 @@ export class RunOrchestrator {
       this.deps.reportError(`Writing the sweep report ${reportPath} failed`, error);
       return null;
     }
+  }
+
+  private maxConcurrentRuns(): number {
+    return this.maxConcurrentRunsOverride ?? this.deps.maxConcurrentRuns;
+  }
+
+  async setMaxConcurrentRuns(count: number): Promise<DaemonInfo> {
+    if (!Number.isInteger(count) || count < MIN_CONCURRENT_RUNS || count > MAX_CONCURRENT_RUNS) {
+      throw new OrchestratorError(`Agents at once must be a whole number from ${MIN_CONCURRENT_RUNS} to ${MAX_CONCURRENT_RUNS}, got ${count}`);
+    }
+    this.maxConcurrentRunsOverride = count;
+    await this.persist();
+    this.startQueuedRuns();
+    this.pumpTasks();
+    return this.describeDaemon();
   }
 
   async getStorageUsage(): Promise<StorageUsage> {
@@ -1139,7 +1158,7 @@ export class RunOrchestrator {
 
   private startQueuedRuns(): void {
     for (const run of this.runs.values()) {
-      if (this.activeRuns.size >= this.deps.maxConcurrentRuns) return;
+      if (this.activeRuns.size >= this.maxConcurrentRuns()) return;
       if (run.status !== "queued") continue;
       this.launchRun(run.id);
     }
@@ -1321,6 +1340,7 @@ export class RunOrchestrator {
       issueSources: this.issuePoller.list(),
       teamFile: this.teamFile.path,
       repositorySettings: [...this.repositorySettings.values()],
+      maxConcurrentRuns: this.maxConcurrentRunsOverride,
     });
   }
 

@@ -11,7 +11,11 @@ interface AgentsViewProps {
   selectedRunId: string | null;
   now: Date;
   onSelectRun: (runId: string) => void;
+  onSetMaxConcurrentRuns: (count: number) => void;
 }
+
+const MIN_AGENTS = 1;
+const MAX_AGENTS = 16;
 
 const ACTIVE_STATUSES: ReadonlySet<Run["status"]> = new Set(["running", "queued"]);
 const RECENT_LIMIT = 12;
@@ -97,7 +101,22 @@ export function AgentsView(props: AgentsViewProps) {
           <dt>Limits</dt>
           <dd>{agent ? `${agent.maxTurns === null ? "no turn limit" : `${agent.maxTurns} turns`}, ${agent.maxBudgetUsd === null ? "no cost limit" : `$${agent.maxBudgetUsd}`} per run` : "—"}</dd>
           <dt>Parallel</dt>
-          <dd>{daemonInfo ? `${daemonInfo.maxConcurrentRuns} agents at once` : "—"}</dd>
+          <dd className="slot-control">
+            {daemonInfo ? (
+              <>
+                <button type="button" className="ghost" data-testid="slots-down" disabled={daemonInfo.maxConcurrentRuns <= MIN_AGENTS} onClick={() => props.onSetMaxConcurrentRuns(daemonInfo.maxConcurrentRuns - 1)}>
+                  −
+                </button>
+                <strong data-testid="slots-value">{daemonInfo.maxConcurrentRuns}</strong>
+                <button type="button" className="ghost" data-testid="slots-up" disabled={daemonInfo.maxConcurrentRuns >= MAX_AGENTS} onClick={() => props.onSetMaxConcurrentRuns(daemonInfo.maxConcurrentRuns + 1)}>
+                  +
+                </button>
+                <span className="muted">agents at once · applies now; each agent needs about 0.3–2 GB of RAM</span>
+              </>
+            ) : (
+              "—"
+            )}
+          </dd>
           <dt>Conflicts</dt>
           <dd>An agent resolves them; its note says what it kept</dd>
           <dt>GitHub issues</dt>

@@ -197,6 +197,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       parseParams("getSweepReport", noParamsSchema, params);
       return orchestrator.getSweepReport();
     },
+    async setMaxConcurrentRuns(params) {
+      return orchestrator.setMaxConcurrentRuns(parseParams("setMaxConcurrentRuns", z.object({ count: z.number().int().min(1).max(16) }), params).count);
+    },
     async getStorageUsage(params) {
       parseParams("getStorageUsage", noParamsSchema, params);
       return orchestrator.getStorageUsage();

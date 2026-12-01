@@ -82,6 +82,7 @@ export interface DaemonMethods {
   getSweepReport: { params: Record<string, never>; result: SweepReport | null };
   runSweep: { params: Record<string, never>; result: SweepReport };
   getStorageUsage: { params: Record<string, never>; result: StorageUsage };
+  setMaxConcurrentRuns: { params: { count: number }; result: DaemonInfo };
   deleteTask: { params: { taskId: string }; result: { deleted: true } };
   clearStorage: { params: { target: StorageTarget }; result: StorageClearResult };
 }
@@ -157,6 +158,7 @@ export const DAEMON_METHOD_NAMES = [
   "getSweepReport",
   "runSweep",
   "getStorageUsage",
+  "setMaxConcurrentRuns",
   "deleteTask",
   "clearStorage",
 ] as const satisfies readonly DaemonMethodName[];

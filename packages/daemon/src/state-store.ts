@@ -13,6 +13,7 @@ export interface DaemonState {
   issueSources: IssueSource[];
   teamFile: string | null;
   repositorySettings: RepositorySettings[];
+  maxConcurrentRuns?: number | null | undefined;
 }
 
 export class CorruptStateError extends Error {
@@ -137,6 +138,7 @@ const taskSchema = z.object({
 });
 
 const stateSchema = z.object({
+  maxConcurrentRuns: z.number().int().min(1).max(16).nullable().optional(),
   tasks: z.array(taskSchema).default([]),
   agents: z.array(agentSchema).default([]),
   workflows: z.array(workflowSchema).default([]),

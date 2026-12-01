@@ -183,6 +183,10 @@ export class TaskCoordinator {
 
   markInterruptedTasks(): void {
     for (const task of this.tasks.values()) {
+      if (task.stage === "needs-input") {
+        this.park(task.id, task.readinessNote ?? "The task needed more information");
+        continue;
+      }
       if (task.stage === "checking" && !(task.checkRunId && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status))) {
         this.update(task.id, { stage: "backlog", checkRunId: null, isChecked: false });
         continue;
@@ -367,7 +371,7 @@ export class TaskCoordinator {
     const verdict = readReadinessVerdict(await this.host.finalMessageOf(runId));
     await this.host.removeRunWorktree(runId);
     if (!verdict || !verdict.isReady) {
-      this.update(taskId, { stage: "needs-input", checkRunId: null, readinessNote: verdict?.reasons || "The supervisor did not give a readiness verdict" });
+      this.park(taskId, verdict?.reasons || "The supervisor did not give a readiness verdict");
       await this.host.persist();
       return;
     }
@@ -431,18 +435,15 @@ export class TaskCoordinator {
     }
     const wasStoppedByPerson = run.status === "stopped";
     if (run.role === "supervise" && run.status !== "succeeded") {
-      this.update(task.id, {
-        stage: "needs-input",
-        checkRunId: null,
-        isRetryable: !wasStoppedByPerson,
-        readinessNote: `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}; resubmit to check again`,
-      });
+      const reason = `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`;
+      if (wasStoppedByPerson) this.park(task.id, reason);
+      else this.failRetryably(task.id, reason);
       await this.host.persist();
       return;
     }
     if (run.status !== "succeeded") {
       const reason = `The ${run.role} run ${run.id.slice(0, 8)} ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`;
-      if (wasStoppedByPerson) this.fail(task.id, reason);
+      if (wasStoppedByPerson) this.stopByPerson(task.id, reason);
       else this.failRetryably(task.id, reason);
       await this.host.persist();
       return;
@@ -451,7 +452,7 @@ export class TaskCoordinator {
     if (run.role === "plan") await this.finishPlanning(task.id);
     if (run.role === "dev" && run.goalOutcome === "not-met") {
       const project = this.host.requireProject(run.projectId);
-      this.fail(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
+      this.park(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
       await this.host.persist();
       return;
     }
@@ -541,7 +542,7 @@ export class TaskCoordinator {
     const planPath = join(directory, PLAN_FILE);
     const plan = await readOptional(planPath);
     if (!plan?.trim()) {
-      this.fail(taskId, `The planner did not write ${planPath}`);
+      this.park(taskId, `The planner did not write ${planPath}`);
       await this.host.persist();
       return;
     }
@@ -558,7 +559,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const allowed = new Map(this.host.workspaceProjectsOf(task.homeProjectId).map((project) => [project.name.toLowerCase(), project.id]));
     if (!text) {
-      this.fail(taskId, "The planner did not write the repository order");
+      this.park(taskId, "The planner did not write the repository order");
       return null;
     }
     let json: unknown;
@@ -566,17 +567,17 @@ export class TaskCoordinator {
       json = JSON.parse(text);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      this.fail(taskId, "The repository order is not valid JSON");
+      this.park(taskId, "The repository order is not valid JSON");
       return null;
     }
     const parsed = orderSchema.safeParse(json);
     if (!parsed.success) {
-      this.fail(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
+      this.park(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
       return null;
     }
     const unknownNames = parsed.data.order.flat().filter((name) => !allowed.has(name.toLowerCase()));
     if (unknownNames.length > 0) {
-      this.fail(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
+      this.park(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
       return null;
     }
     const seen = new Set<string>();
@@ -688,7 +689,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const limit = this.host.maxReviewRounds(task.homeProjectId);
     if (task.reviewRound + 1 >= limit) {
-      this.fail(taskId, `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
+      this.park(taskId, `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
       await this.host.persist();
       return;
     }
@@ -779,7 +780,7 @@ export class TaskCoordinator {
       );
       this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
-      if (closed) this.fail(task.id, `The pull request ${closed.prUrl} was closed without merging`);
+      if (closed) this.stopByPerson(task.id, `The pull request ${closed.prUrl} was closed without merging`);
       else if (task.stage === "landing" && landings.every((landing) => landing.state !== "open")) await this.finishLanding(task.id);
     }
     await this.host.persist();
@@ -833,7 +834,7 @@ export class TaskCoordinator {
         await this.land(taskId);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
-        this.fail(taskId, `Landing failed: ${error.message}`);
+        this.park(taskId, `Landing failed: ${error.message}`);
         await this.host.persist();
       }
       for (const runId of task.devRunIds.filter((candidate) => !pullRequestRuns.includes(candidate))) {
@@ -867,17 +868,34 @@ export class TaskCoordinator {
     return join(this.tasksRoot, taskId);
   }
 
-  private fail(taskId: string, reason: string): void {
+  private stopByPerson(taskId: string, reason: string): void {
     this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false });
   }
 
+  private park(taskId: string, reason: string): void {
+    this.update(taskId, { ...FRESH_PROGRESS, stage: "on-hold", isHeld: true, readinessNote: reason });
+    this.holdQueuedDependents(taskId);
+  }
+
+  private holdQueuedDependents(taskId: string): void {
+    const dependents = this.listTasks().filter((task) => task.dependsOn.includes(taskId) && (task.stage === "backlog" || task.stage === "checking") && !task.isHeld);
+    for (const dependent of dependents) {
+      this.update(dependent.id, dependent.stage === "backlog" ? { stage: "on-hold", isHeld: true } : { isHeld: true });
+      this.holdQueuedDependents(dependent.id);
+    }
+  }
+
   private failRetryably(taskId: string, reason: string): void {
+    if (this.requireTask(taskId).retryCount >= MAX_AUTOMATIC_RETRIES) {
+      this.park(taskId, `${reason} (already retried automatically)`);
+      return;
+    }
     this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: true });
   }
 
   async retryFailedTasks(): Promise<SweepTaskNote[]> {
     const retried = this.listTasks()
-      .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && (task.stage === "failed" || task.stage === "needs-input"))
+      .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && task.stage === "failed")
       .map((task) => {
         const attempt = task.retryCount + 1;
         this.update(task.id, { ...FRESH_PROGRESS, stage: task.isHeld ? "on-hold" : "backlog", retryCount: attempt });

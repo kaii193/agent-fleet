@@ -24,7 +24,7 @@ interface Lane {
 }
 
 const LANES: readonly Lane[] = [
-  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started. Drag to Queued to check and run", order: "priority" },
+  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started, or blocked with a reason. Drag to Queued to check and run", order: "priority" },
   { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
   { key: "needs-you", title: "Needs you", stages: ["needs-input", "awaiting-approval"], hint: null, order: "recent" },
   { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
@@ -68,7 +68,12 @@ export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
   rejected: "Rejected",
 };
 
+function isParked(task: Task): boolean {
+  return task.stage === "on-hold" && task.readinessNote !== null && !task.isChecked;
+}
+
 function describeProgress(task: Task): string | null {
+  if (isParked(task)) return task.readinessNote;
   if (task.stage === "needs-input") return task.readinessNote ?? "Needs input";
   if (task.stage === "checking") return "Supervisor is checking it";
   if (task.stage === "developing" && task.repoOrder.length > 1) return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
@@ -120,12 +125,14 @@ function TaskCard({ task, repositoryName, waitsFor, workingAgents, showsStage, i
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
         {showsStage && task.stage !== "backlog" && <TaskStageBadge stage={task.stage} />}
         {task.stage === "backlog" && <span className={task.isChecked ? "chip ready" : "chip"}>{task.isChecked ? "Ready" : "Not checked"}</span>}
+        {task.stage === "on-hold" && task.isChecked && <span className="chip ready">Ready</span>}
+        {isParked(task) && <span className="chip blocked">Blocked</span>}
         {reference && <span className="chip reference">{reference}</span>}
       </span>
       <strong className="task-card-title" title={task.title}>
         {text}
       </strong>
-      {progress && <span className={task.stage === "failed" || task.stage === "needs-input" ? "task-card-note attention clamp-2" : "task-card-note clamp-2"}>{progress}</span>}
+      {progress && <span className={task.stage === "failed" || task.stage === "needs-input" || isParked(task) ? "task-card-note attention clamp-3" : "task-card-note clamp-2"}>{progress}</span>}
       {waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
       {workingAgents.length > 0 && (
         <span className="task-card-agents">

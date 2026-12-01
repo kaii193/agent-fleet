@@ -117,7 +117,8 @@ function resolveMode(workflows: readonly Workflow[], args: { workflow?: string |
 
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
-  if (task.stage === "on-hold") return "On hold: nothing runs until a person drags it to Queued in the Agent Fleet app (Tasks tab); it is checked then.";
+  if (task.stage === "on-hold" && task.readinessNote && !task.isChecked) return `Blocked and put back On hold: ${task.readinessNote}. Fix the task with update_task (it is checked again), then a person drags it to Queued in the app.`;
+  if (task.stage === "on-hold") return task.isChecked ? "On hold, checked and Ready: it runs as soon as a person drags it to Queued in the Agent Fleet app." : "On hold: nothing runs until a person drags it to Queued in the Agent Fleet app (Tasks tab).";
   if (task.stage === "backlog" && !task.isChecked) return "Queued; the supervisor checks it before it runs.";
   if (task.stage === "backlog") return task.dependsOn.length > 0 ? "Checked and ready; it runs when its dependencies are merged and a slot is free." : "Checked and ready; it runs when a slot is free.";
   if (task.stage === "checking") return "The supervisor is checking whether the task is ready (goal and a runnable proof).";

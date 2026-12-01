@@ -88,7 +88,7 @@ while (Date.now() < deadline) {
     heldStartedAt = Date.now();
     log("dragged held #8 to Queued (startTasks)");
   }
-  const isWithoutDone = tasks[withoutIssue.id].stage === "needs-input";
+  const isWithoutDone = tasks[withoutIssue.id].stage === "on-hold" && Boolean(tasks[withoutIssue.id].readinessNote);
   const isWithReady = tasks[withIssue.id].stage === "backlog" && tasks[withIssue.id].isChecked;
   const isHeldChecked = heldStartedAt > 0 && !["on-hold", "checking"].includes(tasks[held.id].stage) && !(tasks[held.id].stage === "backlog" && !tasks[held.id].isChecked);
   if (isWithoutDone && isWithReady && isHeldChecked) break;

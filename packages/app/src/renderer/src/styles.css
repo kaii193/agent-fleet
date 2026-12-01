@@ -2121,3 +2121,15 @@ button.skill-option:hover {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+.chip.blocked {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 16%, transparent);
+}
+
+.clamp-3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

@@ -1232,10 +1232,6 @@ tbody tr.selected {
   --lane-accent: var(--running);
 }
 
-.task-column.lane-needs-you {
-  --lane-accent: var(--attention);
-}
-
 .task-column.lane-in-progress {
   --lane-accent: var(--running);
 }

@@ -13,7 +13,7 @@ interface TasksViewProps {
   onHoldTask: (taskId: string) => void;
 }
 
-export type LaneKey = "on-hold" | "queued" | "needs-you" | "in-progress" | "done" | "stopped";
+export type LaneKey = "on-hold" | "queued" | "in-progress" | "done" | "stopped";
 
 export interface Lane {
   key: LaneKey;
@@ -24,9 +24,8 @@ export interface Lane {
 }
 
 export const LANES: readonly Lane[] = [
-  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started, or blocked with a reason. Drag to Queued to check and run", order: "priority" },
+  { key: "on-hold", title: "On hold", stages: ["on-hold", "needs-input", "awaiting-approval"], hint: "Not started, or blocked with a reason. Drag to Queued to check and run", order: "priority" },
   { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
-  { key: "needs-you", title: "Needs you", stages: ["needs-input", "awaiting-approval"], hint: null, order: "recent" },
   { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
   { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
   { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], hint: null, order: "recent" },

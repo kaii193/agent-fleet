@@ -322,4 +322,17 @@ export const TOOLS: readonly McpTool[] = [
       };
     },
   }),
+  defineTool({
+    name: "get_sweep_report",
+    title: "Get the latest Agent Fleet sweep",
+    description:
+      "Show the latest sweep, which the daemon runs every 30 minutes: runs it stopped for being stuck, tasks it retried, tasks blocked by a failed dependency, tasks waiting for a person, and pull requests that are old or have failing checks. Read this first when reporting fleet status.",
+    input: z.object({}),
+    async run(_args, daemon) {
+      const [report, info] = await Promise.all([daemon("getSweepReport", {}), daemon("getDaemonInfo", {})]);
+      const schedule = info.sweepMinutes > 0 ? `every ${info.sweepMinutes} min; runs idle for ${info.stuckMinutes} min are stopped` : "off";
+      if (!report) return { schedule, report: null, note: "No sweep has run since the daemon started. The Sweep now button in the app's Tasks tab runs one." };
+      return { schedule, report };
+    },
+  }),
 ];

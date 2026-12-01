@@ -42,6 +42,7 @@ git(seed, "add", "-A");
 git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
 git(seed, "remote", "add", "origin", BARE);
 git(seed, "push", "-q", "origin", "main");
+git(seed, "push", "-q", "origin", "main:dev");
 const repo = join(WORK, "calc");
 git(WORK, "clone", "-q", BARE, repo);
 writeFileSync(join(repo, "CLAUDE.md"), "# calc\nPR titles must follow Conventional Commits with scope `calc`, e.g. `feat(calc): add x`.\n");
@@ -64,7 +65,7 @@ writeFileSync(
       { id: "standard", name: "Standard", steps: [{ role: "plan", agent: "planner" }, { role: "dev", agent: "calc-dev" }] },
       { id: "high-risk", name: "High risk", steps: [{ role: "plan", agent: "planner", waitForApproval: true }, { role: "dev", agent: "calc-dev" }] },
     ],
-    repositories: [{ name: "calc", landing: "pr-auto-merge", targetBranch: "main", mergeMethod: "squash" }],
+    repositories: [{ name: "calc", landing: "pr", targetBranch: "main", allowedTargetBranches: ["dev"], mergeMethod: "squash" }],
   }),
 );
 log(`team file loaded=${Boolean((await daemon("setTeamFile", { path: teamFile })).loadedAt)}`);
@@ -74,7 +75,7 @@ const isHighRiskOnly = process.argv.includes("--high-risk-only");
 const t1 = isHighRiskOnly ? null : await daemon("createTask", {
   ...base,
   title: "Add multiply(a, b)",
-  description: "Export multiply(a, b) from calc.mjs returning a * b, with a test. Done when node --test passes.",
+  description: "Export multiply(a, b) from calc.mjs returning a * b, with a test. Part of #42. Done when node --test passes.",
   goal: { condition: "`node --test` passes with 0 failures and includes a multiply test, shown by running it in this session.", rounds: 4 },
   priority: "P1",
   risk: "low",
@@ -95,13 +96,55 @@ const t3 = await daemon("createTask", {
   goal: { condition: "`node --test` passes with 0 failures, and calc.mjs exports sum and no add, shown in this session.", rounds: 4 },
   priority: "P3",
   risk: "high",
+  targetBranch: "dev",
 });
-const names = Object.fromEntries([[t1?.id, "T1 multiply"], [t2?.id, "T2 square"], [t3.id, "T3 rename (high)"]].filter(([id]) => id));
+try {
+  await daemon("createTask", { ...base, title: "Bad branch", description: "x", goal: null, priority: "P3", risk: "low", targetBranch: "release" });
+  log("UNEXPECTED: a task targeting release was accepted");
+} catch (error) {
+  log(`target branch release refused: ${error.message}`);
+}
+const t4 = isHighRiskOnly ? null : await daemon("createTask", {
+  ...base,
+  title: "Add negate(a)",
+  description: "Export negate(a) from calc.mjs returning -a, with a test. Done when node --test passes.",
+  goal: { condition: "`node --test` passes with 0 failures and includes a negate test, shown by running it in this session.", rounds: 4 },
+  priority: "P1",
+  risk: "low",
+});
+const t5 = isHighRiskOnly ? null : await daemon("createTask", {
+  ...base,
+  title: "Add abs(a) built on negate",
+  description: "Export abs(a) from calc.mjs using negate for negative numbers, with a test. Done when node --test passes.",
+  goal: { condition: "`node --test` passes with 0 failures and includes an abs test, shown by running it in this session.", rounds: 4 },
+  priority: "P1",
+  risk: "low",
+  dependsOn: [t4?.id ?? ""],
+});
+const names = Object.fromEntries([[t1?.id, "T1 multiply"], [t2?.id, "T2 square"], [t3.id, "T3 rename (high)"], [t4?.id, "T4 negate (PR closed)"], [t5?.id, "T5 abs (needs T4)"]].filter(([id]) => id));
+const closedByHand = new Set();
+const closeByHand = (prUrl, who) => {
+  const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8"));
+  const pr = ledger.find((candidate) => prUrl.endsWith(`/pr/${candidate.number}`));
+  pr.state = "CLOSED";
+  writeFileSync(join(WORK, "fake-prs.json"), JSON.stringify(ledger, null, 2));
+  closedByHand.add(prUrl);
+  log(`closed ${who}'s PR without merging (as the person): ${prUrl}`);
+};
 
 const seen = {};
 let approvedT3 = false;
-let mergedT3ByHand = false;
+let t1DoneAt = 0;
+const mergedByHand = new Set();
 const deadline = Date.now() + 1_500_000;
+const mergeByHand = (prUrl, who) => {
+  const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8"));
+  const pr = ledger.find((candidate) => prUrl.endsWith(`/pr/${candidate.number}`));
+  pr.humanApproved = true;
+  writeFileSync(join(WORK, "fake-prs.json"), JSON.stringify(ledger, null, 2));
+  mergedByHand.add(prUrl);
+  log(`merged ${who}'s PR by hand (as the person): ${prUrl} -> ${pr.base}`);
+};
 while (Date.now() < deadline) {
   const tasks = (await daemon("listTasks")).filter((task) => names[task.id]);
   for (const task of tasks) {
@@ -118,24 +161,32 @@ while (Date.now() < deadline) {
     await daemon("approveTask", { taskId: t3.id });
     log("approved T3's plan (as the person)");
   }
-  if (!mergedT3ByHand && byId[t3.id]?.stage === "landing" && byId[t3.id].landings[0]?.prUrl) {
-    await sleep(40_000);
-    const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8"));
-    const pr = ledger.find((candidate) => byId[t3.id].landings[0].prUrl.endsWith(`/pr/${candidate.number}`));
-    log(`T3 PR still open after 40s without a person: state=${pr.state} autoMerge=${pr.autoMerge}`);
-    pr.humanApproved = true;
-    writeFileSync(join(WORK, "fake-prs.json"), JSON.stringify(ledger, null, 2));
-    mergedT3ByHand = true;
-    log("merged T3's PR by hand (as the person)");
+  const t1Task = t1 && byId[t1.id];
+  if (t1Task?.stage === "done" && t1Task.landings[0]?.state === "open" && !mergedByHand.has(t1Task.landings[0].prUrl)) {
+    if (!t1DoneAt) t1DoneAt = Date.now();
+    if (Date.now() - t1DoneAt > 30_000) {
+      log(`T1 done with its PR open for 30s; T2 stage meanwhile: ${byId[t2.id].stage}`);
+      mergeByHand(t1Task.landings[0].prUrl, "T1");
+    }
   }
-  if (tasks.every((task) => ["done", "failed", "rejected", "needs-input"].includes(task.stage))) break;
+  for (const task of tasks) {
+    const open = task.landings.find((landing) => landing.state === "open");
+    if (task.id === t4?.id && task.stage === "done" && open && !closedByHand.has(open.prUrl)) closeByHand(open.prUrl, names[task.id]);
+    else if (task.id !== t1?.id && task.id !== t4?.id && task.stage === "done" && open && !mergedByHand.has(open.prUrl)) mergeByHand(open.prUrl, names[task.id]);
+  }
+  const isSettled = (task) =>
+    ["failed", "rejected", "needs-input"].includes(task.stage) ||
+    (task.stage === "done" && task.landings.every((landing) => landing.state !== "open")) ||
+    (task.id === t5?.id && task.stage === "backlog" && byId[t4.id]?.stage === "failed");
+  if (tasks.every(isSettled)) break;
   await sleep(3000);
 }
 const check = join(WORK, "check");
 git(WORK, "clone", "-q", BARE, check);
 log(`origin/main log:\n${git(check, "log", "--oneline", "main")}`);
+log(`origin/dev log:\n${git(check, "log", "--oneline", "origin/dev")}`);
 log(`calc.mjs on origin/main:\n${readFileSync(join(check, "calc.mjs"), "utf8")}`);
 const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8"));
-for (const pr of ledger) log(`PR #${pr.number} ${pr.head} -> ${pr.base} "${pr.title}" state=${pr.state} autoMerge=${pr.autoMerge} body starts: ${pr.body.split("\n")[0]}`);
+for (const pr of ledger) log(`PR #${pr.number} ${pr.head} -> ${pr.base} "${pr.title}" state=${pr.state} autoMerge=${pr.autoMerge} body starts: ${pr.body.split("\n").slice(0, 3).join(" | ")}`);
 log(`run worktrees left: ${existsSync(join(repo, ".claude", "worktrees")) ? execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n").length - 1 : 0}`);
 await daemon("shutdown");

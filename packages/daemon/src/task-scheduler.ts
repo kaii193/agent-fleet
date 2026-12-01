@@ -28,7 +28,7 @@ export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | n
 
 export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {
   if (capacity <= 0) return [];
-  const doneIds = new Set(tasks.filter((task) => task.stage === "done").map((task) => task.id));
+  const doneIds = new Set(tasks.filter((task) => task.stage === "done" && task.landings.every((landing) => landing.state === "merged" || landing.state === "local")).map((task) => task.id));
   return tasks
     .filter((task) => task.stage === "backlog" && task.dependsOn.every((dependencyId) => doneIds.has(dependencyId)))
     .sort((left, right) => PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.createdAt.localeCompare(right.createdAt))

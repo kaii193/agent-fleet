@@ -61,6 +61,7 @@ const teamFileSchema = z.object({
         reviewRounds: z.number().int().min(1).max(10).default(3),
         landing: z.enum(["local", "pr", "pr-auto-merge"]).default("local"),
         targetBranch: z.string().min(1).nullable().default(null),
+        allowedTargetBranches: z.array(z.string().min(1)).default([]),
         mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
       }),
     )
@@ -137,6 +138,7 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
         reviewRounds: repository.reviewRounds,
         landing: repository.landing,
         targetBranch: repository.targetBranch,
+        allowedTargetBranches: repository.allowedTargetBranches,
         mergeMethod: repository.mergeMethod,
       };
     } catch (error) {
@@ -185,6 +187,7 @@ export function serializeTeam(
       reviewRounds: repository.reviewRounds,
       landing: repository.landing,
       targetBranch: repository.targetBranch,
+      allowedTargetBranches: repository.allowedTargetBranches,
       mergeMethod: repository.mergeMethod,
     })),
     riskWorkflows: team.riskWorkflows,

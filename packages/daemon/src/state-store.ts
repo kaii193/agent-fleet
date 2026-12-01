@@ -100,6 +100,7 @@ const taskSchema = z.object({
   reviewRound: z.number().default(0),
   fixRunIds: z.array(z.string()).default([]),
   commitTitle: z.string().nullable().default(null),
+  targetBranch: z.string().nullable().default(null),
   landings: z
     .array(
       z.object({
@@ -144,6 +145,7 @@ const stateSchema = z.object({
         reviewRounds: z.number().default(3),
         landing: z.enum(["local", "pr", "pr-auto-merge"]).default("local"),
         targetBranch: z.string().nullable().default(null),
+        allowedTargetBranches: z.array(z.string()).default([]),
         mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
       }),
     )

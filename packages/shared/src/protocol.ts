@@ -26,6 +26,7 @@ export interface TaskDraftParams {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  targetBranch: string | null;
 }
 
 export interface SkillSummary {

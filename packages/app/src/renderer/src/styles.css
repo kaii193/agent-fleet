@@ -1667,3 +1667,7 @@ button.skill-option:hover {
   flex-wrap: wrap;
   gap: 16px;
 }
+
+.branch-input {
+  width: 120px;
+}

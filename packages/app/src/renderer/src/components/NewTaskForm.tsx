@@ -33,6 +33,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
   const [priority, setPriority] = useState<TaskPriority>("P2");
   const [risk, setRisk] = useState<TaskRisk | null>(null);
   const [isReviewed, setIsReviewed] = useState(false);
+  const [targetBranch, setTargetBranch] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
   const workflowId = chosenWorkflowId || workflows[0]?.id || "";
@@ -55,6 +56,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
       priority,
       risk,
       dependsOn: [],
+      targetBranch: targetBranch.trim() || null,
     });
     setIsSubmitting(false);
     if (!isCreated) return;
@@ -117,6 +119,10 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
               </option>
             ))}
           </select>
+        </label>
+        <label className="inline">
+          Target branch
+          <input data-testid="task-target-branch" className="branch-input" placeholder="repo default" value={targetBranch} onChange={(event) => setTargetBranch(event.target.value)} />
         </label>
       </div>
       <label htmlFor="task-title">Title</label>

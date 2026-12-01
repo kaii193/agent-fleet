@@ -97,6 +97,7 @@ export interface Task {
   fixRunIds: string[];
   commitTitle: string | null;
   landings: TaskLanding[];
+  targetBranch: string | null;
   planRunIds: string[];
   planPath: string | null;
   repoOrder: string[][];
@@ -141,6 +142,7 @@ export interface RepositorySettings {
   reviewRounds: number;
   landing: LandingMode;
   targetBranch: string | null;
+  allowedTargetBranches: string[];
   mergeMethod: MergeMethod;
 }
 

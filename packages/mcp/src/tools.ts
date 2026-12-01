@@ -211,6 +211,7 @@ export const TOOLS: readonly McpTool[] = [
       workflow: z.string().optional().describe("Force a workflow by name; empty = chosen by risk."),
       goal_only: z.boolean().optional().describe("Skip planning: only the goal loop (needs `goal`)."),
       review: z.boolean().optional().describe("With goal_only: also review before gathering."),
+      target_branch: z.string().optional().describe("Branch the pull request targets, when the repository allows more than one (e.g. main or dev for mvp); empty = the repository's default."),
     }),
     async run(args, daemon) {
       const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
@@ -225,6 +226,7 @@ export const TOOLS: readonly McpTool[] = [
         priority: args.priority ?? "P2",
         risk: args.risk ?? null,
         dependsOn: resolveDependencies(tasks, args.depends_on),
+        targetBranch: args.target_branch?.trim() || null,
       });
       return { ...summarizeTask(task, projects), next: describeNextStep(task), note: APPROVAL_NOTE };
     },
@@ -246,6 +248,7 @@ export const TOOLS: readonly McpTool[] = [
       workflow: z.string().optional(),
       goal_only: z.boolean().optional(),
       review: z.boolean().optional(),
+      target_branch: z.string().optional().describe("New target branch; an empty string means the repository's default."),
     }),
     async run(args, daemon) {
       const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
@@ -263,6 +266,7 @@ export const TOOLS: readonly McpTool[] = [
           priority: args.priority ?? task.priority,
           risk: args.risk === undefined ? task.risk : args.risk === "auto" ? null : args.risk,
           dependsOn: args.depends_on === undefined ? task.dependsOn : resolveDependencies(tasks, args.depends_on),
+          targetBranch: args.target_branch === undefined ? task.targetBranch : args.target_branch.trim() || null,
         },
       });
       const final = updated.stage === "needs-input" ? await daemon("resubmitTask", { taskId: updated.id }) : updated;

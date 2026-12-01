@@ -49,6 +49,7 @@ export interface TaskDraft {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  targetBranch: string | null;
 }
 
 export interface NewTask extends TaskDraft {
@@ -89,6 +90,8 @@ const PLAN_FILE = "plan.md";
 const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const PROOF_FILE = "proof.md";
+const PR_BODY_FILE = "pr-body.md";
+const ISSUE_REFERENCE_PATTERN = /(?:^|[^\w&])#(\d+)\b|github\.com\/[\w.-]+\/[\w.-]+\/issues\/(\d+)/g;
 const DIFF_DIRECTORY = "diffs";
 const DEFAULT_GOAL_ROUNDS = 9;
 const DEFAULT_RISK: TaskRisk = "medium";
@@ -241,7 +244,8 @@ export class TaskCoordinator {
     const unknown = dependsOn.filter((dependencyId) => !this.tasks.has(dependencyId));
     if (unknown.length > 0) throw new TaskError(`Unknown tasks in dependsOn: ${unknown.join(", ")}`);
     if (taskId && dependsOn.includes(taskId)) throw new TaskError("A task cannot depend on itself");
-    return { ...draft, title, description: draft.description.trim(), dependsOn };
+    const targetBranch = draft.targetBranch?.trim() || null;
+    return { ...draft, title, description: draft.description.trim(), dependsOn, targetBranch };
   }
 
   private async startReadinessCheck(taskId: string, supervisor: AgentProfile): Promise<void> {
@@ -256,7 +260,7 @@ export class TaskCoordinator {
       describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
       "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
-      "Also read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING) and write the commit and PR title in the format they require.",
+      "Also read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING) and write the commit and PR title in the format they require. If those rules require the pull request to link a GitHub issue and the task names none (as #123 or an issue URL), the task is not ready: ask for the issue number.",
       "End your reply with exactly these four lines:",
       "Readiness: ready | needs-input",
       "Risk: low | medium | high",
@@ -661,7 +665,8 @@ export class TaskCoordinator {
   }
 
   async checkLandings(): Promise<void> {
-    for (const task of this.listTasks().filter((candidate) => candidate.stage === "landing")) {
+    const watched = this.listTasks().filter((candidate) => candidate.stage === "landing" || (candidate.stage === "done" && candidate.landings.some((landing) => landing.state === "open")));
+    for (const task of watched) {
       const landings = await Promise.all(
         task.landings.map(async (landing): Promise<TaskLanding> => {
           if (landing.state !== "open" || !landing.prUrl) return landing;
@@ -669,13 +674,13 @@ export class TaskCoordinator {
             this.host.reportError(`Checking ${landing.prUrl} failed`, error);
             return "OPEN" as const;
           });
-          return state === "OPEN" ? landing : { ...landing, state: state === "MERGED" ? "merged" : "closed" };
+          return state === "OPEN" ? landing : { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null };
         }),
       );
       this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
       if (closed) this.fail(task.id, `The pull request ${closed.prUrl} was closed without merging`);
-      else if (landings.every((landing) => landing.state !== "open")) await this.finishLanding(task.id);
+      else if (task.stage === "landing" && landings.every((landing) => landing.state !== "open")) await this.finishLanding(task.id);
     }
     await this.host.persist();
   }
@@ -684,7 +689,8 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const title = task.commitTitle ?? fallbackCommitTitle(task.title);
     const branch = branchNameFor(title, task.title, task.id);
-    const bodyFile = join(this.taskDirectory(taskId), PROOF_FILE);
+    const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
+    await writeFile(bodyFile, await this.pullRequestBody(taskId), "utf8");
     const landings: TaskLanding[] = [];
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
@@ -694,7 +700,21 @@ export class TaskCoordinator {
     }
     this.update(taskId, { stage: "landing", landings });
     await this.host.persist();
-    if (landings.every((landing) => landing.state !== "open")) await this.finishLanding(taskId);
+    const isWaitingForAutoMerge = landings.some((landing) => landing.state === "open" && landing.autoMerge);
+    if (!isWaitingForAutoMerge) await this.finishLanding(taskId);
+  }
+
+  private async pullRequestBody(taskId: string): Promise<string> {
+    const task = this.requireTask(taskId);
+    const proof = (await readOptional(join(this.taskDirectory(taskId), PROOF_FILE))) ?? "";
+    const referenced = new Set<number>();
+    for (const match of `${task.title}\n${task.description}`.matchAll(ISSUE_REFERENCE_PATTERN)) referenced.add(Number(match[1] ?? match[2]));
+    const links = [
+      ...(task.source ? [`Closes #${task.source.number}`] : []),
+      ...[...referenced].filter((issueNumber) => issueNumber !== task.source?.number).map((issueNumber) => `Refs #${issueNumber}`),
+    ];
+    const header = links.length > 0 ? `${links.join("\n")}\n\n` : "";
+    return `${header}${proof}\n---\nOpened by Agent Fleet after the goal was met and the review was clear. Testing: see the checks above.\n`;
   }
 
   private async finishLanding(taskId: string): Promise<void> {

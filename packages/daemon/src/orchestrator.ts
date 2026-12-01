@@ -369,6 +369,7 @@ export class RunOrchestrator {
       await this.taskCoordinator.createTask({
         homeProjectId: source.projectId,
         mode: { kind: "workflow", workflowId: this.team.requireWorkflow(source.workflowId).id },
+        targetBranch: null,
         priority: "P2",
         risk: null,
         dependsOn: [],
@@ -386,6 +387,7 @@ export class RunOrchestrator {
 
   async createTask(input: TaskDraftParams): Promise<Task> {
     if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
+    this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
     const task = await this.taskCoordinator.createTask({ ...input, source: null });
     this.pumpTasks();
     return task;
@@ -393,6 +395,8 @@ export class RunOrchestrator {
 
   async updateTask(taskId: string, draft: Omit<TaskDraftParams, "homeProjectId">): Promise<Task> {
     if (draft.mode.kind === "workflow") this.team.requireWorkflow(draft.mode.workflowId);
+    const homeProjectId = this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.homeProjectId;
+    if (homeProjectId) this.assertTargetBranchAllowed(homeProjectId, draft.targetBranch);
     return this.taskCoordinator.updateTask(taskId, draft);
   }
 
@@ -437,6 +441,25 @@ export class RunOrchestrator {
       .join("\n");
   }
 
+  private allowedTargetBranches(projectId: string): string[] {
+    const settings = this.repositorySettings.get(projectId);
+    const defaultBranch = settings?.targetBranch ?? DEFAULT_TARGET_BRANCH;
+    return [...new Set([defaultBranch, ...(settings?.allowedTargetBranches ?? [])])];
+  }
+
+  private assertTargetBranchAllowed(projectId: string, targetBranch: string | null): void {
+    const wanted = targetBranch?.trim();
+    if (!wanted) return;
+    const allowed = this.allowedTargetBranches(projectId);
+    if (!allowed.includes(wanted)) throw new OrchestratorError(`Target branch ${wanted} is not allowed for this repository; allowed: ${allowed.join(", ")}`);
+  }
+
+  private targetBranchFor(projectId: string, taskId: string | null): string {
+    const wanted = this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.targetBranch;
+    const allowed = this.allowedTargetBranches(projectId);
+    return wanted && allowed.includes(wanted) ? wanted : (allowed[0] ?? DEFAULT_TARGET_BRANCH);
+  }
+
   private landsByPullRequest(projectId: string): boolean {
     const landing = this.repositorySettings.get(projectId)?.landing ?? "local";
     return landing !== "local";
@@ -450,7 +473,7 @@ export class RunOrchestrator {
     const hasChanges = await this.deps.landingGit.commitAll(run.worktreePath, request.title, run.baseCommit);
     if (!hasChanges) return { prUrl: null, autoMerge: false, state: "local", note: "No changes to land" };
     await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
-    const base = settings?.targetBranch ?? DEFAULT_TARGET_BRANCH;
+    const base = this.targetBranchFor(project.id, run.taskId);
     const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile });
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed;
     if (!wantsAutoMerge) {
@@ -916,7 +939,7 @@ export class RunOrchestrator {
     const settings = this.repositorySettings.get(project.id);
     const usesPullRequests = Boolean(run.taskId) && !run.resolvesRunId && (settings?.landing ?? "local") !== "local";
     if (!run.baseCommit && usesPullRequests) {
-      const baseRef = await this.deps.landingGit.fetchTarget(project.repoPath, settings?.targetBranch ?? DEFAULT_TARGET_BRANCH);
+      const baseRef = await this.deps.landingGit.fetchTarget(project.repoPath, this.targetBranchFor(project.id, run.taskId));
       this.updateRun(runId, { baseCommit: (await runGit(["rev-parse", baseRef], project.repoPath)).trim() });
     }
     if (!this.requireRun(runId).baseCommit) this.updateRun(runId, { baseCommit: await this.deps.git.readHeadCommit(project.repoPath) });

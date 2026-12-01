@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -94,6 +94,29 @@ const PR_BODY_FILE = "pr-body.md";
 const ISSUE_REFERENCE_PATTERN = /(?:^|[^\w&])#(\d+)\b|github\.com\/[\w.-]+\/[\w.-]+\/issues\/(\d+)/g;
 const DIFF_DIRECTORY = "diffs";
 const DEFAULT_GOAL_ROUNDS = 9;
+const MAX_AUTOMATIC_RETRIES = 1;
+const FRESH_PROGRESS = {
+  workflowName: "",
+  steps: [],
+  stepIndex: 0,
+  reviewVerdict: null,
+  checkRunId: null,
+  readinessNote: null,
+  reviewRound: 0,
+  fixRunIds: [],
+  commitTitle: null,
+  landings: [],
+  planRunIds: [],
+  planPath: null,
+  repoOrder: [],
+  devRunIds: [],
+  devStepIndex: 0,
+  reviewRunId: null,
+  reviewPath: null,
+  revisionNote: null,
+  failureReason: null,
+  isRetryable: false,
+} satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "needs-input"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
@@ -166,7 +189,7 @@ export class TaskCoordinator {
       const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
         .filter((runId) => runId.length > 0)
         .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
-      if (isWaitingOnAgent && !hasActiveRun) this.fail(task.id, "The daemon restarted while this task was in progress");
+      if (isWaitingOnAgent && !hasActiveRun) this.failRetryably(task.id, "The daemon restarted while this task was in progress");
     }
   }
 
@@ -178,27 +201,10 @@ export class TaskCoordinator {
       id: this.host.createId(),
       homeProjectId: input.homeProjectId,
       ...draft,
+      ...FRESH_PROGRESS,
       stage: "backlog",
-      workflowName: "",
-      steps: [],
-      stepIndex: 0,
-      reviewVerdict: null,
       source: input.source,
-      checkRunId: null,
-      readinessNote: null,
-      reviewRound: 0,
-      fixRunIds: [],
-      commitTitle: null,
-      landings: [],
-      planRunIds: [],
-      planPath: null,
-      repoOrder: [],
-      devRunIds: [],
-      devStepIndex: 0,
-      reviewRunId: null,
-      reviewPath: null,
-      revisionNote: null,
-      failureReason: null,
+      retryCount: 0,
       createdAt,
       updatedAt: createdAt,
     };
@@ -337,13 +343,21 @@ export class TaskCoordinator {
     if (!run.taskId) return;
     const task = this.tasks.get(run.taskId);
     if (!task) return;
+    const wasStoppedByPerson = run.status === "stopped";
     if (run.role === "supervise" && run.status !== "succeeded") {
-      this.update(task.id, { stage: "needs-input", checkRunId: null, readinessNote: `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}; resubmit to check again` });
+      this.update(task.id, {
+        stage: "needs-input",
+        checkRunId: null,
+        isRetryable: !wasStoppedByPerson,
+        readinessNote: `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}; resubmit to check again`,
+      });
       await this.host.persist();
       return;
     }
     if (run.status !== "succeeded") {
-      this.fail(task.id, `The ${run.role} run ${run.id.slice(0, 8)} ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`);
+      const reason = `The ${run.role} run ${run.id.slice(0, 8)} ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`;
+      if (wasStoppedByPerson) this.fail(task.id, reason);
+      else this.failRetryably(task.id, reason);
       await this.host.persist();
       return;
     }
@@ -768,7 +782,23 @@ export class TaskCoordinator {
   }
 
   private fail(taskId: string, reason: string): void {
-    this.update(taskId, { stage: "failed", failureReason: reason });
+    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false });
+  }
+
+  private failRetryably(taskId: string, reason: string): void {
+    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: true });
+  }
+
+  async retryFailedTasks(): Promise<SweepTaskNote[]> {
+    const retried = this.listTasks()
+      .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && (task.stage === "failed" || task.stage === "needs-input"))
+      .map((task) => {
+        const attempt = task.retryCount + 1;
+        this.update(task.id, { ...FRESH_PROGRESS, stage: "backlog", retryCount: attempt });
+        return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
+      });
+    if (retried.length > 0) await this.host.persist();
+    return retried;
   }
 
   private update(taskId: string, patch: Partial<Task>): Task {

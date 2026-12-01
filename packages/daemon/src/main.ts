@@ -90,6 +90,7 @@ async function startDaemon(): Promise<void> {
     issuePollMinutes: config.issuePollMinutes,
     prepareWorktree: prepareRunWorktree,
     schedulerIntervalMs: 30_000,
+    sweep: { intervalMinutes: config.sweepMinutes, stuckMinutes: config.stuckMinutes, reportsDir: join(config.dataDir, "sweeps") },
     landingGit: systemLandingGit,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     skills: new DirectorySkillCatalog(config.skillsDir),

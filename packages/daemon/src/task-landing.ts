@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
+import type { PullRequestChecks } from "@agent-fleet/shared";
+import { z } from "zod";
 import { GitCommandError, runGit } from "./git.ts";
+import { summarizeChecks } from "./task-sweep.ts";
 
 export class LandingError extends Error {
   override name = "LandingError";
@@ -14,6 +17,11 @@ export interface PullRequestInput {
   bodyFile: string;
 }
 
+export interface PullRequestDetails {
+  createdAt: string;
+  checks: PullRequestChecks;
+}
+
 export interface LandingGit {
   fetchTarget(repoPath: string, targetBranch: string): Promise<string>;
   commitAll(worktreePath: string, message: string, baseCommit: string): Promise<boolean>;
@@ -21,11 +29,16 @@ export interface LandingGit {
   createPullRequest(repoPath: string, input: PullRequestInput): Promise<string>;
   enableAutoMerge(repoPath: string, prUrl: string, method: string): Promise<void>;
   pullRequestState(repoPath: string, prUrl: string): Promise<PullRequestState>;
+  pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
 }
 
 const GH_TIMEOUT_MS = 120_000;
 const FLEET_IDENTITY = ["-c", "user.name=agent-fleet", "-c", "user.email=agent-fleet@localhost"];
 const PULL_REQUEST_STATES: Record<string, PullRequestState> = { OPEN: "OPEN", MERGED: "MERGED", CLOSED: "CLOSED" };
+const pullRequestDetailsSchema = z.object({
+  createdAt: z.string(),
+  statusCheckRollup: z.array(z.object({ status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).loose()).nullish(),
+});
 const COMMIT_TYPES = new Set(["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore"]);
 
 function ghCommand(): { file: string; prefix: string[] } {
@@ -87,6 +100,12 @@ export const systemLandingGit: LandingGit = {
     const state = PULL_REQUEST_STATES[output.trim().toUpperCase()];
     if (!state) throw new LandingError(`Unexpected pull request state "${output.trim()}" for ${prUrl}`);
     return state;
+  },
+  async pullRequestDetails(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "createdAt,statusCheckRollup"], repoPath);
+    const parsed = pullRequestDetailsSchema.safeParse(JSON.parse(output));
+    if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
+    return { createdAt: parsed.data.createdAt, checks: summarizeChecks(parsed.data.statusCheckRollup ?? []) };
   },
 };
 

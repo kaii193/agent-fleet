@@ -458,6 +458,22 @@ async function phaseWorkspace() {
   check("W2 the run received the workspace AGENTS.md", answer.includes("workspace=kestrel"), answer.trim());
   check("R1 the run received the repository's CLAUDE.md", answer.includes("repo=tamarin"), answer.trim());
   rmSync(join(REPO, "CLAUDE.md"), { force: true });
+  await phaseSweepPanel();
+}
+
+async function phaseSweepPanel() {
+  if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
+  await launchApp();
+  await uiClick("tab-tasks");
+  const before = await waitUntil("sweep panel", async () => uiText("sweep-summary"), 10_000, 300);
+  await uiClick("sweep-now");
+  const after = await waitUntil("sweep result", async () => {
+    const text = await uiText("sweep-summary");
+    return text && text !== before ? text : null;
+  }, 20_000, 300);
+  const report = await daemon("getSweepReport");
+  check("S1 the Tasks tab shows the sweep panel, and Sweep now runs a sweep and shows its summary", before === "not run yet" && Boolean(report?.reportPath) && existsSync(report.reportPath), `${before} -> ${after}`);
+  await quitApp();
 }
 
 async function phaseShutdown() {

@@ -1,0 +1,76 @@
+import type { PullRequestChecks, SweepReport, SweepTaskNote, Task } from "@agent-fleet/shared";
+
+const MS_PER_HOUR = 3_600_000;
+const WAITING_STAGE_LABELS: Partial<Record<Task["stage"], string>> = {
+  "needs-input": "Needs input",
+  "awaiting-approval": "Waiting for plan approval",
+};
+const FAILING_CONCLUSIONS = new Set(["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+const FAILING_STATES = new Set(["FAILURE", "ERROR"]);
+const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
+
+export interface CheckRollupEntry {
+  status?: string | null | undefined;
+  conclusion?: string | null | undefined;
+  state?: string | null | undefined;
+}
+
+export function findBlockedTasks(tasks: readonly Task[]): SweepTaskNote[] {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return tasks
+    .filter((task) => task.stage === "backlog")
+    .flatMap((task) => {
+      const stoppedDependencies = task.dependsOn
+        .map((dependencyId) => byId.get(dependencyId))
+        .filter((dependency): dependency is Task => dependency?.stage === "failed" || dependency?.stage === "rejected");
+      if (stoppedDependencies.length === 0) return [];
+      const names = stoppedDependencies.map((dependency) => `"${dependency.title}" (${dependency.stage})`).join(", ");
+      return [{ taskId: task.id, title: task.title, note: `Waits for ${names}` }];
+    });
+}
+
+export function findWaitingTasks(tasks: readonly Task[], now: Date, waitLimitMs: number): SweepTaskNote[] {
+  return tasks.flatMap((task) => {
+    const label = WAITING_STAGE_LABELS[task.stage];
+    const waitedMs = now.getTime() - Date.parse(task.updatedAt);
+    if (!label || waitedMs < waitLimitMs) return [];
+    return [{ taskId: task.id, title: task.title, note: `${label} for ${formatHours(waitedMs / MS_PER_HOUR)}` }];
+  });
+}
+
+export function summarizeChecks(rollup: readonly CheckRollupEntry[]): PullRequestChecks {
+  if (rollup.length === 0) return "none";
+  const isFailing = (entry: CheckRollupEntry) => FAILING_CONCLUSIONS.has(entry.conclusion ?? "") || FAILING_STATES.has(entry.state ?? "");
+  const isPending = (entry: CheckRollupEntry) => (entry.status ? entry.status !== "COMPLETED" : PENDING_STATES.has(entry.state ?? ""));
+  if (rollup.some(isFailing)) return "failing";
+  if (rollup.some(isPending)) return "pending";
+  return "passing";
+}
+
+export function hoursBetween(from: string, to: Date): number {
+  return (to.getTime() - Date.parse(from)) / MS_PER_HOUR;
+}
+
+export function formatHours(hours: number): string {
+  return hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`;
+}
+
+export function renderSweepReport(report: Omit<SweepReport, "reportPath">): string {
+  const section = (title: string, lines: readonly string[]) => [`## ${title} (${lines.length})`, ...(lines.length > 0 ? lines : ["- none"]), ""];
+  return [
+    `# Agent Fleet sweep · ${report.finishedAt}`,
+    "",
+    ...section(
+      "Stopped runs",
+      report.stoppedRuns.map((run) => `- ${run.title} · run ${run.runId.slice(0, 8)} · no activity for ${run.idleMinutes} min`),
+    ),
+    ...section("Retried tasks", report.retriedTasks.map((task) => `- ${task.title} · ${task.note}`)),
+    ...section("Blocked tasks", report.blockedTasks.map((task) => `- ${task.title} · ${task.note}`)),
+    ...section("Waiting for a person", report.waitingTasks.map((task) => `- ${task.title} · ${task.note}`)),
+    ...section(
+      "Pull requests to look at",
+      report.stalePullRequests.map((pr) => `- ${pr.title} · ${pr.prUrl} · open ${formatHours(pr.ageHours)} · checks ${pr.checks}`),
+    ),
+    ...section("Sweep errors", report.errors.map((error) => `- ${error}`)),
+  ].join("\n");
+}

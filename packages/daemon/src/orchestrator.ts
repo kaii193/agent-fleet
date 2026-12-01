@@ -1,7 +1,11 @@
 import { unwatchFile, watchFile } from "node:fs";
-import { basename } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type {
   AgentProfile,
+  SweepPullRequest,
+  SweepReport,
+  SweepStoppedRun,
   IssueSource,
   RepositorySettings,
   SkillSummary,
@@ -38,6 +42,7 @@ import { prepareRunWorktree, WorktreePrepError } from "./worktree-prep.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
+import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport } from "./task-sweep.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
@@ -53,6 +58,12 @@ export interface AgentSettings {
   model: string | null;
 }
 
+export interface SweepSettings {
+  intervalMinutes: number;
+  stuckMinutes: number;
+  reportsDir: string;
+}
+
 export interface OrchestratorDependencies {
   store: Pick<StateStore, "load" | "save">;
   runLog: Pick<RunLog, "append" | "close" | "read">;
@@ -66,6 +77,7 @@ export interface OrchestratorDependencies {
   issuePollMinutes: number;
   prepareWorktree: typeof prepareRunWorktree;
   schedulerIntervalMs: number;
+  sweep: SweepSettings;
   landingGit: LandingGit;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
@@ -88,6 +100,8 @@ interface ActiveRun {
   reportedResult: ReportedResult | null;
   isGoalArmed: boolean;
   goalVerdict: GoalVerdict | null;
+  lastEventAt: number;
+  stopReason: string | null;
 }
 
 const MAX_PROMPT_LENGTH = 20_000;
@@ -99,6 +113,9 @@ const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 3_600_000;
+const WAITING_FOR_PERSON_LIMIT_MS = 2 * MS_PER_HOUR;
+const STALE_PULL_REQUEST_HOURS = 24;
 const DEFAULT_REVIEW_ROUNDS = 3;
 const DEFAULT_TARGET_BRANCH = "main";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
@@ -198,6 +215,8 @@ export class RunOrchestrator {
   private repositorySettings = new Map<string, RepositorySettings>();
   private riskWorkflows: RiskWorkflows = {};
   private pumping: Promise<void> = Promise.resolve();
+  private latestSweep: SweepReport | null = null;
+  private sweepInFlight: Promise<SweepReport> | null = null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -229,6 +248,9 @@ export class RunOrchestrator {
     if (deps.issuePollMinutes > 0) orchestrator.issuePoller.start(deps.issuePollMinutes * MS_PER_MINUTE);
     if (orchestrator.teamFile.path) await orchestrator.attachTeamFile(orchestrator.teamFile.path);
     if (deps.schedulerIntervalMs > 0) setInterval(() => orchestrator.pumpTasks(), deps.schedulerIntervalMs).unref();
+    if (deps.sweep.intervalMinutes > 0) {
+      setInterval(() => orchestrator.runSweep().catch((error: unknown) => deps.reportError("The sweep failed", error)), deps.sweep.intervalMinutes * MS_PER_MINUTE).unref();
+    }
     orchestrator.pumpTasks();
     return orchestrator;
   }
@@ -655,13 +677,99 @@ export class RunOrchestrator {
   }
 
   describeDaemon(): DaemonInfo {
-    const { agent, maxConcurrentRuns, autoGather, issuePollMinutes } = this.deps;
+    const { agent, maxConcurrentRuns, autoGather, issuePollMinutes, sweep } = this.deps;
     return {
       maxConcurrentRuns,
       autoGather,
       issuePollMinutes,
+      sweepMinutes: sweep.intervalMinutes,
+      stuckMinutes: sweep.stuckMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
     };
+  }
+
+  getSweepReport(): SweepReport | null {
+    return this.latestSweep;
+  }
+
+  runSweep(): Promise<SweepReport> {
+    this.sweepInFlight ??= this.sweep().finally(() => {
+      this.sweepInFlight = null;
+    });
+    return this.sweepInFlight;
+  }
+
+  private async sweep(): Promise<SweepReport> {
+    const errors: string[] = [];
+    const stoppedRuns = await this.stopStuckRuns(errors);
+    const retriedTasks = await this.taskCoordinator.retryFailedTasks();
+    const stalePullRequests = await this.findStalePullRequests(errors);
+    const now = this.deps.now();
+    const tasks = this.taskCoordinator.listTasks();
+    const report = {
+      finishedAt: now.toISOString(),
+      stoppedRuns,
+      retriedTasks,
+      blockedTasks: findBlockedTasks(tasks),
+      waitingTasks: findWaitingTasks(tasks, now, WAITING_FOR_PERSON_LIMIT_MS),
+      stalePullRequests,
+      errors,
+    };
+    this.latestSweep = { ...report, reportPath: await this.writeSweepReport(report) };
+    this.pumpTasks();
+    return this.latestSweep;
+  }
+
+  private async stopStuckRuns(errors: string[]): Promise<SweepStoppedRun[]> {
+    const now = this.deps.now().getTime();
+    const limitMs = this.deps.sweep.stuckMinutes * MS_PER_MINUTE;
+    const stuck = [...this.activeRuns].filter(([, active]) => active.handle && !active.isStopRequested && now - active.lastEventAt >= limitMs);
+    const stopped: SweepStoppedRun[] = [];
+    for (const [runId, active] of stuck) {
+      const idleMinutes = Math.floor((now - active.lastEventAt) / MS_PER_MINUTE);
+      const run = this.requireRun(runId);
+      active.isStopRequested = true;
+      active.stopReason = `No activity for ${idleMinutes} minutes; stopped by the sweep`;
+      try {
+        await active.handle?.stop();
+      } catch (error) {
+        errors.push(`Stopping run ${shortId(runId)} failed: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      const title = this.taskCoordinator.listTasks().find((task) => task.id === run.taskId)?.title ?? summarizeForCommit(run.prompt);
+      stopped.push({ runId, taskId: run.taskId, title, idleMinutes });
+    }
+    return stopped;
+  }
+
+  private async findStalePullRequests(errors: string[]): Promise<SweepPullRequest[]> {
+    const now = this.deps.now();
+    const stale: SweepPullRequest[] = [];
+    for (const task of this.taskCoordinator.listTasks()) {
+      for (const landing of task.landings) {
+        if (landing.state !== "open" || !landing.prUrl) continue;
+        try {
+          const details = await this.deps.landingGit.pullRequestDetails(this.requireProject(landing.projectId).repoPath, landing.prUrl);
+          const ageHours = hoursBetween(details.createdAt, now);
+          if (details.checks === "failing" || ageHours >= STALE_PULL_REQUEST_HOURS) stale.push({ taskId: task.id, title: task.title, prUrl: landing.prUrl, ageHours, checks: details.checks });
+        } catch (error) {
+          errors.push(`Checking ${landing.prUrl} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return stale;
+  }
+
+  private async writeSweepReport(report: Omit<SweepReport, "reportPath">): Promise<string | null> {
+    const reportPath = join(this.deps.sweep.reportsDir, `${report.finishedAt.replace(/[:.]/g, "-")}.md`);
+    try {
+      await mkdir(this.deps.sweep.reportsDir, { recursive: true });
+      await writeFile(reportPath, renderSweepReport(report), "utf8");
+      return reportPath;
+    } catch (error) {
+      this.deps.reportError(`Writing the sweep report ${reportPath} failed`, error);
+      return null;
+    }
   }
 
   getRunEvents(runId: string): Promise<RunEvent[]> {
@@ -928,7 +1036,7 @@ export class RunOrchestrator {
   }
 
   private launchRun(runId: string): void {
-    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null });
+    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), stopReason: null });
     this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
     this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
   }
@@ -989,6 +1097,8 @@ export class RunOrchestrator {
 
   private recordEvent(runId: string, event: RunEvent): void {
     this.deps.runLog.append(runId, event);
+    const activeRun = this.activeRuns.get(runId);
+    if (activeRun) activeRun.lastEventAt = this.deps.now().getTime();
     this.deps.notify({ notification: "run-event", runId, event });
 
     const activity = describeRunActivity(event);
@@ -1029,7 +1139,7 @@ export class RunOrchestrator {
     this.activeRuns.delete(runId);
     await this.deps.runLog.close(runId);
 
-    const outcome = classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
+    const outcome = active.stopReason ? { status: "failed" as const, failureReason: active.stopReason } : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
     this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), finishedAt: this.deps.now().toISOString() });
     await this.persist();
     this.startQueuedRuns();

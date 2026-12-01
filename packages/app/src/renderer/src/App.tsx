@@ -9,6 +9,7 @@ import { NewRunForm } from "./components/NewRunForm";
 import { NewTaskForm, type TaskDraft } from "./components/NewTaskForm";
 import { RunDetail } from "./components/RunDetail";
 import { TaskDetail } from "./components/TaskDetail";
+import { SweepPanel } from "./components/SweepPanel";
 import { TasksView } from "./components/TasksView";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
@@ -324,12 +325,15 @@ export function App() {
                 />
               </>
             ) : state.view === "tasks" ? (
-              <TasksView
-                tasks={visibleTasks}
-                projects={state.projects}
-                selectedTaskId={state.selectedTaskId}
-                onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
-              />
+              <>
+                <SweepPanel onError={reportError} />
+                <TasksView
+                  tasks={visibleTasks}
+                  projects={state.projects}
+                  selectedTaskId={state.selectedTaskId}
+                  onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
+                />
+              </>
             ) : state.view === "team" ? (
               <TeamView onError={reportError} />
             ) : (

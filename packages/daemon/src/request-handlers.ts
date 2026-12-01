@@ -184,6 +184,14 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async mergeRun(params) {
       return orchestrator.mergeRun(parseParams("mergeRun", runIdSchema, params).runId);
     },
+    async getSweepReport(params) {
+      parseParams("getSweepReport", noParamsSchema, params);
+      return orchestrator.getSweepReport();
+    },
+    async runSweep(params) {
+      parseParams("runSweep", noParamsSchema, params);
+      return orchestrator.runSweep();
+    },
     async listProjects(params) {
       parseParams("listProjects", noParamsSchema, params);
       return orchestrator.listProjects();

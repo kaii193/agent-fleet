@@ -102,6 +102,8 @@ export function AgentsView(props: AgentsViewProps) {
           <dd>An agent resolves them; its note says what it kept</dd>
           <dt>GitHub issues</dt>
           <dd>{daemonInfo ? (daemonInfo.issuePollMinutes > 0 ? `Checked every ${daemonInfo.issuePollMinutes} min` : "Not checked automatically") : "—"}</dd>
+          <dt>Sweep</dt>
+          <dd>{daemonInfo ? (daemonInfo.sweepMinutes > 0 ? `Every ${daemonInfo.sweepMinutes} min; stops runs idle for ${daemonInfo.stuckMinutes} min` : "Off") : "—"}</dd>
           <dt>Context</dt>
           <dd>Workspace AGENTS.md + the repository's CLAUDE.md, added to every run</dd>
         </dl>

@@ -111,6 +111,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
     issuePollMinutes: 0,
     prepareWorktree: async () => [],
     schedulerIntervalMs: 0,
+    sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: "sweeps" },
     landingGit: {
       fetchTarget: async () => "origin/main",
       commitAll: async () => false,
@@ -118,6 +119,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
       createPullRequest: async () => "https://example.invalid/pr/1",
       enableAutoMerge: async () => undefined,
       pullRequestState: async () => "OPEN",
+      pullRequestDetails: async () => ({ createdAt: "2026-01-01T00:00:00.000Z", checks: "none" }),
     },
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,

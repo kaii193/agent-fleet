@@ -1671,3 +1671,33 @@ button.skill-option:hover {
 .branch-input {
   width: 120px;
 }
+
+.sweep-panel {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.sweep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sweep-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.sweep-body h3 {
+  margin: 10px 0 4px;
+  font-size: 0.9em;
+}
+
+.sweep-body ul {
+  margin: 0;
+  padding-left: 18px;
+}

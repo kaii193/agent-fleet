@@ -26,6 +26,7 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
     issuePollMinutes: 0,
     prepareWorktree: async () => [],
     schedulerIntervalMs: 0,
+    sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: "sweeps" },
     landingGit: {
       fetchTarget: async () => "origin/main",
       commitAll: async () => false,
@@ -33,6 +34,7 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
       createPullRequest: async () => "https://example.invalid/pr/1",
       enableAutoMerge: async () => undefined,
       pullRequestState: async () => "OPEN",
+      pullRequestDetails: async () => ({ createdAt: "2026-01-01T00:00:00.000Z", checks: "none" }),
     },
     contextFiles: {
       isDirectory: async () => true,
@@ -71,6 +73,8 @@ describe("createRequestHandlers", () => {
       maxConcurrentRuns: 1,
       autoGather: false,
       issuePollMinutes: 0,
+      sweepMinutes: 0,
+      stuckMinutes: 20,
       agent: { model: null, allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1 },
     });
   });

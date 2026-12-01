@@ -107,6 +107,8 @@ export interface Task {
   devStepIndex: number;
   revisionNote: string | null;
   failureReason: string | null;
+  isRetryable: boolean;
+  retryCount: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -153,6 +155,40 @@ export interface TaskLanding {
   autoMerge: boolean;
   state: "local" | "open" | "merged" | "closed";
   note: string | null;
+}
+
+export type PullRequestChecks = "passing" | "failing" | "pending" | "none";
+
+export interface SweepTaskNote {
+  taskId: string;
+  title: string;
+  note: string;
+}
+
+export interface SweepStoppedRun {
+  runId: string;
+  taskId: string | null;
+  title: string;
+  idleMinutes: number;
+}
+
+export interface SweepPullRequest {
+  taskId: string;
+  title: string;
+  prUrl: string;
+  ageHours: number;
+  checks: PullRequestChecks;
+}
+
+export interface SweepReport {
+  finishedAt: string;
+  reportPath: string | null;
+  stoppedRuns: SweepStoppedRun[];
+  retriedTasks: SweepTaskNote[];
+  blockedTasks: SweepTaskNote[];
+  waitingTasks: SweepTaskNote[];
+  stalePullRequests: SweepPullRequest[];
+  errors: string[];
 }
 
 export interface TeamFileStatus {

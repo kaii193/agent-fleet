@@ -128,6 +128,8 @@ const taskSchema = z.object({
   reviewPath: z.string().nullable(),
   revisionNote: z.string().nullable(),
   failureReason: z.string().nullable(),
+  isRetryable: z.boolean().default(false),
+  retryCount: z.number().int().min(0).default(0),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

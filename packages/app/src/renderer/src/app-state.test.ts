@@ -96,7 +96,7 @@ describe("appReducer selection and filters", () => {
   });
 
   it("stores the daemon's concurrency limit with the snapshot", () => {
-    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3, autoGather: true, issuePollMinutes: 5, agent: { model: null, allowedTools: ["Read"], maxTurns: 30, maxBudgetUsd: 2 } } });
+    const loaded = appReducer(INITIAL_APP_STATE, { type: "snapshot-loaded", projects: [], runs: [], daemonInfo: { maxConcurrentRuns: 3, autoGather: true, issuePollMinutes: 5, sweepMinutes: 30, stuckMinutes: 20, agent: { model: null, allowedTools: ["Read"], maxTurns: 30, maxBudgetUsd: 2 } } });
 
     expect(loaded.daemonInfo?.maxConcurrentRuns).toBe(3);
   });

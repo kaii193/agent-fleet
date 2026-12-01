@@ -1,4 +1,4 @@
-import type { AgentProfile, IssueSource, Project, Run, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, IssueSource, Project, Run, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -73,6 +73,8 @@ export interface DaemonMethods {
   shutdown: { params: Record<string, never>; result: { acknowledged: true } };
   getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
   mergeRun: { params: { runId: string }; result: Run };
+  getSweepReport: { params: Record<string, never>; result: SweepReport | null };
+  runSweep: { params: Record<string, never>; result: SweepReport };
 }
 
 export type RunMergeResult =
@@ -91,6 +93,8 @@ export interface DaemonInfo {
   maxConcurrentRuns: number;
   autoGather: boolean;
   issuePollMinutes: number;
+  sweepMinutes: number;
+  stuckMinutes: number;
   agent: AgentSetup;
 }
 
@@ -139,6 +143,8 @@ export const DAEMON_METHOD_NAMES = [
   "shutdown",
   "getDaemonInfo",
   "mergeRun",
+  "getSweepReport",
+  "runSweep",
 ] as const satisfies readonly DaemonMethodName[];
 
 export function isDaemonMethodName(value: unknown): value is DaemonMethodName {

@@ -66,13 +66,16 @@ export function TaskDetail(props: TaskDetailProps) {
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
     <div className="modal task-modal task-detail" role="dialog" aria-modal="true" aria-label={task.title} data-testid="task-detail" data-task-id={task.id}>
-      <div className="drawer-top">
-        <TaskStageBadge stage={task.stage} />
-        <button type="button" className="ghost" onClick={onClose}>
-          Close
-        </button>
-      </div>
-      <h3 className="task-title">{task.title}</h3>
+      <header className="task-modal-head">
+        <div className="drawer-top">
+          <TaskStageBadge stage={task.stage} />
+          <button type="button" className="ghost" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        <h3 className="task-title">{task.title}</h3>
+      </header>
+      <div className="task-modal-body">
       {task.source && (
         <p className="muted">
           From GitHub issue{" "}
@@ -98,6 +101,14 @@ export function TaskDetail(props: TaskDetailProps) {
           <p className="muted">On hold: nothing runs until you start it. You can still edit it (for example through Claude: “update_task …”).</p>
           <button type="button" className="primary" data-testid="start-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
             Start
+          </button>
+        </div>
+      )}
+      {task.stage === "failed" && (
+        <div className="approval">
+          <p className="muted">Stopped. Resume continues from the step that stopped; earlier steps are kept.</p>
+          <button type="button" className="primary" data-testid="resume-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
+            Resume
           </button>
         </div>
       )}
@@ -252,6 +263,7 @@ export function TaskDetail(props: TaskDetailProps) {
           <Markdown text={documents.plan.content} testId="task-plan" />
         </>
       )}
+      </div>
     </div>
     </div>
   );

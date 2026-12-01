@@ -266,11 +266,12 @@ export class TaskCoordinator {
 
   async startTogether(taskIds: readonly string[]): Promise<Task[]> {
     const group = new Set(taskIds);
-    const members = [...group].map((taskId) => this.requireStage(taskId, "on-hold"));
+    const members = [...group].map((taskId) => this.requireRestartable(taskId));
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
-      if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
+      if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, isRetryable: false });
+      else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
       else {
         this.update(task.id, { isHeld: false });
@@ -298,6 +299,12 @@ export class TaskCoordinator {
     if (held.length > 0) throw new TaskError(`It depends on tasks that are On hold (${this.titlesOf(held)}): hold this task too, or start those first`);
   }
 
+  private requireRestartable(taskId: string): Task {
+    const task = this.requireTask(taskId);
+    if (task.stage !== "on-hold" && task.stage !== "failed") throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks On hold or Stopped can be started`);
+    return task;
+  }
+
   private titlesOf(taskIds: readonly string[]): string {
     return [...new Set(taskIds)].map((taskId) => `"${this.tasks.get(taskId)?.title ?? taskId}"`).join(", ");
   }
@@ -312,6 +319,10 @@ export class TaskCoordinator {
   async pull(taskId: string): Promise<void> {
     const task = this.requireStage(taskId, "backlog");
     const supervisor = this.host.supervisorAgent();
+    if (task.steps.length > 0 && (task.isChecked || !supervisor)) {
+      await this.resumeCurrentStep(taskId);
+      return;
+    }
     if (task.isChecked || !supervisor) {
       await this.begin(taskId, task.risk ?? DEFAULT_RISK);
       return;
@@ -452,7 +463,7 @@ export class TaskCoordinator {
     if (run.role === "plan") await this.finishPlanning(task.id);
     if (run.role === "dev" && run.goalOutcome === "not-met") {
       const project = this.host.requireProject(run.projectId);
-      this.park(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
+      this.parkAtCurrentStep(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
       await this.host.persist();
       return;
     }
@@ -542,7 +553,7 @@ export class TaskCoordinator {
     const planPath = join(directory, PLAN_FILE);
     const plan = await readOptional(planPath);
     if (!plan?.trim()) {
-      this.park(taskId, `The planner did not write ${planPath}`);
+      this.parkAtCurrentStep(taskId, `The planner did not write ${planPath}`);
       await this.host.persist();
       return;
     }
@@ -559,7 +570,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const allowed = new Map(this.host.workspaceProjectsOf(task.homeProjectId).map((project) => [project.name.toLowerCase(), project.id]));
     if (!text) {
-      this.park(taskId, "The planner did not write the repository order");
+      this.parkAtCurrentStep(taskId, "The planner did not write the repository order");
       return null;
     }
     let json: unknown;
@@ -567,17 +578,17 @@ export class TaskCoordinator {
       json = JSON.parse(text);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      this.park(taskId, "The repository order is not valid JSON");
+      this.parkAtCurrentStep(taskId, "The repository order is not valid JSON");
       return null;
     }
     const parsed = orderSchema.safeParse(json);
     if (!parsed.success) {
-      this.park(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
+      this.parkAtCurrentStep(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
       return null;
     }
     const unknownNames = parsed.data.order.flat().filter((name) => !allowed.has(name.toLowerCase()));
     if (unknownNames.length > 0) {
-      this.park(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
+      this.parkAtCurrentStep(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
       return null;
     }
     const seen = new Set<string>();
@@ -587,12 +598,13 @@ export class TaskCoordinator {
   }
 
   private async startDevStep(taskId: string): Promise<void> {
-    const task = this.requireTask(taskId);
-    const step = task.repoOrder[task.devStepIndex];
+    const step = this.requireTask(taskId).repoOrder[this.requireTask(taskId).devStepIndex];
     if (!step) {
       await this.finishStep(taskId);
       return;
     }
+    await this.dropSupersededDevRuns(taskId, step);
+    const task = this.requireTask(taskId);
     const stepAgent = this.host.requireAgent(this.currentStep(taskId).agentId);
     const earlierWorktrees = task.devRunIds
       .map((runId) => this.host.requireRun(runId).worktreePath)
@@ -612,7 +624,7 @@ export class TaskCoordinator {
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
-      const goal = this.goalFor(task, project);
+      const goal = this.goalFor(task, project, agent);
       const run = await this.host.startTaskRun({
         taskId,
         role: "dev",
@@ -630,9 +642,17 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
-  private goalFor(task: Task, project: Project): string | null {
-    if (task.goal) return task.goal.condition;
-    if (!task.planPath) return null;
+  private async dropSupersededDevRuns(taskId: string, projectIds: readonly string[]): Promise<void> {
+    const devRunIds = this.requireTask(taskId).devRunIds;
+    const superseded = devRunIds.filter((runId) => projectIds.includes(this.host.requireRun(runId).projectId));
+    if (superseded.length === 0) return;
+    for (const runId of superseded) await this.host.removeRunWorktree(runId);
+    this.update(taskId, { devRunIds: devRunIds.filter((runId) => !superseded.includes(runId)) });
+  }
+
+  private goalFor(task: Task, project: Project, agent: AgentProfile): string | null {
+    if (task.goal && project.id === task.homeProjectId) return task.goal.condition;
+    if (!task.planPath || agent.commandAllowlist.length === 0) return null;
     return `Every acceptance criterion in ${task.planPath} that belongs to ${project.name} is met, each one shown by running its check in this session and seeing it pass.`;
   }
 
@@ -689,7 +709,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const limit = this.host.maxReviewRounds(task.homeProjectId);
     if (task.reviewRound + 1 >= limit) {
-      this.park(taskId, `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
+      this.parkAtCurrentStep(taskId, `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
       await this.host.persist();
       return;
     }
@@ -707,7 +727,7 @@ export class TaskCoordinator {
       const previous = this.host.requireRun(previousId);
       const project = this.host.requireProject(previous.projectId);
       const agent = this.host.devAgentFor(project.id) ?? stepAgent;
-      const goal = this.goalFor(task, project);
+      const goal = this.goalFor(task, project, agent);
       const instructions = [
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}, round ${task.reviewRound + 2}.`,
         `A reviewer found problems. Their report is ${reviewPath}: fix every Important finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories.`,
@@ -834,7 +854,7 @@ export class TaskCoordinator {
         await this.land(taskId);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
-        this.park(taskId, `Landing failed: ${error.message}`);
+        this.parkAtCurrentStep(taskId, `Landing failed: ${error.message}`);
         await this.host.persist();
       }
       for (const runId of task.devRunIds.filter((candidate) => !pullRequestRuns.includes(candidate))) {
@@ -872,6 +892,26 @@ export class TaskCoordinator {
     this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false });
   }
 
+  private parkAtCurrentStep(taskId: string, reason: string): void {
+    this.update(taskId, { stage: "on-hold", isHeld: true, isChecked: false, checkRunId: null, readinessNote: reason, failureReason: null, isRetryable: false });
+    this.holdQueuedDependents(taskId);
+  }
+
+  private async resumeCurrentStep(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const step = task.steps[task.stepIndex];
+    if (!step) {
+      await this.complete(taskId);
+      return;
+    }
+    if (step.role === "plan") await this.startPlanning(taskId);
+    if (step.role === "dev") {
+      this.update(taskId, { stage: "developing" });
+      await this.startDevStep(taskId);
+    }
+    if (step.role === "review") await this.startReview(taskId);
+  }
+
   private park(taskId: string, reason: string): void {
     this.update(taskId, { ...FRESH_PROGRESS, stage: "on-hold", isHeld: true, readinessNote: reason });
     this.holdQueuedDependents(taskId);
@@ -898,7 +938,9 @@ export class TaskCoordinator {
       .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && task.stage === "failed")
       .map((task) => {
         const attempt = task.retryCount + 1;
-        this.update(task.id, { ...FRESH_PROGRESS, stage: task.isHeld ? "on-hold" : "backlog", retryCount: attempt });
+        const restingStage = task.isHeld ? "on-hold" : "backlog";
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, isRetryable: false });
+        else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });
     if (retried.length > 0) await this.host.persist();

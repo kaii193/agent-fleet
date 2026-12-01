@@ -13,9 +13,9 @@ interface TasksViewProps {
   onHoldTask: (taskId: string) => void;
 }
 
-type LaneKey = "on-hold" | "queued" | "needs-you" | "in-progress" | "done" | "stopped";
+export type LaneKey = "on-hold" | "queued" | "needs-you" | "in-progress" | "done" | "stopped";
 
-interface Lane {
+export interface Lane {
   key: LaneKey;
   title: string;
   stages: readonly TaskStage[];
@@ -23,7 +23,7 @@ interface Lane {
   order: "priority" | "recent";
 }
 
-const LANES: readonly Lane[] = [
+export const LANES: readonly Lane[] = [
   { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started, or blocked with a reason. Drag to Queued to check and run", order: "priority" },
   { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
   { key: "needs-you", title: "Needs you", stages: ["needs-input", "awaiting-approval"], hint: null, order: "recent" },
@@ -35,6 +35,7 @@ const LANES: readonly Lane[] = [
 const DRAG_TYPE = "application/x-agent-fleet-task";
 const DROP_TARGETS: Partial<Record<TaskStage, { lane: LaneKey; move: "start" | "hold" }>> = {
   "on-hold": { lane: "queued", move: "start" },
+  failed: { lane: "queued", move: "start" },
   backlog: { lane: "on-hold", move: "hold" },
 };
 const PRIORITY_RANK: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };

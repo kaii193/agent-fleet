@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useReducer, useState, type CSSProperties } from "react";
 import type { AgentProfile, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
@@ -14,6 +14,8 @@ import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
 import { holdGroupFor, startGroupFor } from "./task-groups";
 import { readSavedView, saveView } from "./view-memory";
+import { readSavedRailWidth } from "./rail-width";
+import { RailResizer } from "./components/RailResizer";
 import { groupByTask, listActiveAgents } from "./active-agents";
 import { ActiveAgents } from "./components/ActiveAgents";
 import { TeamView } from "./components/TeamView";
@@ -68,6 +70,7 @@ async function fetchWorkspaces(): Promise<AppAction> {
 export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view) }));
   const [refreshCount, setRefreshCount] = useState(0);
+  const [railWidth, setRailWidth] = useState(readSavedRailWidth);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
 
   useEffect(() => saveView(state.view), [state.view]);
@@ -275,7 +278,8 @@ export function App() {
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
-    <div className="app">
+    <div className="app" style={{ "--rail-width": `${railWidth}px` } as CSSProperties}>
+      <RailResizer width={railWidth} onResize={setRailWidth} />
       <WorkspaceRail
         groups={allGroups}
         runs={state.runs}

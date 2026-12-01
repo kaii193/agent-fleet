@@ -108,9 +108,30 @@ button:disabled {
 }
 
 .app {
+  position: relative;
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
+  grid-template-columns: var(--rail-width, 250px) minmax(0, 1fr);
   height: 100vh;
+}
+
+.rail-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.rail-resizer:hover,
+body.is-resizing .rail-resizer {
+  background: color-mix(in srgb, var(--running) 45%, transparent);
+}
+
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .rail {
@@ -2027,4 +2048,25 @@ button.skill-option:hover {
   .pip-agents {
     animation: none;
   }
+}
+
+.rail-group-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rail-group-row .rail-group-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.rail-toggle {
+  flex: none;
+  width: 22px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
 }

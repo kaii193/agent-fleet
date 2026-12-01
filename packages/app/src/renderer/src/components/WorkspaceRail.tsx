@@ -15,10 +15,30 @@ interface WorkspaceRailProps {
 }
 
 const MAX_AGENT_MARKS = 3;
+const COLLAPSED_KEY = "agent-fleet.collapsed-workspaces";
+
+function readCollapsed(): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsed(collapsed: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
+  } catch {
+    // Remembering which workspaces are collapsed is a convenience: without storage they simply start expanded.
+    return;
+  }
+}
 
 function RunPips({ runs }: { runs: readonly Run[] }) {
   const counts = countRunsByStatus(runs);
-  const needsAttention = counts.failed + counts.interrupted;
+  const quickRunCounts = countRunsByStatus(runs.filter((run) => run.taskId === null));
+  const needsAttention = quickRunCounts.failed + quickRunCounts.interrupted;
   return (
     <span className="pips">
       {counts.running > 0 && (
@@ -46,6 +66,15 @@ export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProje
   const [isAddingProject, setIsAddingProject] = useState(false);
   const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
   const [openForm, setOpenForm] = useState<"workspace" | "project" | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
+  const toggleCollapsed = (workspaceId: string) =>
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(workspaceId)) next.delete(workspaceId);
+      else next.add(workspaceId);
+      saveCollapsed(next);
+      return next;
+    });
   const toggleForm = (form: "workspace" | "project") => setOpenForm((current) => (current === form ? null : form));
 
   const itemClass = (target: BoardFilter, base: string) => (isSameFilter(filter, target) ? `${base} on` : base);
@@ -84,26 +113,38 @@ export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProje
       </div>
       <button type="button" className={itemClass({ kind: "all" }, "rail-item")} onClick={() => onFilterChange({ kind: "all" })}>
         <span>All Workspaces</span>
-        <RunPips runs={runs} />
       </button>
       {groups.map(({ workspace, members }) => {
         const memberIds = members.map((member) => member.project.id);
+        const isCollapsed = workspace !== null && collapsed.has(workspace.id);
         return (
           <div className="rail-group" key={workspace?.id ?? "ungrouped"}>
             {workspace ? (
-              <button
-                type="button"
-                data-testid="workspace-item"
-                className={itemClass({ kind: "workspace", id: workspace.id }, "rail-group-head")}
-                onClick={() => onFilterChange({ kind: "workspace", id: workspace.id })}
-              >
-                <span>{workspace.name}</span>
-                <RunPips runs={runsOf(memberIds)} />
-              </button>
+              <div className="rail-group-row">
+                <button
+                  type="button"
+                  className="rail-toggle"
+                  data-testid="workspace-toggle"
+                  aria-expanded={!isCollapsed}
+                  aria-label={isCollapsed ? `Expand ${workspace.name}` : `Collapse ${workspace.name}`}
+                  onClick={() => toggleCollapsed(workspace.id)}
+                >
+                  {isCollapsed ? "▸" : "▾"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="workspace-item"
+                  className={itemClass({ kind: "workspace", id: workspace.id }, "rail-group-head")}
+                  onClick={() => onFilterChange({ kind: "workspace", id: workspace.id })}
+                >
+                  <span>{workspace.name}</span>
+                  {isCollapsed && <RunPips runs={runsOf(memberIds)} />}
+                </button>
+              </div>
             ) : (
               <div className="rail-group-head static">Not in a workspace</div>
             )}
-            {members.map(({ project, role }) => (
+            {!isCollapsed && members.map(({ project, role }) => (
               <button
                 type="button"
                 key={project.id}

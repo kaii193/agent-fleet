@@ -2133,3 +2133,104 @@ button.skill-option:hover {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+.task-modal {
+  width: min(980px, 96vw);
+  max-height: 92vh;
+}
+
+.markdown {
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 18px 0 6px;
+}
+
+.markdown h3 {
+  font-size: 16px;
+}
+
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  font-size: 14px;
+}
+
+.markdown p {
+  margin: 6px 0;
+}
+
+.markdown code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--soft);
+  font: 12.5px ui-monospace, Consolas, monospace;
+}
+
+.markdown pre {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+  font: 12.5px/1.5 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+}
+
+.markdown blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.markdown .md-list {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.markdown .md-list li {
+  margin: 2px 0;
+}
+
+.markdown .md-list li.ordered {
+  list-style: none;
+}
+
+.markdown .md-list li.ordered::before {
+  content: attr(data-marker) " ";
+  font-weight: 600;
+  margin-left: -18px;
+}
+
+.markdown .md-table {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.markdown th,
+.markdown td {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  background: var(--soft);
+}
+
+.task-modal .section-title {
+  margin-top: 22px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}

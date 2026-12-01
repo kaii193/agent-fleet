@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
+import { Markdown } from "./Markdown";
 import { StatusBadge } from "./StatusBadge";
 import { TaskStageBadge } from "./TasksView";
 import { ROLE_LABELS } from "./TeamView";
@@ -39,6 +40,14 @@ export function TaskDetail(props: TaskDetailProps) {
   const taskRuns = runs.filter((run) => run.taskId === task.id).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 
   useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
+  useEffect(() => {
     let isCurrent = true;
     onLoadDocuments(task.id).then((loaded) => {
       if (isCurrent) setDocuments(loaded);
@@ -55,7 +64,8 @@ export function TaskDetail(props: TaskDetailProps) {
   };
 
   return (
-    <aside className="drawer task-detail" data-testid="task-detail" data-task-id={task.id}>
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal task-modal task-detail" role="dialog" aria-modal="true" aria-label={task.title} data-testid="task-detail" data-task-id={task.id}>
       <div className="drawer-top">
         <TaskStageBadge stage={task.stage} />
         <button type="button" className="ghost" onClick={onClose}>
@@ -71,7 +81,7 @@ export function TaskDetail(props: TaskDetailProps) {
           </a>
         </p>
       )}
-      {task.description && <p className="drawer-prompt">{task.description}</p>}
+      {task.description && <Markdown text={task.description} testId="task-description" />}
       {task.failureReason && <p className="failure">{task.failureReason}</p>}
       <p className="muted" data-testid="task-meta">
         {task.priority} · {task.risk ? `${task.risk} risk` : "risk judged by the supervisor"} ·{" "}
@@ -226,28 +236,23 @@ export function TaskDetail(props: TaskDetailProps) {
       {documents?.proof && (
         <>
           <h3 className="section-title">Proof</h3>
-          <pre className="document" data-testid="task-proof">
-            {documents.proof.content}
-          </pre>
+          <Markdown text={documents.proof.content} testId="task-proof" />
         </>
       )}
       {documents?.review && (
         <>
           <h3 className="section-title">Review</h3>
-          <pre className="document" data-testid="task-review">
-            {documents.review.content}
-          </pre>
+          <Markdown text={documents.review.content} testId="task-review" />
         </>
       )}
       {documents?.plan && (
         <>
           <h3 className="section-title">Plan</h3>
           <p className="muted wrap">{documents.plan.path}</p>
-          <pre className="document" data-testid="task-plan">
-            {documents.plan.content}
-          </pre>
+          <Markdown text={documents.plan.content} testId="task-plan" />
         </>
       )}
-    </aside>
+    </div>
+    </div>
   );
 }

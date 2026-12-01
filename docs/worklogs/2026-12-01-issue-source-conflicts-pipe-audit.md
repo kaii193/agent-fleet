@@ -1,17 +1,17 @@
-# GitHub issue source, conflict mode, named-pipe ACL audit
+# GitHub issue source, named-pipe ACL audit
 
 Status: DONE (the pipe hardening itself is deferred and needs approval)
 
 ## Goal
 Finish the features from the original plan:
 1. Open GitHub issues carrying a label become Agent Fleet tasks. Reading is read-only through the user's `gh` login, every 5 minutes.
-2. An optional mode in which a gather conflict stops for a person instead of being handed to a resolver agent.
+2. ~~An optional mode in which a gather conflict stops for a person.~~ Built and verified, then removed at the user's request: "để Agent tự giải quyết, trong luồng ở đây ko có human gì hết". Conflicts are always resolved by an agent.
 3. An audit of who can open the daemon's named pipe.
 
 ## Success criteria
 1. An issue with the label creates exactly one task: no duplicates on later polls or after a daemon restart. Nothing is written to GitHub.
 2. A `gh` failure is recorded on the source (`lastError`, shown in the UI) and the daemon keeps running.
-3. With `AGENT_FLEET_CONFLICTS=human`, a conflict marks the run needs-you and spawns no resolver.
+3. (Removed with the conflict mode; see Goal 2.)
 4. The pipe's actual ACL is read and reported.
 5. typecheck, lint, and tests pass.
 
@@ -35,8 +35,8 @@ saved at 00:41:13; waiting 75 s without polling by hand
 lastPolledAt=2026-12-01T00:42:14.693Z importedCount=3 lastError=null tasks=3
 ```
 
-### 3. Conflict mode
-Ran `AGENT_FLEET_CONFLICTS=human node scripts/e2e/parallel-gather-check.mjs` with real agents, both editing the same line:
+### 3. Conflict mode (removed afterwards)
+Before removal, ran `AGENT_FLEET_CONFLICTS=human node scripts/e2e/parallel-gather-check.mjs` with real agents, both editing the same line:
 ```
 A  succeeded gather=needs-you into=null worktree=kept
    note: Conflicts with fleet/20261201-0041 in config.md; resolve them yourself, then gather again

@@ -84,7 +84,6 @@ async function startDaemon(): Promise<void> {
     deleteWorktree: deleteRunWorktree,
     gather: systemGatherGit,
     autoGather: config.autoGather,
-    conflictMode: config.conflictMode,
     issueReader: ghIssueReader,
     issuePollMinutes: config.issuePollMinutes,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),

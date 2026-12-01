@@ -1,7 +1,6 @@
 import { basename } from "node:path";
 import type {
   AgentProfile,
-  ConflictMode,
   IssueSource,
   SkillSummary,
   TaskGoal,
@@ -53,7 +52,6 @@ export interface OrchestratorDependencies {
   deleteWorktree: (location: WorktreeLocation, isUnmergedBranchConfirmed: boolean) => Promise<WorktreeDeletionResult>;
   gather: GatherGit;
   autoGather: boolean;
-  conflictMode: ConflictMode;
   issueReader: IssueReader;
   issuePollMinutes: number;
   contextFiles: RunContextFiles;
@@ -421,11 +419,10 @@ export class RunOrchestrator {
   }
 
   describeDaemon(): DaemonInfo {
-    const { agent, maxConcurrentRuns, autoGather, conflictMode, issuePollMinutes } = this.deps;
+    const { agent, maxConcurrentRuns, autoGather, issuePollMinutes } = this.deps;
     return {
       maxConcurrentRuns,
       autoGather,
-      conflictMode,
       issuePollMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
     };
@@ -474,10 +471,6 @@ export class RunOrchestrator {
       summary: summarizeForCommit(run.prompt),
       branchStamp: branchStampFrom(this.deps.now()),
     });
-    if (result.outcome === "conflict" && this.deps.conflictMode === "human") {
-      this.markNeedsYou(runId, `Conflicts with ${result.integrationBranch} in ${result.conflictedFiles.join(", ")}; resolve them yourself, then gather again`);
-      return result;
-    }
     if (result.outcome === "conflict") {
       await this.resolveConflict(run, project, result.conflictedFiles, result.integrationBranch);
       return result;

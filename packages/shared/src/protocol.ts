@@ -1,4 +1,4 @@
-import type { AgentProfile, ConflictMode, IssueSource, Project, Run, Task, TaskGoal, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, IssueSource, Project, Run, Task, TaskGoal, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -76,7 +76,6 @@ export interface AgentSetup {
 export interface DaemonInfo {
   maxConcurrentRuns: number;
   autoGather: boolean;
-  conflictMode: ConflictMode;
   issuePollMinutes: number;
   agent: AgentSetup;
 }

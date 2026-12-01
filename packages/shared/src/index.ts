@@ -1,7 +1,6 @@
 export type {
   AgentProfile,
   AgentRole,
-  ConflictMode,
   GoalOutcome,
   IssueSource,
   Project,

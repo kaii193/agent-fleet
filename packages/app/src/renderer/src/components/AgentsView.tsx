@@ -99,7 +99,7 @@ export function AgentsView(props: AgentsViewProps) {
           <dt>Parallel</dt>
           <dd>{daemonInfo ? `${daemonInfo.maxConcurrentRuns} agents at once` : "—"}</dd>
           <dt>Conflicts</dt>
-          <dd>{daemonInfo ? (daemonInfo.conflictMode === "human" ? "Stop and wait for you" : "An agent resolves them") : "—"}</dd>
+          <dd>An agent resolves them; its note says what it kept</dd>
           <dt>GitHub issues</dt>
           <dd>{daemonInfo ? (daemonInfo.issuePollMinutes > 0 ? `Checked every ${daemonInfo.issuePollMinutes} min` : "Not checked automatically") : "—"}</dd>
           <dt>Context</dt>

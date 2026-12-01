@@ -22,7 +22,6 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
     autoGather: false,
     tasksRoot: "C:/data/tasks",
     skills: { listSkills: async () => [] },
-    conflictMode: "agent",
     issueReader: { listLabeledIssues: async () => [] },
     issuePollMinutes: 0,
     contextFiles: {
@@ -61,7 +60,6 @@ describe("createRequestHandlers", () => {
     expect(await handlers.getDaemonInfo({})).toEqual({
       maxConcurrentRuns: 1,
       autoGather: false,
-      conflictMode: "agent",
       issuePollMinutes: 0,
       agent: { model: null, allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1 },
     });

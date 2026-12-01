@@ -107,7 +107,6 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
     tasksRoot: "C:/data/tasks",
     contextFiles,
     skills: { listSkills: async () => [] },
-    conflictMode: "agent",
     issueReader: { listLabeledIssues: async () => [] },
     issuePollMinutes: 0,
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },

@@ -56,8 +56,6 @@ export interface IssueSource {
   importedCount: number;
 }
 
-export type ConflictMode = "agent" | "human";
-
 export interface Task {
   id: string;
   homeProjectId: string;

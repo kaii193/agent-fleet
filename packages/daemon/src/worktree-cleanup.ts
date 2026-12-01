@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { WorktreeDeletionResult } from "@agent-fleet/shared";
 import { GitCommandError, runGit } from "./git.ts";
+import { removeWorktreeLinks } from "./worktree-prep.ts";
 
 export interface WorktreeLocation {
   repoPath: string;
@@ -48,6 +49,7 @@ async function removeWorktree(repoPath: string, worktreePath: string): Promise<v
     return;
   }
   await unlockWorktreeIfLocked(repoPath, worktreePath);
+  await removeWorktreeLinks(worktreePath);
   await runGit(["worktree", "remove", "--force", worktreePath], repoPath);
 }
 

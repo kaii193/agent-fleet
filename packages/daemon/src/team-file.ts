@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import type { AgentProfile, Project, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, Project, RepositorySettings, Workflow, Workspace } from "@agent-fleet/shared";
+import { validateLinkPath } from "./worktree-prep.ts";
 import { z } from "zod";
 
 export class TeamFileError extends Error {
@@ -18,6 +19,7 @@ export interface ResolvedTeam {
   agents: AgentProfile[];
   workflows: Workflow[];
   workspaces: TeamFileWorkspace[];
+  repositories: RepositorySettings[];
 }
 
 const TEAM_FILE_VERSION = 1;
@@ -46,6 +48,7 @@ const teamFileSchema = z.object({
     }),
   ),
   workspaces: z.array(z.object({ name: z.string(), context: z.string().optional(), sharedSkills: z.array(z.string()).default([]) })).default([]),
+  repositories: z.array(z.object({ name: z.string(), link: z.array(z.string()).default([]) })).default([]),
 });
 
 export function hashText(text: string): string {
@@ -107,11 +110,21 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
     contextPath: workspace.context ? (isAbsolute(workspace.context) ? workspace.context : resolve(dirname(filePath), workspace.context)) : null,
     sharedSkills: workspace.sharedSkills,
   }));
-  return { agents, workflows, workspaces };
+  const repositories: RepositorySettings[] = parsed.data.repositories.map((repository) => {
+    const projectId = projectIdByName.get(repository.name.toLowerCase());
+    if (!projectId) throw new TeamFileError(`Repository settings name a repository Agent Fleet does not know: ${repository.name}`);
+    try {
+      return { projectId, linkPaths: repository.link.map(validateLinkPath) };
+    } catch (error) {
+      if (error instanceof Error) throw new TeamFileError(`Repository ${repository.name}: ${error.message}`);
+      throw error;
+    }
+  });
+  return { agents, workflows, workspaces, repositories };
 }
 
 export function serializeTeam(
-  team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[] },
+  team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[]; repositories: readonly RepositorySettings[] },
   workspaces: readonly Workspace[],
   projects: readonly Project[],
   filePath: string,
@@ -139,6 +152,7 @@ export function serializeTeam(
       ...(workspace.contextPath ? { context: toPortable(relative(dirname(filePath), workspace.contextPath)) } : {}),
       sharedSkills: workspace.sharedSkills,
     })),
+    repositories: team.repositories.map((repository) => ({ name: projectName(repository.projectId), link: repository.linkPaths })),
   };
   return `${JSON.stringify(document, null, 2)}\n`;
 }

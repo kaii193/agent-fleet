@@ -4,6 +4,7 @@ export type {
   GoalOutcome,
   IssueSource,
   Project,
+  RepositorySettings,
   ReviewVerdict,
   Run,
   RunMergeState,

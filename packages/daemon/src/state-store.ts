@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { AgentProfile, IssueSource, Project, Run, Task, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, Workflow, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
@@ -12,6 +12,7 @@ export interface DaemonState {
   workflows: Workflow[];
   issueSources: IssueSource[];
   teamFile: string | null;
+  repositorySettings: RepositorySettings[];
 }
 
 export class CorruptStateError extends Error {
@@ -107,6 +108,7 @@ const stateSchema = z.object({
   agents: z.array(agentSchema).default([]),
   workflows: z.array(workflowSchema).default([]),
   teamFile: z.string().nullable().default(null),
+  repositorySettings: z.array(z.object({ projectId: z.string(), linkPaths: z.array(z.string()) })).default([]),
   issueSources: z
     .array(
       z.object({
@@ -125,7 +127,7 @@ const stateSchema = z.object({
   runs: z.array(runSchema),
 });
 
-const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null };
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

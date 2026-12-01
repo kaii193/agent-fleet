@@ -102,6 +102,11 @@ export interface Workspace {
   contextPath: string | null;
 }
 
+export interface RepositorySettings {
+  projectId: string;
+  linkPaths: string[];
+}
+
 export interface TeamFileStatus {
   path: string | null;
   loadedAt: string | null;

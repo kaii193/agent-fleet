@@ -15,6 +15,7 @@ import { RunLog } from "./run-log.ts";
 import { StateStore } from "./state-store.ts";
 import { DirectorySkillCatalog } from "./team.ts";
 import { ghIssueReader } from "./issue-source.ts";
+import { prepareRunWorktree } from "./worktree-prep.ts";
 import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
 
@@ -86,6 +87,7 @@ async function startDaemon(): Promise<void> {
     autoGather: config.autoGather,
     issueReader: ghIssueReader,
     issuePollMinutes: config.issuePollMinutes,
+    prepareWorktree: prepareRunWorktree,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     skills: new DirectorySkillCatalog(config.skillsDir),
     tasksRoot: join(config.dataDir, "tasks"),

@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import type {
   AgentProfile,
   IssueSource,
+  RepositorySettings,
   SkillSummary,
   TaskGoal,
   TeamFileStatus,
@@ -30,6 +31,8 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError } from "./task-coordinator.ts";
+import { prepareRunWorktree, WorktreePrepError } from "./worktree-prep.ts";
+import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile } from "./team-file.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
@@ -57,6 +60,7 @@ export interface OrchestratorDependencies {
   autoGather: boolean;
   issueReader: IssueReader;
   issuePollMinutes: number;
+  prepareWorktree: typeof prepareRunWorktree;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
   tasksRoot: string;
@@ -180,6 +184,7 @@ export class RunOrchestrator {
   private readonly issuePoller: IssuePoller;
   private teamFile: TeamFileStatus = { path: null, loadedAt: null, error: null };
   private teamFileHash: string | null = null;
+  private repositorySettings = new Map<string, RepositorySettings>();
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -189,6 +194,7 @@ export class RunOrchestrator {
     const hasNoTeam = state.agents.length === 0 && state.workflows.length === 0;
     this.team = new TeamRegistry(hasNoTeam ? createDefaultTeam() : state, deps.skills, deps.createId);
     this.teamFile = { path: state.teamFile, loadedAt: null, error: null };
+    this.repositorySettings = new Map(state.repositorySettings.map((settings) => [settings.projectId, settings]));
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
     this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
       repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
@@ -263,7 +269,7 @@ export class RunOrchestrator {
       id: slugify(workflow.name),
       steps: workflow.steps.map((step) => ({ ...step, agentId: renamed.get(step.agentId) ?? step.agentId })),
     }));
-    const text = serializeTeam({ agents, workflows }, this.workspaces, this.projects, path);
+    const text = serializeTeam({ agents, workflows, repositories: [...this.repositorySettings.values()] }, this.workspaces, this.projects, path);
     await writeTeamFile(path, text);
     await this.loadTeamFile(path, text);
   }
@@ -273,6 +279,7 @@ export class RunOrchestrator {
     try {
       const resolved = resolveTeamFile(text, path, this.projects);
       await this.team.replaceAll(resolved, new Set(this.projects.map((project) => project.id)));
+      this.repositorySettings = new Map(resolved.repositories.map((settings) => [settings.projectId, settings]));
       for (const entry of resolved.workspaces) {
         await this.team.assertSkillsInstalled(entry.sharedSkills);
         this.workspaces = this.workspaces.map((workspace) =>
@@ -289,7 +296,12 @@ export class RunOrchestrator {
 
   private async persistTeam(): Promise<void> {
     if (this.teamFile.path) {
-      const text = serializeTeam({ agents: this.team.listAgents(), workflows: this.team.listWorkflows() }, this.workspaces, this.projects, this.teamFile.path);
+      const text = serializeTeam(
+        { agents: this.team.listAgents(), workflows: this.team.listWorkflows(), repositories: [...this.repositorySettings.values()] },
+        this.workspaces,
+        this.projects,
+        this.teamFile.path,
+      );
       await writeTeamFile(this.teamFile.path, text);
       this.teamFileHash = hashText(text);
     }
@@ -786,6 +798,15 @@ export class RunOrchestrator {
     const model = profile?.model ?? agent.model;
     const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
+    const linkPaths = this.repositorySettings.get(project.id)?.linkPaths ?? [];
+    if (linkPaths.length > 0 && !run.resolvesRunId) {
+      try {
+        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths);
+      } catch (error) {
+        if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
+        throw error;
+      }
+    }
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
@@ -918,6 +939,7 @@ export class RunOrchestrator {
       workflows: this.team.listWorkflows(),
       issueSources: this.issuePoller.list(),
       teamFile: this.teamFile.path,
+      repositorySettings: [...this.repositorySettings.values()],
     });
   }
 

@@ -95,7 +95,7 @@ export function AgentsView(props: AgentsViewProps) {
           <dt>Tools</dt>
           <dd>{agent?.allowedTools.join(", ") ?? "—"}</dd>
           <dt>Limits</dt>
-          <dd>{agent ? `${agent.maxTurns} turns, $${agent.maxBudgetUsd} per run` : "—"}</dd>
+          <dd>{agent ? `${agent.maxTurns === null ? "no turn limit" : `${agent.maxTurns} turns`}, ${agent.maxBudgetUsd === null ? "no cost limit" : `$${agent.maxBudgetUsd}`} per run` : "—"}</dd>
           <dt>Parallel</dt>
           <dd>{daemonInfo ? `${daemonInfo.maxConcurrentRuns} agents at once` : "—"}</dd>
           <dt>Conflicts</dt>

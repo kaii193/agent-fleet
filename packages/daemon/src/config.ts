@@ -22,10 +22,8 @@ export class InvalidDaemonConfigError extends Error {
 
 const DEFAULT_MAX_CONCURRENT_RUNS = 2;
 const MAX_CONCURRENT_RUNS_LIMIT = 16;
-const DEFAULT_MAX_TURNS = 30;
 const DEFAULT_ISSUE_POLL_MINUTES = 5;
 const MAX_ISSUE_POLL_MINUTES = 1440;
-const DEFAULT_MAX_BUDGET_USD = 2;
 const DEFAULT_SWEEP_MINUTES = 5;
 const DEFAULT_STUCK_MINUTES = 20;
 const MAX_SWEEP_MINUTES = 1440;
@@ -66,8 +64,8 @@ export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
     agent: {
       executable: env.AGENT_FLEET_CLAUDE ?? DEFAULT_CLAUDE_EXECUTABLE,
       allowedTools: DEFAULT_ALLOWED_TOOLS,
-      maxTurns: env.AGENT_FLEET_MAX_TURNS ?? DEFAULT_MAX_TURNS,
-      maxBudgetUsd: env.AGENT_FLEET_MAX_BUDGET_USD ?? DEFAULT_MAX_BUDGET_USD,
+      maxTurns: env.AGENT_FLEET_MAX_TURNS ?? null,
+      maxBudgetUsd: env.AGENT_FLEET_MAX_BUDGET_USD ?? null,
       model: env.AGENT_FLEET_MODEL ?? null,
     },
   };

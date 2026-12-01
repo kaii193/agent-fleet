@@ -58,8 +58,8 @@ import type { WorktreeLocation } from "./worktree-cleanup.ts";
 export interface AgentSettings {
   executable: string;
   allowedTools: readonly string[];
-  maxTurns: number;
-  maxBudgetUsd: number;
+  maxTurns: number | null;
+  maxBudgetUsd: number | null;
   model: string | null;
 }
 

@@ -1,8 +1,8 @@
 export interface ClaudeRunOptions {
   worktreeName: string;
   allowedTools: readonly string[];
-  maxTurns: number;
-  maxBudgetUsd: number;
+  maxTurns: number | null;
+  maxBudgetUsd: number | null;
   model?: string;
   appendSystemPromptFile?: string;
   addDirs?: readonly string[];
@@ -31,11 +31,11 @@ function assertValidRunOptions(options: ClaudeRunOptions): void {
   if (options.allowedTools.length === 0) {
     throw new InvalidRunOptionsError("allowedTools must contain at least one tool");
   }
-  if (!Number.isInteger(options.maxTurns) || options.maxTurns < 1) {
-    throw new InvalidRunOptionsError(`maxTurns must be a positive integer, got ${options.maxTurns}`);
+  if (options.maxTurns !== null && (!Number.isInteger(options.maxTurns) || options.maxTurns < 1)) {
+    throw new InvalidRunOptionsError(`maxTurns must be a positive integer or no limit, got ${options.maxTurns}`);
   }
-  if (!Number.isFinite(options.maxBudgetUsd) || options.maxBudgetUsd <= 0) {
-    throw new InvalidRunOptionsError(`maxBudgetUsd must be a positive number, got ${options.maxBudgetUsd}`);
+  if (options.maxBudgetUsd !== null && (!Number.isFinite(options.maxBudgetUsd) || options.maxBudgetUsd <= 0)) {
+    throw new InvalidRunOptionsError(`maxBudgetUsd must be a positive number or no limit, got ${options.maxBudgetUsd}`);
   }
 }
 
@@ -65,11 +65,10 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
     JSON.stringify(ENFORCED_SETTINGS),
     "--allowedTools",
     options.allowedTools.join(","),
-    "--max-turns",
-    String(options.maxTurns),
-    "--max-budget-usd",
-    String(options.maxBudgetUsd),
   ];
+
+  if (options.maxTurns !== null) args.push("--max-turns", String(options.maxTurns));
+  if (options.maxBudgetUsd !== null) args.push("--max-budget-usd", String(options.maxBudgetUsd));
 
   if (deniedShellTools.length > 0) args.push("--disallowedTools", deniedShellTools.join(","));
   if (options.model) args.push("--model", options.model);

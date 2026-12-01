@@ -199,7 +199,7 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 ### Mẹo
 
 - Nhiều nhánh việc song song thì xong nhanh hơn một chuỗi dài nối nhau, vì mỗi mắt xích phải chờ bạn merge.
-- Mỗi lúc chỉ chạy 2 task, và mỗi run tối đa 2 USD. Xem phần cấu hình để đổi.
+- Mỗi lúc chỉ chạy 2 task. Mỗi run **không giới hạn** số lượt hay chi phí: agent chạy tới khi xong hoặc hết hạn mức Claude. Xem phần cấu hình nếu muốn đặt trần.
 - Task đầu tiên trên một repo mới nên nhỏ, để xem PR có đúng chuẩn của repo không.
 
 ---
@@ -229,8 +229,8 @@ Agent Fleet **không tự xoá gì**. Bạn tự dọn khi muốn.
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `AGENT_FLEET_MAX_CONCURRENT` | 2 | Số run chạy cùng lúc (1–16) |
-| `AGENT_FLEET_MAX_BUDGET_USD` | 2 | Trần chi phí mỗi run |
-| `AGENT_FLEET_MAX_TURNS` | 30 | Số lượt tối đa mỗi run |
+| `AGENT_FLEET_MAX_BUDGET_USD` | không giới hạn | Trần chi phí mỗi run (bỏ trống = không giới hạn) |
+| `AGENT_FLEET_MAX_TURNS` | không giới hạn | Số lượt tối đa mỗi run (bỏ trống = không giới hạn) |
 | `AGENT_FLEET_MODEL` | (model của agent) | Model mặc định khi agent không chỉ định |
 | `AGENT_FLEET_SWEEP_MINUTES` | 5 | Chu kỳ sweep; 0 để tắt |
 | `AGENT_FLEET_STUCK_MINUTES` | 20 | Không có hoạt động bao lâu thì coi là treo |

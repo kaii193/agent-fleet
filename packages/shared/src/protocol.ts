@@ -94,8 +94,8 @@ export type RunMergeResult =
 export interface AgentSetup {
   model: string | null;
   allowedTools: string[];
-  maxTurns: number;
-  maxBudgetUsd: number;
+  maxTurns: number | null;
+  maxBudgetUsd: number | null;
 }
 
 export interface DaemonInfo {

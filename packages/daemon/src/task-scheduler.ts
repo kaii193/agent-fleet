@@ -7,11 +7,14 @@ export interface ReadinessVerdict {
   isReady: boolean;
   risk: TaskRisk | null;
   reasons: string;
+  commitTitle: string | null;
 }
 
 const READINESS_PATTERN = /^\s*\**readiness:\s*(ready|needs-input)\b/im;
 const RISK_PATTERN = /^\s*\**risk:\s*(low|medium|high)\b/im;
 const REASONS_PATTERN = /^\s*\**reasons:\**\s*(.+)$/im;
+const COMMIT_PATTERN = /^\s*\**commit:\**\s*`?([a-z]+(?:\([a-z0-9-]+\))?!?: .+?)`?\s*$/im;
+const MAX_COMMIT_TITLE_LENGTH = 100;
 const RISKS: Record<string, TaskRisk> = { low: "low", medium: "medium", high: "high" };
 
 export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | null {
@@ -19,7 +22,8 @@ export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | n
   if (!readiness) return null;
   const risk = RISKS[RISK_PATTERN.exec(finalMessage)?.[1]?.toLowerCase() ?? ""] ?? null;
   const reasons = REASONS_PATTERN.exec(finalMessage)?.[1]?.trim() ?? "";
-  return { isReady: readiness === "ready", risk, reasons };
+  const commitTitle = COMMIT_PATTERN.exec(finalMessage)?.[1]?.trim().slice(0, MAX_COMMIT_TITLE_LENGTH) ?? null;
+  return { isReady: readiness === "ready", risk, reasons, commitTitle };
 }
 
 export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {

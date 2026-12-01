@@ -26,6 +26,14 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
     issuePollMinutes: 0,
     prepareWorktree: async () => [],
     schedulerIntervalMs: 0,
+    landingGit: {
+      fetchTarget: async () => "origin/main",
+      commitAll: async () => false,
+      pushBranch: async () => undefined,
+      createPullRequest: async () => "https://example.invalid/pr/1",
+      enableAutoMerge: async () => undefined,
+      pullRequestState: async () => "OPEN",
+    },
     contextFiles: {
       isDirectory: async () => true,
       readWorkspaceContext: async () => null,

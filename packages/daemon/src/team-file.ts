@@ -53,7 +53,18 @@ const teamFileSchema = z.object({
     }),
   ),
   workspaces: z.array(z.object({ name: z.string(), context: z.string().optional(), sharedSkills: z.array(z.string()).default([]) })).default([]),
-  repositories: z.array(z.object({ name: z.string(), link: z.array(z.string()).default([]) })).default([]),
+  repositories: z
+    .array(
+      z.object({
+        name: z.string(),
+        link: z.array(z.string()).default([]),
+        reviewRounds: z.number().int().min(1).max(10).default(3),
+        landing: z.enum(["local", "pr", "pr-auto-merge"]).default("local"),
+        targetBranch: z.string().min(1).nullable().default(null),
+        mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
+      }),
+    )
+    .default([]),
   riskWorkflows: riskWorkflowsSchema.default({}),
 });
 
@@ -120,7 +131,14 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
     const projectId = projectIdByName.get(repository.name.toLowerCase());
     if (!projectId) throw new TeamFileError(`Repository settings name a repository Agent Fleet does not know: ${repository.name}`);
     try {
-      return { projectId, linkPaths: repository.link.map(validateLinkPath) };
+      return {
+        projectId,
+        linkPaths: repository.link.map(validateLinkPath),
+        reviewRounds: repository.reviewRounds,
+        landing: repository.landing,
+        targetBranch: repository.targetBranch,
+        mergeMethod: repository.mergeMethod,
+      };
     } catch (error) {
       if (error instanceof Error) throw new TeamFileError(`Repository ${repository.name}: ${error.message}`);
       throw error;
@@ -161,7 +179,14 @@ export function serializeTeam(
       ...(workspace.contextPath ? { context: toPortable(relative(dirname(filePath), workspace.contextPath)) } : {}),
       sharedSkills: workspace.sharedSkills,
     })),
-    repositories: team.repositories.map((repository) => ({ name: projectName(repository.projectId), link: repository.linkPaths })),
+    repositories: team.repositories.map((repository) => ({
+      name: projectName(repository.projectId),
+      link: repository.linkPaths,
+      reviewRounds: repository.reviewRounds,
+      landing: repository.landing,
+      targetBranch: repository.targetBranch,
+      mergeMethod: repository.mergeMethod,
+    })),
     riskWorkflows: team.riskWorkflows,
   };
   return `${JSON.stringify(document, null, 2)}\n`;

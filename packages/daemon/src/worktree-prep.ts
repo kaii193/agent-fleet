@@ -36,9 +36,9 @@ async function linkManifestPath(worktreePath: string): Promise<string> {
   return join(resolve(worktreePath, gitDirectory), LINK_MANIFEST_NAME);
 }
 
-export async function prepareRunWorktree(repoPath: string, worktreeName: string, branchName: string, linkPaths: readonly string[]): Promise<string[]> {
+export async function prepareRunWorktree(repoPath: string, worktreeName: string, branchName: string, linkPaths: readonly string[], baseRef = "HEAD"): Promise<string[]> {
   const worktreePath = runWorktreePath(repoPath, worktreeName);
-  if (!existsSync(worktreePath)) await runGit(["worktree", "add", "-q", "-b", branchName, worktreePath, "HEAD"], repoPath);
+  if (!existsSync(worktreePath)) await runGit(["worktree", "add", "-q", "-b", branchName, worktreePath, baseRef], repoPath);
 
   const linked: string[] = [];
   for (const raw of linkPaths) {

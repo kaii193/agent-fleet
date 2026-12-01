@@ -15,6 +15,7 @@ export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
   "awaiting-approval": "Needs your approval",
   developing: "Developing",
   reviewing: "Reviewing",
+  landing: "Landing",
   done: "Done",
   failed: "Failed",
   rejected: "Rejected",
@@ -27,6 +28,7 @@ const COLUMNS: ReadonlyArray<[string, readonly TaskStage[]]> = [
   ["Needs your approval", ["awaiting-approval"]],
   ["Developing", ["developing"]],
   ["Reviewing", ["reviewing"]],
+  ["Landing", ["landing"]],
   ["Done", ["done"]],
   ["Stopped", ["failed", "rejected"]],
 ];

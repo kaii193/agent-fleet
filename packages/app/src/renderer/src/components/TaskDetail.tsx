@@ -173,6 +173,36 @@ export function TaskDetail(props: TaskDetailProps) {
         </>
       )}
 
+      {task.landings.length > 0 && (
+        <>
+          <h3 className="section-title">Landing</h3>
+          <ul className="task-runs" data-testid="task-landings">
+            {task.landings.map((landing) => (
+              <li key={landing.projectId}>
+                {projectName(landing.projectId)} · <code>{landing.branch}</code> · {landing.state}
+                {landing.autoMerge && " · auto-merge on"}
+                {landing.prUrl && (
+                  <>
+                    {" · "}
+                    <a href={landing.prUrl} target="_blank" rel="noreferrer">
+                      PR
+                    </a>
+                  </>
+                )}
+                {landing.note && <span className="muted"> · {landing.note}</span>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {documents?.proof && (
+        <>
+          <h3 className="section-title">Proof</h3>
+          <pre className="document" data-testid="task-proof">
+            {documents.proof.content}
+          </pre>
+        </>
+      )}
       {documents?.review && (
         <>
           <h3 className="section-title">Review</h3>

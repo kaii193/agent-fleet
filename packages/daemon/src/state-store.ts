@@ -84,7 +84,7 @@ const taskSchema = z.object({
   homeProjectId: z.string(),
   title: z.string(),
   description: z.string(),
-  stage: z.enum(["backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"]),
+  stage: z.enum(["backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected"]),
   priority: z.enum(["P0", "P1", "P2", "P3"]).default("P2"),
   risk: z.enum(["low", "medium", "high"]).nullable().default(null),
   dependsOn: z.array(z.string()).default([]),
@@ -97,6 +97,21 @@ const taskSchema = z.object({
     .default({ kind: "auto" }),
   checkRunId: z.string().nullable().default(null),
   readinessNote: z.string().nullable().default(null),
+  reviewRound: z.number().default(0),
+  fixRunIds: z.array(z.string()).default([]),
+  commitTitle: z.string().nullable().default(null),
+  landings: z
+    .array(
+      z.object({
+        projectId: z.string(),
+        branch: z.string(),
+        prUrl: z.string().nullable(),
+        autoMerge: z.boolean(),
+        state: z.enum(["local", "open", "merged", "closed"]),
+        note: z.string().nullable(),
+      }),
+    )
+    .default([]),
   workflowName: z.string().default(""),
   steps: z.array(workflowStepSchema).default([]),
   stepIndex: z.number().default(0),
@@ -121,7 +136,18 @@ const stateSchema = z.object({
   agents: z.array(agentSchema).default([]),
   workflows: z.array(workflowSchema).default([]),
   teamFile: z.string().nullable().default(null),
-  repositorySettings: z.array(z.object({ projectId: z.string(), linkPaths: z.array(z.string()) })).default([]),
+  repositorySettings: z
+    .array(
+      z.object({
+        projectId: z.string(),
+        linkPaths: z.array(z.string()),
+        reviewRounds: z.number().default(3),
+        landing: z.enum(["local", "pr", "pr-auto-merge"]).default("local"),
+        targetBranch: z.string().nullable().default(null),
+        mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
+      }),
+    )
+    .default([]),
   issueSources: z
     .array(
       z.object({

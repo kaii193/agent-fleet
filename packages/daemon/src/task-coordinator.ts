@@ -1,9 +1,10 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, TaskMode, TaskPriority, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
+import { branchNameFor, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -18,6 +19,26 @@ export interface TaskRunSpec {
   extraDirs: string[];
   instructions: string | null;
   goalRounds: number | null;
+  reuseRunId: string | null;
+}
+
+export interface LandingRequest {
+  branch: string;
+  title: string;
+  bodyFile: string;
+  isAutoMergeAllowed: boolean;
+}
+
+export interface LandingOutcome {
+  prUrl: string | null;
+  autoMerge: boolean;
+  state: TaskLanding["state"];
+  note: string | null;
+}
+
+export interface CheckEvidence {
+  command: string;
+  result: string;
 }
 
 export interface TaskDraft {
@@ -42,6 +63,11 @@ export interface TaskHost {
   workflowFor(task: Task, risk: TaskRisk): Workflow;
   describeDevelopersFor(projectId: string): string;
   finalMessageOf(runId: string): Promise<string>;
+  maxReviewRounds(projectId: string): number;
+  checkEvidenceOf(runId: string): Promise<CheckEvidence[]>;
+  landsByPullRequest(projectId: string): boolean;
+  landRun(runId: string, request: LandingRequest): Promise<LandingOutcome>;
+  pullRequestState(projectId: string, prUrl: string): Promise<PullRequestState>;
   devAgentFor(projectId: string): AgentProfile | undefined;
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
@@ -62,6 +88,7 @@ const MAX_DESCRIPTION_LENGTH = 20_000;
 const PLAN_FILE = "plan.md";
 const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
+const PROOF_FILE = "proof.md";
 const DIFF_DIRECTORY = "diffs";
 const DEFAULT_GOAL_ROUNDS = 9;
 const DEFAULT_RISK: TaskRisk = "medium";
@@ -96,6 +123,11 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   }
   if (ownSkills.length > 0) {
     lines.push(`Your skills are: ${ownSkills.join(", ")}. Before doing the work, invoke the skill that fits this step with the Skill tool and follow it; the paths and rules in this prompt override the skill's defaults.`);
+  }
+  if (agent.commandAllowlist.length > 0) {
+    lines.push(
+      `The only shell commands you may run are: ${agent.commandAllowlist.map((command) => `\`${command}\``).join(", ")}. Run them exactly as written from the current directory (you may append arguments). Do not prefix them with cd and do not chain them with && or ;, or they will be refused.`,
+    );
   }
   if (agent.instructions) lines.push(`Instructions for you as ${agent.name}:\n${agent.instructions}`);
   return lines.join("\n");
@@ -151,6 +183,10 @@ export class TaskCoordinator {
       source: input.source,
       checkRunId: null,
       readinessNote: null,
+      reviewRound: 0,
+      fixRunIds: [],
+      commitTitle: null,
+      landings: [],
       planRunIds: [],
       planPath: null,
       repoOrder: [],
@@ -220,9 +256,11 @@ export class TaskCoordinator {
       describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
       "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
-      "End your reply with exactly these three lines:",
+      "Also read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING) and write the commit and PR title in the format they require.",
+      "End your reply with exactly these four lines:",
       "Readiness: ready | needs-input",
       "Risk: low | medium | high",
+      "Commit: <type>(<scope>): <imperative description, lowercase, under 72 characters>",
       "Reasons: <one line; when needs-input, say exactly what the task author must add>",
     ].join("\n");
     const run = await this.host.startTaskRun({
@@ -233,6 +271,7 @@ export class TaskCoordinator {
       prompt,
       instructions: null,
       goalRounds: null,
+      reuseRunId: null,
       extraDirs: [this.taskDirectory(taskId)],
     });
     this.update(taskId, { stage: "checking", checkRunId: run.id });
@@ -248,7 +287,7 @@ export class TaskCoordinator {
       return;
     }
     const task = this.requireTask(taskId);
-    this.update(taskId, { checkRunId: null, readinessNote: verdict.reasons || null });
+    this.update(taskId, { checkRunId: null, readinessNote: verdict.reasons || null, commitTitle: verdict.commitTitle });
     await this.begin(taskId, task.risk ?? verdict.risk ?? DEFAULT_RISK);
   }
 
@@ -283,7 +322,11 @@ export class TaskCoordinator {
 
   async getDocuments(taskId: string): Promise<TaskDocuments> {
     const task = this.requireTask(taskId);
-    return { plan: await this.readDocument(task.planPath), review: await this.readDocument(task.reviewPath) };
+    return {
+      plan: await this.readDocument(task.planPath),
+      review: await this.readDocument(task.reviewPath),
+      proof: await this.readDocument(join(this.taskDirectory(taskId), PROOF_FILE)),
+    };
   }
 
   async onRunFinished(run: Run): Promise<void> {
@@ -306,6 +349,10 @@ export class TaskCoordinator {
       const project = this.host.requireProject(run.projectId);
       this.fail(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
       await this.host.persist();
+      return;
+    }
+    if (run.role === "dev" && task.fixRunIds.includes(run.id)) {
+      await this.continueFixRound(task.id);
       return;
     }
     if (run.role === "dev") await this.continueDevelopment(task.id);
@@ -378,6 +425,7 @@ export class TaskCoordinator {
       prompt,
       instructions: null,
       goalRounds: null,
+      reuseRunId: null,
       extraDirs: [directory, ...others.map((project) => project.repoPath)],
     });
     this.update(taskId, { stage: "planning", planRunIds: [...task.planRunIds, run.id], planPath: null, repoOrder: [] });
@@ -468,6 +516,7 @@ export class TaskCoordinator {
         prompt: goal ? `/goal ${goal}` : instructions,
         instructions: goal ? `${instructions}\n${GOAL_VERDICT_INSTRUCTION}` : null,
         goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
+        reuseRunId: null,
         extraDirs: [directory, ...earlierWorktrees],
       });
       startedIds.push(run.id);
@@ -518,7 +567,7 @@ export class TaskCoordinator {
       "Do not change any code. You run unattended: never ask questions.",
     ].join("\n");
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
-    const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, extraDirs: [directory, ...devWorktrees] });
+    const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
     this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null, reviewVerdict: null });
     await this.host.persist();
   }
@@ -532,15 +581,149 @@ export class TaskCoordinator {
       await this.finishStep(taskId);
       return;
     }
-    this.update(taskId, { stage: "awaiting-approval" });
+    const task = this.requireTask(taskId);
+    const limit = this.host.maxReviewRounds(task.homeProjectId);
+    if (task.reviewRound + 1 >= limit) {
+      this.fail(taskId, `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
+      await this.host.persist();
+      return;
+    }
+    await this.startFixRound(taskId, reviewPath);
+  }
+
+  private async startFixRound(taskId: string, reviewPath: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const devStep = task.steps.find((step) => step.role === "dev");
+    if (!devStep) throw new TaskError(`Task ${taskId} has no Develop step to send the review back to`);
+    const stepAgent = this.host.requireAgent(devStep.agentId);
+    const directory = this.taskDirectory(taskId);
+    const replacements = new Map<string, string>();
+    for (const previousId of task.devRunIds) {
+      const previous = this.host.requireRun(previousId);
+      const project = this.host.requireProject(previous.projectId);
+      const agent = this.host.devAgentFor(project.id) ?? stepAgent;
+      const goal = this.goalFor(task, project);
+      const instructions = [
+        `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}, round ${task.reviewRound + 2}.`,
+        `A reviewer found problems. Their report is ${reviewPath}: fix every Important finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories.`,
+        "Your earlier work is already in this worktree; build on it rather than starting over.",
+        describeAgent(agent, this.host.sharedSkillsOf(project.id)),
+        "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
+      ].join("\n");
+      const run = await this.host.startTaskRun({
+        taskId,
+        role: "dev",
+        projectId: project.id,
+        agentId: agent.id,
+        prompt: goal ? `/goal ${goal}` : instructions,
+        instructions: goal ? `${instructions}\n${GOAL_VERDICT_INSTRUCTION}` : null,
+        goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
+        reuseRunId: previousId,
+        extraDirs: [directory],
+      });
+      replacements.set(previousId, run.id);
+    }
+    this.update(taskId, {
+      stage: "developing",
+      reviewRound: task.reviewRound + 1,
+      devRunIds: task.devRunIds.map((runId) => replacements.get(runId) ?? runId),
+      fixRunIds: [...replacements.values()],
+    });
+    await this.host.persist();
+  }
+
+  private async continueFixRound(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (!task.fixRunIds.every((runId) => this.host.requireRun(runId).status === "succeeded")) return;
+    this.update(taskId, { fixRunIds: [] });
+    await this.startReview(taskId);
+  }
+
+  private async writeProof(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const lines = [`# Proof: ${task.title}`, "", `Workflow: ${task.workflowName} · risk: ${task.risk ?? "unknown"} · review rounds: ${task.reviewRound + 1}`, ""];
+    lines.push("## Goal", "", task.goal ? task.goal.condition : "No explicit goal; the developers looped on the plan's acceptance criteria.", "");
+    for (const runId of task.devRunIds) {
+      const run = this.host.requireRun(runId);
+      const project = this.host.requireProject(run.projectId);
+      lines.push(`## ${project.name}`, "");
+      lines.push(`- Goal: ${run.goalOutcome ?? "not checked"} (${run.goalFeedbackCount} failed check round(s))`);
+      if (run.goalFeedback && run.goalOutcome !== "met") lines.push(`- Last check: ${run.goalFeedback}`);
+      const evidence = await this.host.checkEvidenceOf(runId);
+      if (evidence.length > 0) {
+        lines.push("- Checks run in the last round:");
+        for (const item of evidence) lines.push(`  - \`${item.command}\` → ${item.result.replace(/\s+/g, " ").trim() || "(no output)"}`);
+      }
+      lines.push("");
+    }
+    lines.push("## Review", "", `Verdict: ${task.reviewVerdict ?? "no review step"}${task.reviewPath ? ` · report: ${task.reviewPath}` : ""}`, "");
+    await writeFile(join(this.taskDirectory(taskId), PROOF_FILE), `${lines.join("\n")}\n`, "utf8");
+  }
+
+  async checkLandings(): Promise<void> {
+    for (const task of this.listTasks().filter((candidate) => candidate.stage === "landing")) {
+      const landings = await Promise.all(
+        task.landings.map(async (landing): Promise<TaskLanding> => {
+          if (landing.state !== "open" || !landing.prUrl) return landing;
+          const state = await this.host.pullRequestState(landing.projectId, landing.prUrl).catch((error: unknown) => {
+            this.host.reportError(`Checking ${landing.prUrl} failed`, error);
+            return "OPEN" as const;
+          });
+          return state === "OPEN" ? landing : { ...landing, state: state === "MERGED" ? "merged" : "closed" };
+        }),
+      );
+      this.update(task.id, { landings });
+      const closed = landings.find((landing) => landing.state === "closed");
+      if (closed) this.fail(task.id, `The pull request ${closed.prUrl} was closed without merging`);
+      else if (landings.every((landing) => landing.state !== "open")) await this.finishLanding(task.id);
+    }
+    await this.host.persist();
+  }
+
+  private async land(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const title = task.commitTitle ?? fallbackCommitTitle(task.title);
+    const branch = branchNameFor(title, task.title, task.id);
+    const bodyFile = join(this.taskDirectory(taskId), PROOF_FILE);
+    const landings: TaskLanding[] = [];
+    for (const runId of task.devRunIds) {
+      const run = this.host.requireRun(runId);
+      if (!this.host.landsByPullRequest(run.projectId)) continue;
+      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" });
+      landings.push({ projectId: run.projectId, branch, ...outcome });
+    }
+    this.update(taskId, { stage: "landing", landings });
+    await this.host.persist();
+    if (landings.every((landing) => landing.state !== "open")) await this.finishLanding(taskId);
+  }
+
+  private async finishLanding(taskId: string): Promise<void> {
+    this.update(taskId, { stage: "done" });
+    for (const runId of this.requireTask(taskId).devRunIds) await this.host.removeRunWorktree(runId);
+    await this.removeHelperWorktrees(taskId);
     await this.host.persist();
   }
 
   private async complete(taskId: string): Promise<void> {
+    await this.writeProof(taskId);
+    const task = this.requireTask(taskId);
+    const pullRequestRuns = task.devRunIds.filter((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
+    if (pullRequestRuns.length > 0) {
+      try {
+        await this.land(taskId);
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        this.fail(taskId, `Landing failed: ${error.message}`);
+        await this.host.persist();
+      }
+      for (const runId of task.devRunIds.filter((candidate) => !pullRequestRuns.includes(candidate))) {
+        await this.host.gatherTaskRun(runId).catch((error: unknown) => this.host.reportError(`Gathering dev run ${runId} of task ${taskId} failed`, error));
+      }
+      return;
+    }
     this.update(taskId, { stage: "done" });
     await this.host.persist();
 
-    const task = this.requireTask(taskId);
     for (const runId of task.devRunIds) {
       await this.host.gatherTaskRun(runId).catch((error: unknown) => this.host.reportError(`Gathering dev run ${runId} of task ${taskId} failed`, error));
     }

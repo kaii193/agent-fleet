@@ -31,7 +31,9 @@ import type { RunLog } from "./run-log.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
-import { TaskError } from "./task-coordinator.ts";
+import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
+import { LandingError, type LandingGit } from "./task-landing.ts";
+import { runGit } from "./git.ts";
 import { prepareRunWorktree, WorktreePrepError } from "./worktree-prep.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -64,6 +66,7 @@ export interface OrchestratorDependencies {
   issuePollMinutes: number;
   prepareWorktree: typeof prepareRunWorktree;
   schedulerIntervalMs: number;
+  landingGit: LandingGit;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
   tasksRoot: string;
@@ -96,6 +99,9 @@ const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
+const DEFAULT_REVIEW_ROUNDS = 3;
+const DEFAULT_TARGET_BRANCH = "main";
+const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
 const TEAM_FILE_POLL_MS = 2000;
 const DEFAULT_RISK_WORKFLOW_IDS: Record<TaskRisk, string> = { low: "quick", medium: "standard", high: "high-risk" };
 const MAX_TASK_TITLE_LENGTH = 200;
@@ -397,7 +403,10 @@ export class RunOrchestrator {
   }
 
   pumpTasks(): void {
-    this.pumping = this.pumping.then(() => this.startWaitingTasks()).catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
+    this.pumping = this.pumping
+      .then(() => this.taskCoordinator.checkLandings())
+      .then(() => this.startWaitingTasks())
+      .catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
   }
 
   private async startWaitingTasks(): Promise<void> {
@@ -426,6 +435,45 @@ export class RunOrchestrator {
         return `- ${project.name}: ${developer.name}; allowed commands: ${commands}`;
       })
       .join("\n");
+  }
+
+  private landsByPullRequest(projectId: string): boolean {
+    const landing = this.repositorySettings.get(projectId)?.landing ?? "local";
+    return landing !== "local";
+  }
+
+  private async landRun(runId: string, request: LandingRequest): Promise<LandingOutcome> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const settings = this.repositorySettings.get(project.id);
+    if (!run.worktreePath || !run.baseCommit) throw new LandingError(`Run ${runId} has no worktree to land`);
+    const hasChanges = await this.deps.landingGit.commitAll(run.worktreePath, request.title, run.baseCommit);
+    if (!hasChanges) return { prUrl: null, autoMerge: false, state: "local", note: "No changes to land" };
+    await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
+    const base = settings?.targetBranch ?? DEFAULT_TARGET_BRANCH;
+    const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile });
+    const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed;
+    if (!wantsAutoMerge) {
+      const note = settings?.landing === "pr-auto-merge" ? "High risk: waiting for a person to merge" : "Waiting for a person to merge";
+      return { prUrl, autoMerge: false, state: "open", note };
+    }
+    try {
+      await this.deps.landingGit.enableAutoMerge(project.repoPath, prUrl, settings.mergeMethod);
+      return { prUrl, autoMerge: true, state: "open", note: "Merges by itself once CI passes" };
+    } catch (error) {
+      if (!(error instanceof LandingError)) throw error;
+      return { prUrl, autoMerge: false, state: "open", note: `Auto-merge could not be turned on: ${error.message}` };
+    }
+  }
+
+  private async checkEvidenceOf(runId: string): Promise<CheckEvidence[]> {
+    const events = await this.deps.runLog.read(runId);
+    const results = new Map(events.flatMap((event) => (event.kind === "tool-result" ? [[event.toolUseId, event.summary] as const] : [])));
+    return events.flatMap((event) => {
+      if (event.kind !== "tool-call" || event.toolName !== "Bash") return [];
+      const command = SHELL_COMMAND_PATTERN.exec(event.inputSummary)?.[1]?.replace(/\\(["\\])/g, "$1");
+      return command ? [{ command, result: results.get(event.toolUseId) ?? "" }] : [];
+    });
   }
 
   private async finalMessageOf(runId: string): Promise<string> {
@@ -462,6 +510,11 @@ export class RunOrchestrator {
       workflowFor: (task, risk) => this.workflowForTask(task, risk),
       describeDevelopersFor: (projectId) => this.describeDevelopersFor(projectId),
       finalMessageOf: (runId) => this.finalMessageOf(runId),
+      maxReviewRounds: (projectId) => this.repositorySettings.get(projectId)?.reviewRounds ?? DEFAULT_REVIEW_ROUNDS,
+      checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
+      landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
+      landRun: (runId, request) => this.landRun(runId, request),
+      pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
@@ -492,11 +545,14 @@ export class RunOrchestrator {
     const workspace = findWorkspaceOfProject(this.workspaces, spec.projectId);
     if (workspace) await this.deps.contextFiles.assertWorkspaceContextReady(workspace);
     const id = this.deps.createId();
+    const reused = spec.reuseRunId ? this.requireRun(spec.reuseRunId) : null;
+    if (reused) this.updateRun(reused.id, { worktreePath: null });
     const run = createRunRecord({
       id,
       projectId: spec.projectId,
       prompt: spec.prompt,
-      worktreeName: `${spec.role}-${id}`,
+      worktreeName: reused?.worktreeName ?? `${spec.role}-${id}`,
+      baseCommit: reused?.baseCommit ?? null,
       createdAt: this.deps.now().toISOString(),
       taskId: spec.taskId,
       agentId: spec.agentId,
@@ -857,7 +913,13 @@ export class RunOrchestrator {
   private async executeRun(runId: string): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
-    if (!run.baseCommit) this.updateRun(runId, { baseCommit: await this.deps.git.readHeadCommit(project.repoPath) });
+    const settings = this.repositorySettings.get(project.id);
+    const usesPullRequests = Boolean(run.taskId) && !run.resolvesRunId && (settings?.landing ?? "local") !== "local";
+    if (!run.baseCommit && usesPullRequests) {
+      const baseRef = await this.deps.landingGit.fetchTarget(project.repoPath, settings?.targetBranch ?? DEFAULT_TARGET_BRANCH);
+      this.updateRun(runId, { baseCommit: (await runGit(["rev-parse", baseRef], project.repoPath)).trim() });
+    }
+    if (!this.requireRun(runId).baseCommit) this.updateRun(runId, { baseCommit: await this.deps.git.readHeadCommit(project.repoPath) });
 
     const active = this.requireActiveRun(runId);
     if (active.isStopRequested) {
@@ -870,10 +932,11 @@ export class RunOrchestrator {
     const model = profile?.model ?? agent.model;
     const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
-    const linkPaths = this.repositorySettings.get(project.id)?.linkPaths ?? [];
-    if (linkPaths.length > 0 && !run.resolvesRunId) {
+    const linkPaths = settings?.linkPaths ?? [];
+    if ((linkPaths.length > 0 || usesPullRequests) && !run.resolvesRunId) {
       try {
-        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths);
+        const baseRef = usesPullRequests ? (this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
+        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef);
       } catch (error) {
         if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
         throw error;

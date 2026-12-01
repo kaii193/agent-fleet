@@ -12,6 +12,7 @@ export type TaskStage =
   | "awaiting-approval"
   | "developing"
   | "reviewing"
+  | "landing"
   | "done"
   | "failed"
   | "rejected";
@@ -92,6 +93,10 @@ export interface Task {
   mode: TaskMode;
   checkRunId: string | null;
   readinessNote: string | null;
+  reviewRound: number;
+  fixRunIds: string[];
+  commitTitle: string | null;
+  landings: TaskLanding[];
   planRunIds: string[];
   planPath: string | null;
   repoOrder: string[][];
@@ -126,9 +131,26 @@ export interface Workspace {
   contextPath: string | null;
 }
 
+export type LandingMode = "local" | "pr" | "pr-auto-merge";
+
+export type MergeMethod = "squash" | "merge" | "rebase";
+
 export interface RepositorySettings {
   projectId: string;
   linkPaths: string[];
+  reviewRounds: number;
+  landing: LandingMode;
+  targetBranch: string | null;
+  mergeMethod: MergeMethod;
+}
+
+export interface TaskLanding {
+  projectId: string;
+  branch: string;
+  prUrl: string | null;
+  autoMerge: boolean;
+  state: "local" | "open" | "merged" | "closed";
+  note: string | null;
 }
 
 export interface TeamFileStatus {

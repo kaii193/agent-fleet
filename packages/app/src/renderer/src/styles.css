@@ -1998,3 +1998,33 @@ button.skill-option:hover {
 .agent-chip.role-adhoc {
   border-color: var(--role-accent);
 }
+
+.pips {
+  align-items: center;
+}
+
+.pip-agents {
+  display: inline-flex;
+  gap: 2px;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.pip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.pip-dot-failed {
+  background: var(--failed);
+}
+
+.pip-dot-queued {
+  border: 2px solid var(--queued);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pip-agents {
+    animation: none;
+  }
+}

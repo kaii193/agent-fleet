@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import type { Run } from "@agent-fleet/shared";
 import type { BoardFilter } from "../app-state";
 import { countRunsByStatus, type WorkspaceGroup } from "../console-model";
+import { ClaudeMark } from "./ActiveAgents";
 import { Logo } from "./Logo";
 
 interface WorkspaceRailProps {
@@ -13,26 +14,22 @@ interface WorkspaceRailProps {
   onCreateWorkspace: (name: string, rootPath: string) => Promise<void>;
 }
 
+const MAX_AGENT_MARKS = 3;
+
 function RunPips({ runs }: { runs: readonly Run[] }) {
   const counts = countRunsByStatus(runs);
   const needsAttention = counts.failed + counts.interrupted;
   return (
     <span className="pips">
-      {needsAttention > 0 && (
-        <span className="pip pip-failed" title={`${needsAttention} run(s) failed or were interrupted`}>
-          {needsAttention}
-        </span>
-      )}
       {counts.running > 0 && (
-        <span className="pip pip-running" title={`${counts.running} agent(s) working now`}>
-          {counts.running}
+        <span className="pip-agents" title={`${counts.running} agent(s) working now`} data-testid="rail-running">
+          {Array.from({ length: Math.min(counts.running, MAX_AGENT_MARKS) }, (_, index) => (
+            <ClaudeMark key={index} size={12} />
+          ))}
         </span>
       )}
-      {counts.queued > 0 && (
-        <span className="pip pip-queued" title={`${counts.queued} run(s) waiting for a slot`}>
-          {counts.queued}
-        </span>
-      )}
+      {counts.queued > 0 && <span className="pip-dot pip-dot-queued" title={`${counts.queued} run(s) waiting for a slot`} />}
+      {needsAttention > 0 && <span className="pip-dot pip-dot-failed" title={`${needsAttention} run(s) failed or were interrupted`} />}
     </span>
   );
 }

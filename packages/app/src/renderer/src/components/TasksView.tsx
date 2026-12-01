@@ -1,7 +1,10 @@
 import { useState, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
+import type { ActiveAgent } from "../active-agents";
+import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
+  activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
   tasks: readonly Task[];
   projects: readonly Project[];
   selectedTaskId: string | null;
@@ -89,6 +92,7 @@ interface TaskCardProps {
   task: Task;
   repositoryName: string;
   waitsFor: readonly string[];
+  workingAgents: readonly ActiveAgent[];
   showsStage: boolean;
   isSelected: boolean;
   isDraggable: boolean;
@@ -97,7 +101,7 @@ interface TaskCardProps {
   onDragEnd: () => void;
 }
 
-function TaskCard({ task, repositoryName, waitsFor, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
+function TaskCard({ task, repositoryName, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
   const progress = describeProgress(task);
   const { text, reference } = splitTitle(task.title);
   return (
@@ -123,12 +127,19 @@ function TaskCard({ task, repositoryName, waitsFor, showsStage, isSelected, isDr
       </strong>
       {progress && <span className={task.stage === "failed" || task.stage === "needs-input" ? "task-card-note attention clamp-2" : "task-card-note clamp-2"}>{progress}</span>}
       {waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
+      {workingAgents.length > 0 && (
+        <span className="task-card-agents">
+          {workingAgents.map((agent) => (
+            <AgentChip key={agent.runId} agent={agent} />
+          ))}
+        </span>
+      )}
       <span className="task-card-repo">{repositoryName}</span>
     </button>
   );
 }
 
-export function TasksView({ tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask }: TasksViewProps) {
+export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask }: TasksViewProps) {
   const [dragged, setDragged] = useState<Task | null>(null);
   const dropTargetFor = (task: Task | null) => (task ? DROP_TARGETS[task.stage] : undefined);
   const acceptsDrop = (lane: LaneKey) => dropTargetFor(dragged)?.lane === lane;
@@ -190,6 +201,7 @@ export function TasksView({ tasks, projects, selectedTaskId, onSelectTask, onSta
                   task={task}
                   repositoryName={projectName(task.homeProjectId)}
                   waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
+                  workingAgents={activeAgentsByTask.get(task.id) ?? []}
                   showsStage={lane.stages.length > 1}
                   isSelected={task.id === selectedTaskId}
                   isDraggable={Boolean(DROP_TARGETS[task.stage])}

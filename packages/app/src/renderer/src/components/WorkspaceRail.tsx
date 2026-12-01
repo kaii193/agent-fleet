@@ -18,9 +18,21 @@ function RunPips({ runs }: { runs: readonly Run[] }) {
   const needsAttention = counts.failed + counts.interrupted;
   return (
     <span className="pips">
-      {needsAttention > 0 && <span className="pip pip-failed">{needsAttention}</span>}
-      {counts.running > 0 && <span className="pip pip-running">{counts.running}</span>}
-      {counts.queued > 0 && <span className="pip pip-queued">{counts.queued}</span>}
+      {needsAttention > 0 && (
+        <span className="pip pip-failed" title={`${needsAttention} run(s) failed or were interrupted`}>
+          {needsAttention}
+        </span>
+      )}
+      {counts.running > 0 && (
+        <span className="pip pip-running" title={`${counts.running} agent(s) working now`}>
+          {counts.running}
+        </span>
+      )}
+      {counts.queued > 0 && (
+        <span className="pip pip-queued" title={`${counts.queued} run(s) waiting for a slot`}>
+          {counts.queued}
+        </span>
+      )}
     </span>
   );
 }

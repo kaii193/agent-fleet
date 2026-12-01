@@ -1891,3 +1891,110 @@ button.skill-option:hover {
 .task-card[draggable="true"]:active {
   cursor: grabbing;
 }
+
+.claude-mark {
+  flex: none;
+  stroke: #d97757;
+}
+
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.task-card-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.active-agents {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.active-agents-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.active-agents-empty {
+  margin: 0;
+  font-size: 13px;
+}
+
+.active-agent {
+  display: grid;
+  grid-template-columns: auto minmax(150px, 220px) 1fr;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  text-align: left;
+  border-left: 3px solid var(--role-accent, var(--line));
+}
+
+.active-agent-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #d97757 14%, transparent);
+}
+
+.active-agent-who,
+.active-agent-what {
+  display: grid;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.clamp-1 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.role-supervise {
+  --role-accent: var(--queued);
+}
+
+.role-plan {
+  --role-accent: #9b7bff;
+}
+
+.role-dev,
+.role-adhoc {
+  --role-accent: var(--running);
+}
+
+.role-review {
+  --role-accent: var(--done);
+}
+
+.role-resolve {
+  --role-accent: var(--attention);
+}
+
+.agent-chip.role-plan,
+.agent-chip.role-dev,
+.agent-chip.role-review,
+.agent-chip.role-supervise,
+.agent-chip.role-resolve,
+.agent-chip.role-adhoc {
+  border-color: var(--role-accent);
+}

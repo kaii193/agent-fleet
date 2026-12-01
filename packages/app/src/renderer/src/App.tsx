@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
-import type { DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
+import type { AgentProfile, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
@@ -14,6 +14,8 @@ import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
 import { holdGroupFor, startGroupFor } from "./task-groups";
 import { readSavedView, saveView } from "./view-memory";
+import { groupByTask, listActiveAgents } from "./active-agents";
+import { ActiveAgents } from "./components/ActiveAgents";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
@@ -66,6 +68,7 @@ async function fetchWorkspaces(): Promise<AppAction> {
 export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view) }));
   const [refreshCount, setRefreshCount] = useState(0);
+  const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
 
   useEffect(() => saveView(state.view), [state.view]);
   const [isNewRunOpen, setIsNewRunOpen] = useState(false);
@@ -100,6 +103,7 @@ export function App() {
     callDaemon("listTasks", {})
       .then((tasks) => dispatch({ type: "tasks-loaded", tasks }))
       .catch(reportError);
+    callDaemon("listAgents", {}).then(setAgentProfiles, reportError);
   }, [reportError]);
 
   const refreshAll = () => {
@@ -262,6 +266,7 @@ export function App() {
   const unassignedProjects = allGroups.find((group) => group.workspace === null)?.members.map((member) => member.project) ?? [];
   const runningEverywhere = state.runs.filter((run) => run.status === "running").length;
   const selectedRun = state.runs.find((run) => run.id === state.selectedRunId);
+  const activeAgents = listActiveAgents(state.runs, agentProfiles, state.projects, state.tasks, state.daemonInfo);
   const editingWorkspace = state.workspaces.find((workspace) => workspace.id === state.editingContextWorkspaceId);
   const preferredProjectId = visibleGroups.length === 1 && visibleGroups[0]?.members.length === 1 ? (visibleGroups[0].members[0]?.project.id ?? null) : null;
   const title = describeBoardTitle(state.filter, visibleGroups);
@@ -366,7 +371,9 @@ export function App() {
             ) : state.view === "tasks" ? (
               <>
                 <SweepPanel key={refreshCount} onError={reportError} />
+                <ActiveAgents agents={activeAgents} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} />
                 <TasksView
+                  activeAgentsByTask={groupByTask(activeAgents)}
                   tasks={visibleTasks}
                   projects={state.projects}
                   selectedTaskId={state.selectedTaskId}

@@ -346,7 +346,7 @@ export const TOOLS: readonly McpTool[] = [
     name: "get_sweep_report",
     title: "Get the latest Agent Fleet sweep",
     description:
-      "Show the latest sweep, which the daemon runs every 30 minutes: runs it stopped for being stuck, tasks it retried, tasks blocked by a failed dependency, tasks waiting for a person, and pull requests that are old or have failing checks. Read this first when reporting fleet status.",
+      "Show the latest sweep, which the daemon runs every few minutes (the schedule field says how often): runs it stopped for being stuck, tasks it retried, tasks blocked by a failed dependency, tasks waiting for a person, and pull requests that are old or have failing checks. Read this first when reporting fleet status.",
     input: z.object({}),
     async run(_args, daemon) {
       const [report, info] = await Promise.all([daemon("getSweepReport", {}), daemon("getDaemonInfo", {})]);

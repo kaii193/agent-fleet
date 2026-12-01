@@ -85,7 +85,7 @@ Agent dev chỉ chạy được các lệnh trong `allowedCommands` của nó. *
 | gofind-method | `method-dev` | `node tools/validate-skills.js` |
 | gofind-brd | `brd-writer` | (không có, goal phải kiểm được bằng cách đọc file) |
 
-### Sweep: đợt quét mỗi 30 phút
+### Sweep: đợt quét mỗi 5 phút
 
 Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn tiền:
 
@@ -205,7 +205,7 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 | `AGENT_FLEET_MAX_BUDGET_USD` | 2 | Trần chi phí mỗi run |
 | `AGENT_FLEET_MAX_TURNS` | 30 | Số lượt tối đa mỗi run |
 | `AGENT_FLEET_MODEL` | (model của agent) | Model mặc định khi agent không chỉ định |
-| `AGENT_FLEET_SWEEP_MINUTES` | 30 | Chu kỳ sweep; 0 để tắt |
+| `AGENT_FLEET_SWEEP_MINUTES` | 5 | Chu kỳ sweep; 0 để tắt |
 | `AGENT_FLEET_STUCK_MINUTES` | 20 | Không có hoạt động bao lâu thì coi là treo |
 | `AGENT_FLEET_ISSUE_POLL_MINUTES` | 5 | Chu kỳ đọc GitHub issue; 0 để tắt |
 | `AGENT_FLEET_DATA_DIR` | `%LOCALAPPDATA%\agent-fleet` | Nơi lưu trạng thái, log, báo cáo |

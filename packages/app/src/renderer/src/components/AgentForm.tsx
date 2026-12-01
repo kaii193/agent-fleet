@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { AgentProfile, AgentRole, Project, SkillSummary } from "@agent-fleet/shared";
+import { MODEL_OPTIONS } from "./models";
 import { SkillPicker } from "./SkillPicker";
 
 export interface AgentFormValues {
@@ -21,6 +22,8 @@ interface AgentFormProps {
 }
 
 const AGENT_ROLES: readonly AgentRole[] = ["plan", "dev", "review"];
+const DEFAULT_MODEL_CHOICE = "";
+const CUSTOM_MODEL_CHOICE = "custom";
 
 const ROLE_HINTS: Record<AgentRole, string> = {
   plan: "Plan — reads the repositories and writes the plan. Cannot change code.",
@@ -31,7 +34,11 @@ const ROLE_HINTS: Record<AgentRole, string> = {
 export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: AgentFormProps) {
   const [name, setName] = useState(agent?.name ?? "");
   const [role, setRole] = useState<AgentRole>(agent?.role ?? "dev");
-  const [model, setModel] = useState(agent?.model ?? "");
+  const initialModel = agent?.model ?? "";
+  const isKnownModel = initialModel === "" || MODEL_OPTIONS.some((option) => option.alias === initialModel);
+  const [modelChoice, setModelChoice] = useState(isKnownModel ? initialModel : CUSTOM_MODEL_CHOICE);
+  const [customModel, setCustomModel] = useState(isKnownModel ? "" : initialModel);
+  const model = modelChoice === CUSTOM_MODEL_CHOICE ? customModel : modelChoice;
   const [chosenSkills, setChosenSkills] = useState<string[]>(agent?.skills ?? []);
   const [projectIds, setProjectIds] = useState<string[]>(agent?.projectIds ?? []);
   const [instructions, setInstructions] = useState(agent?.instructions ?? "");
@@ -84,7 +91,24 @@ export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: Agent
         </>
       )}
       <label htmlFor="agent-model">Model</label>
-      <input id="agent-model" placeholder="blank = daemon default (e.g. sonnet, opus)" value={model} onChange={(event) => setModel(event.target.value)} />
+      <select id="agent-model" data-testid="agent-model-select" value={modelChoice} onChange={(event) => setModelChoice(event.target.value)}>
+        <option value={DEFAULT_MODEL_CHOICE}>Daemon default</option>
+        {MODEL_OPTIONS.map((option) => (
+          <option key={option.alias} value={option.alias}>
+            {option.label} ({option.hint})
+          </option>
+        ))}
+        <option value={CUSTOM_MODEL_CHOICE}>Custom model name…</option>
+      </select>
+      {modelChoice === CUSTOM_MODEL_CHOICE && (
+        <input
+          aria-label="Custom model name"
+          data-testid="agent-model-custom"
+          placeholder="e.g. claude-opus-5-5"
+          value={customModel}
+          onChange={(event) => setCustomModel(event.target.value)}
+        />
+      )}
       <SkillPicker id="agent-skill-filter" label="Own skills (workspace shared skills are added automatically)" skills={skills} chosen={chosenSkills} onChange={setChosenSkills} />
       <label htmlFor="agent-commands">
         Allowed commands <span className="muted">(one per line, e.g. pnpm test; the agent may run these and add arguments, nothing else)</span>

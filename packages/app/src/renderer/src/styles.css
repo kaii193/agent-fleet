@@ -1636,3 +1636,7 @@ button.skill-option:hover {
   color: var(--running);
   border-color: var(--running);
 }
+
+.new-run textarea[rows="2"] {
+  min-height: 0;
+}

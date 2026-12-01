@@ -4,6 +4,7 @@ import { callDaemon } from "../daemon-api";
 import { AgentForm, type AgentFormValues } from "./AgentForm";
 import { IssueSourceForm, type IssueSourceValues } from "./IssueSourceForm";
 import { Modal } from "./Modal";
+import { describeModel } from "./models";
 import { SharedSkillsForm } from "./SharedSkillsForm";
 import { WorkflowForm, type WorkflowFormValues } from "./WorkflowForm";
 
@@ -116,7 +117,7 @@ export function TeamView({ onError }: TeamViewProps) {
             <span className="team-card-top">
               <span className={`role-tag role-${agent.role}`}>{ROLE_LABELS[agent.role]}</span>
               <strong>{agent.name}</strong>
-              {agent.model && <span className="muted">{agent.model}</span>}
+              <span className="muted">{describeModel(agent.model)}</span>
             </span>
             <span className="chips">
               <Chips items={agent.projectIds.map(projectName)} className="chip chip-repo" />

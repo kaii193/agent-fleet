@@ -111,6 +111,7 @@ export interface Task {
   isRetryable: boolean;
   retryCount: number;
   isChecked: boolean;
+  isHeld: boolean;
   createdAt: string;
   updatedAt: string;
 }

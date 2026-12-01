@@ -187,6 +187,10 @@ export class TaskCoordinator {
         this.update(task.id, { stage: "backlog", checkRunId: null, isChecked: false });
         continue;
       }
+      if (task.stage === "on-hold" && task.checkRunId && !["queued", "running"].includes(this.host.requireRun(task.checkRunId).status)) {
+        this.update(task.id, { checkRunId: null });
+        continue;
+      }
       const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
       const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
         .filter((runId) => runId.length > 0)
@@ -209,6 +213,7 @@ export class TaskCoordinator {
       stage: "on-hold",
       source: input.source,
       retryCount: 0,
+      isHeld: false,
       createdAt,
       updatedAt: createdAt,
     };
@@ -216,20 +221,26 @@ export class TaskCoordinator {
     this.host.notifyTask(task);
     await mkdir(this.taskDirectory(task.id), { recursive: true });
     await this.host.persist();
-    if (!hold) await this.enqueue(task.id);
+    this.update(task.id, { isHeld: hold });
+    await this.check(task.id);
     return this.requireTask(task.id);
   }
 
-  private async enqueue(taskId: string): Promise<void> {
+  private async check(taskId: string): Promise<void> {
     const supervisor = this.host.supervisorAgent();
-    this.update(taskId, { stage: "backlog", isChecked: !supervisor });
+    const restingStage = this.requireTask(taskId).isHeld ? "on-hold" : "backlog";
+    this.update(taskId, { stage: restingStage, isChecked: !supervisor, checkRunId: null });
     await this.host.persist();
     if (!supervisor) return;
     try {
       await this.startReadinessCheck(taskId, supervisor);
     } catch (error) {
-      this.host.reportError(`Could not check task ${taskId} yet; it is checked when its turn comes`, error);
+      this.host.reportError(`Could not check task ${taskId} yet; it is checked when it is started or its turn comes`, error);
     }
+  }
+
+  private isCheckRunning(task: Task): boolean {
+    return task.checkRunId !== null && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status);
   }
 
   async updateTask(taskId: string, draft: TaskDraft): Promise<Task> {
@@ -239,8 +250,8 @@ export class TaskCoordinator {
     if (task.stage === "backlog") this.assertNoHeldDependency(validated.dependsOn);
     const next = this.update(taskId, { ...validated, isChecked: false });
     await this.host.persist();
-    if (next.stage !== "backlog") return next;
-    await this.enqueue(taskId);
+    if (next.stage !== "backlog" && next.stage !== "on-hold") return next;
+    await this.check(taskId);
     return this.requireTask(taskId);
   }
 
@@ -254,7 +265,15 @@ export class TaskCoordinator {
     const members = [...group].map((taskId) => this.requireStage(taskId, "on-hold"));
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
-    for (const task of members) await this.enqueue(task.id);
+    for (const task of members) {
+      if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
+      else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
+      else {
+        this.update(task.id, { isHeld: false });
+        await this.check(task.id);
+      }
+    }
+    await this.host.persist();
     return members.map((task) => this.requireTask(task.id));
   }
 
@@ -265,7 +284,7 @@ export class TaskCoordinator {
       .filter((candidate) => candidate.stage === "backlog" && !group.has(candidate.id) && candidate.dependsOn.some((dependencyId) => group.has(dependencyId)))
       .map((candidate) => candidate.id);
     if (missing.length > 0) throw new TaskError(`Put these on hold too, because they depend on the tasks: ${this.titlesOf(missing)}`);
-    const held = members.map((task) => this.update(task.id, { stage: "on-hold", isChecked: false }));
+    const held = members.map((task) => this.update(task.id, { stage: "on-hold", isHeld: true }));
     await this.host.persist();
     return held;
   }
@@ -282,7 +301,7 @@ export class TaskCoordinator {
   async resubmit(taskId: string): Promise<Task> {
     this.requireStage(taskId, "needs-input");
     this.update(taskId, { readinessNote: null });
-    await this.enqueue(taskId);
+    await this.check(taskId);
     return this.requireTask(taskId);
   }
 
@@ -340,7 +359,7 @@ export class TaskCoordinator {
       reuseRunId: null,
       extraDirs: [this.taskDirectory(taskId)],
     });
-    this.update(taskId, { stage: "checking", checkRunId: run.id });
+    this.update(taskId, { stage: this.requireTask(taskId).isHeld ? "on-hold" : "checking", checkRunId: run.id });
     await this.host.persist();
   }
 
@@ -354,7 +373,7 @@ export class TaskCoordinator {
     }
     const task = this.requireTask(taskId);
     this.update(taskId, {
-      stage: "backlog",
+      stage: task.isHeld ? "on-hold" : "backlog",
       isChecked: true,
       checkRunId: null,
       risk: task.risk ?? verdict.risk ?? DEFAULT_RISK,
@@ -406,6 +425,10 @@ export class TaskCoordinator {
     if (!run.taskId) return;
     const task = this.tasks.get(run.taskId);
     if (!task) return;
+    if (run.role === "supervise" && task.checkRunId !== run.id) {
+      await this.host.removeRunWorktree(run.id);
+      return;
+    }
     const wasStoppedByPerson = run.status === "stopped";
     if (run.role === "supervise" && run.status !== "succeeded") {
       this.update(task.id, {
@@ -857,7 +880,7 @@ export class TaskCoordinator {
       .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && (task.stage === "failed" || task.stage === "needs-input"))
       .map((task) => {
         const attempt = task.retryCount + 1;
-        this.update(task.id, { ...FRESH_PROGRESS, stage: "backlog", retryCount: attempt });
+        this.update(task.id, { ...FRESH_PROGRESS, stage: task.isHeld ? "on-hold" : "backlog", retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });
     if (retried.length > 0) await this.host.persist();

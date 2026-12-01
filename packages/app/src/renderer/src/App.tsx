@@ -249,12 +249,19 @@ export function App() {
     runSafely(async () => {
       const question = `Delete ${taskIds.length} task(s) with their run logs, plans, reviews, proofs and leftover worktrees? Pull requests and issues on GitHub are not touched.`;
       if (!window.confirm(question)) return;
-      const refused: string[] = [];
-      for (const taskId of taskIds) {
-        await callDaemon("deleteTask", { taskId }).catch((error: unknown) => refused.push(error instanceof Error ? error.message : String(error)));
+      let remaining = [...taskIds];
+      let refused = new Map<string, string>();
+      for (let pass = 0; pass < taskIds.length && remaining.length > 0; pass++) {
+        refused = new Map();
+        for (const taskId of remaining) {
+          await callDaemon("deleteTask", { taskId }).catch((error: unknown) => refused.set(taskId, error instanceof Error ? error.message : String(error)));
+        }
+        const isStuck = refused.size === remaining.length;
+        remaining = [...refused.keys()];
+        if (isStuck) break;
       }
       reloadSnapshot();
-      if (refused.length > 0) dispatch({ type: "notice-raised", message: `Deleted ${taskIds.length - refused.length}; kept ${refused.length}: ${refused.join(" · ")}` });
+      if (refused.size > 0) dispatch({ type: "notice-raised", message: `Deleted ${taskIds.length - refused.size}; kept ${refused.size}: ${[...refused.values()].join(" · ")}` });
     });
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));

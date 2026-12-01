@@ -228,18 +228,30 @@ export class TaskCoordinator {
     this.tasks.delete(taskId);
   }
 
-  async start(taskId: string): Promise<Task> {
-    this.requireStage(taskId, "on-hold");
-    const next = this.update(taskId, { stage: "backlog" });
+  async startTogether(taskIds: readonly string[]): Promise<Task[]> {
+    const group = new Set(taskIds);
+    const members = [...group].map((taskId) => this.requireStage(taskId, "on-hold"));
+    const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
+    if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
+    const started = members.map((task) => this.update(task.id, { stage: "backlog" }));
     await this.host.persist();
-    return next;
+    return started;
   }
 
-  async hold(taskId: string): Promise<Task> {
-    this.requireStage(taskId, "backlog");
-    const next = this.update(taskId, { stage: "on-hold" });
+  async holdTogether(taskIds: readonly string[]): Promise<Task[]> {
+    const group = new Set(taskIds);
+    const members = [...group].map((taskId) => this.requireStage(taskId, "backlog"));
+    const missing = this.listTasks()
+      .filter((candidate) => candidate.stage === "backlog" && !group.has(candidate.id) && candidate.dependsOn.some((dependencyId) => group.has(dependencyId)))
+      .map((candidate) => candidate.id);
+    if (missing.length > 0) throw new TaskError(`Put these on hold too, because they depend on the tasks: ${this.titlesOf(missing)}`);
+    const held = members.map((task) => this.update(task.id, { stage: "on-hold" }));
     await this.host.persist();
-    return next;
+    return held;
+  }
+
+  private titlesOf(taskIds: readonly string[]): string {
+    return [...new Set(taskIds)].map((taskId) => `"${this.tasks.get(taskId)?.title ?? taskId}"`).join(", ");
   }
 
   async resubmit(taskId: string): Promise<Task> {

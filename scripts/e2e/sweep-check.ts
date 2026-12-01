@@ -122,7 +122,7 @@ const base = { homeProjectId: "p1", goal: null, mode: { kind: "auto" as const },
 const hung = await orchestrator.createTask({ ...base, title: "Hangs every time", description: "x", priority: "P0", dependsOn: [] });
 const dependent = await orchestrator.createTask({ ...base, title: "Needs the hung task", description: "x", priority: "P1", dependsOn: [hung.id] });
 const stoppedByPerson = await orchestrator.createTask({ ...base, title: "Stopped by a person", description: "x", priority: "P0", dependsOn: [] });
-for (const task of [hung, dependent, stoppedByPerson]) await orchestrator.startTask(task.id);
+await orchestrator.startTasks([hung.id, dependent.id, stoppedByPerson.id]);
 orchestrator.pumpTasks();
 await settle();
 

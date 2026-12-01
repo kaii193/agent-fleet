@@ -1,3 +1,4 @@
+import { useState, type DragEvent } from "react";
 import type { Project, Task, TaskStage } from "@agent-fleet/shared";
 
 interface TasksViewProps {
@@ -5,7 +6,15 @@ interface TasksViewProps {
   projects: readonly Project[];
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
+  onStartTask: (taskId: string) => void;
+  onHoldTask: (taskId: string) => void;
 }
+
+const DRAG_TYPE = "application/x-agent-fleet-task";
+const DROP_TARGETS: Partial<Record<TaskStage, { column: string; move: "start" | "hold" }>> = {
+  "on-hold": { column: "Backlog", move: "start" },
+  backlog: { column: "On hold", move: "hold" },
+};
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
   "on-hold": "On hold",
@@ -50,7 +59,28 @@ export function TaskStageBadge({ stage }: { stage: TaskStage }) {
   return <span className={`badge task-stage-${stage}`}>{TASK_STAGE_LABELS[stage]}</span>;
 }
 
-export function TasksView({ tasks, projects, selectedTaskId, onSelectTask }: TasksViewProps) {
+export function TasksView({ tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask }: TasksViewProps) {
+  const [dragged, setDragged] = useState<Task | null>(null);
+  const dropTargetFor = (task: Task | null) => (task ? DROP_TARGETS[task.stage] : undefined);
+  const acceptsDrop = (column: string) => dropTargetFor(dragged)?.column === column;
+
+  const beginDrag = (event: DragEvent<HTMLButtonElement>, task: Task) => {
+    event.dataTransfer.setData(DRAG_TYPE, task.id);
+    event.dataTransfer.effectAllowed = "move";
+    setDragged(task);
+  };
+
+  const dropOn = (event: DragEvent<HTMLElement>, column: string) => {
+    event.preventDefault();
+    const taskId = event.dataTransfer.getData(DRAG_TYPE);
+    const task = tasks.find((candidate) => candidate.id === taskId) ?? null;
+    setDragged(null);
+    const target = dropTargetFor(task);
+    if (!task || target?.column !== column) return;
+    if (target.move === "start") onStartTask(task.id);
+    else onHoldTask(task.id);
+  };
+
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
   const newestFirst = [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 
@@ -63,7 +93,15 @@ export function TasksView({ tasks, projects, selectedTaskId, onSelectTask }: Tas
       {COLUMNS.map(([title, stages]) => {
         const columnTasks = newestFirst.filter((task) => stages.includes(task.stage));
         return (
-          <section className="task-column" key={title}>
+          <section
+            className={acceptsDrop(title) ? "task-column drop-target" : "task-column"}
+            key={title}
+            data-testid={`task-column-${title}`}
+            onDragOver={(event) => {
+              if (acceptsDrop(title)) event.preventDefault();
+            }}
+            onDrop={(event) => dropOn(event, title)}
+          >
             <h2>
               {title} <span className="muted">{columnTasks.length}</span>
             </h2>
@@ -73,6 +111,9 @@ export function TasksView({ tasks, projects, selectedTaskId, onSelectTask }: Tas
                 key={task.id}
                 data-testid="task-item"
                 data-stage={task.stage}
+                draggable={Boolean(DROP_TARGETS[task.stage])}
+                onDragStart={(event) => beginDrag(event, task)}
+                onDragEnd={() => setDragged(null)}
                 className={task.id === selectedTaskId ? "task-card selected" : "task-card"}
                 onClick={() => onSelectTask(task.id)}
               >

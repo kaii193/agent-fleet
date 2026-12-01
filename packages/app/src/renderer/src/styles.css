@@ -1705,3 +1705,12 @@ button.skill-option:hover {
 .storage-row {
   display: contents;
 }
+
+.task-column.drop-target {
+  outline: 2px dashed var(--running);
+  outline-offset: -2px;
+}
+
+.task-card[draggable="true"] {
+  cursor: grab;
+}

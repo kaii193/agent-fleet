@@ -149,6 +149,20 @@ function uiSetValue(testId, value) {
   })()`);
 }
 
+function uiDrag(cardTitle, columnTitle) {
+  return cdp.evaluate(`(() => {
+    const card = [...document.querySelectorAll('[data-testid="task-item"]')].find((element) => element.textContent.includes(${JSON.stringify(cardTitle)}));
+    const column = document.querySelector('[data-testid="task-column-${columnTitle}"]');
+    if (!card || !column) return "missing";
+    const transfer = new DataTransfer();
+    card.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
+    column.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    column.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    card.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
+    return "dropped";
+  })()`);
+}
+
 function uiStubConfirm(answers) {
   return cdp.evaluate(
     `(() => { const answers = ${JSON.stringify(answers)}; window.__confirms = []; window.confirm = (message) => { window.__confirms.push(message); return answers.shift() ?? false; }; })()`,
@@ -475,8 +489,8 @@ async function phaseSweepPanel() {
   const hasFindings = ["stoppedRuns", "retriedTasks", "blockedTasks", "waitingTasks", "stalePullRequests", "errors"].some((key) => report[key].length > 0);
   const isFileRuleKept = hasFindings ? Boolean(report.reportPath) && existsSync(report.reportPath) : report.reportPath === null;
   check("S1 the Tasks tab shows the sweep panel, Sweep now shows its summary, and a file is written only when there is something to report", before === "not run yet" && isFileRuleKept, `${before} -> ${after} · file=${report.reportPath ?? "none"}`);
-  const { first, second } = await phaseHoldAndStart();
-  await phaseDeleteAndStorage(first, second);
+  const { first, second, third } = await phaseHoldAndStart();
+  await phaseDeleteAndStorage(first, second, third);
   await quitApp();
 }
 
@@ -495,42 +509,59 @@ async function phaseHoldAndStart() {
   const base = { homeProjectId: project.id, description: "e2e hold check", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null };
   const first = await daemon("createTask", { ...base, title: "Hold check A", dependsOn: [] });
   const second = await daemon("createTask", { ...base, title: "Hold check B", dependsOn: [first.id] });
+  const third = await daemon("createTask", { ...base, title: "Hold check C", dependsOn: [second.id] });
   const stageOf = async (taskId) => (await daemon("listTasks")).find((task) => task.id === taskId)?.stage;
+  const stages = async () => `A=${await stageOf(first.id)} B=${await stageOf(second.id)} C=${await stageOf(third.id)}`;
   const onHoldCards = await waitUntil("on-hold cards", async () => {
-    const count = await cdp.evaluate(`document.querySelectorAll('[data-testid="task-item"][data-stage="on-hold"]').length`);
-    return count >= 2 ? count : null;
+    const count = await cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"][data-stage="on-hold"]')].filter((card) => card.textContent.includes("Hold check")).length`);
+    return count === 3 ? count : null;
   }, 10_000, 300);
-  check("H1 new tasks land On hold and show in the On hold column", first.stage === "on-hold" && second.stage === "on-hold" && onHoldCards >= 2, `created as ${first.stage}/${second.stage}, ${onHoldCards} on-hold cards`);
+  check("H1 new tasks land On hold and show in the On hold column", [first, second, third].every((task) => task.stage === "on-hold") && onHoldCards === 3, `${onHoldCards} hold-check cards on hold`);
 
-  await cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"]')].find((card) => card.textContent.includes("Hold check B")).click()`);
-  await waitUntil("start button", async () => ((await uiCount("start-task-button")) > 0 ? true : null), 10_000, 300);
-  await uiClick("start-task-button");
-  const started = await waitUntil("B queued", async () => ((await stageOf(second.id)) === "backlog" ? "backlog" : null), 10_000, 300);
-  check("H2 Start moves the task to the backlog, where it waits for its on-hold dependency", started === "backlog" && (await stageOf(first.id)) === "on-hold", `B=${started} A=${await stageOf(first.id)}`);
+  await uiStubConfirm([false]);
+  const firstDrop = await uiDrag("Hold check C", "Backlog");
+  await sleep(1000);
+  const declined = (await uiRecordedConfirms())[0] ?? "";
+  check("H2 dragging C to Backlog asks to start A, B and C together, and cancelling moves nothing", firstDrop === "dropped" && ["Hold check A", "Hold check B", "Hold check C"].every((title) => declined.includes(title)) && (await stages()) === "A=on-hold B=on-hold C=on-hold", `${await stages()} · asked: ${declined.replaceAll("\n", " / ")}`);
 
-  await waitUntil("hold button", async () => ((await uiCount("hold-task-button")) > 0 ? true : null), 10_000, 300);
-  await uiClick("hold-task-button");
-  const held = await waitUntil("B held", async () => ((await stageOf(second.id)) === "on-hold" ? "on-hold" : null), 10_000, 300);
-  check("H3 Put on hold moves a queued task back to On hold", held === "on-hold", `B=${held}`);
-  return { first, second };
+  const partialStart = await daemon("startTasks", { taskIds: [third.id] }).then(() => "started", (error) => error.message);
+  check("H3 the daemon refuses to start C without the on-hold task it depends on", partialStart.includes("Hold check B") && (await stageOf(third.id)) === "on-hold", partialStart);
+
+  await uiStubConfirm([true]);
+  await uiDrag("Hold check C", "Backlog");
+  const startedGroup = await waitUntil("B and C queued", async () => ((await stageOf(second.id)) === "backlog" && (await stageOf(third.id)) === "backlog" && (await stageOf(first.id)) !== "on-hold" ? await stages() : null), 10_000, 300);
+  check("H4 confirming starts the whole group: B and C wait in the backlog, A is picked up", Boolean(startedGroup), startedGroup);
+  const runOfFirst = await waitUntil("A's run", async () => (await daemon("listRuns")).find((run) => run.taskId === first.id && ["queued", "running"].includes(run.status)) ?? null, 30_000, 300);
+  await daemon("stopRun", { runId: runOfFirst.id });
+  await waitUntil("A stopped", async () => ((await stageOf(first.id)) === "failed" ? true : null), 30_000, 300);
+
+  const partialHold = await daemon("holdTasks", { taskIds: [second.id] }).then(() => "held", (error) => error.message);
+  check("H5 the daemon refuses to hold B while C, queued behind it, stays in the backlog", partialHold.includes("Hold check C") && (await stageOf(second.id)) === "backlog", partialHold);
+
+  await uiStubConfirm([true]);
+  await uiDrag("Hold check B", "On hold");
+  const heldGroup = await waitUntil("B and C held", async () => ((await stageOf(second.id)) === "on-hold" && (await stageOf(third.id)) === "on-hold" ? await stages() : null), 10_000, 300);
+  const heldQuestion = (await uiRecordedConfirms())[0] ?? "";
+  check("H6 dragging B back to On hold takes C with it after one confirmation", Boolean(heldGroup) && heldQuestion.includes("Hold check C"), heldGroup);
+  return { first, second, third };
 }
 
-async function phaseDeleteAndStorage(first, second) {
-  const project = (await daemon("listProjects"))[0];
-  const secondFolder = join(DATA_DIR, "tasks", second.id);
-  const hadFolder = existsSync(secondFolder);
+async function phaseDeleteAndStorage(first, second, third) {
+  const thirdFolder = join(DATA_DIR, "tasks", third.id);
+  const hadFolder = existsSync(thirdFolder);
   const countCardsTitled = (title) => cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"]')].filter((card) => card.textContent.includes(${JSON.stringify(title)})).length`);
-  const cardsBefore = await countCardsTitled("Hold check B");
+  const cardsBefore = await countCardsTitled("Hold check C");
+  await cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"]')].find((card) => card.textContent.includes("Hold check C")).click()`);
+  await waitUntil("delete button", async () => ((await uiCount("delete-task-button")) > 0 ? true : null), 10_000, 300);
   await uiStubConfirm([true]);
   await uiClick("delete-task-button");
-  const deleted = await waitUntil("B deleted", async () => (!(await daemon("listTasks")).some((task) => task.id === second.id) ? true : null), 10_000, 300);
-  const cardGone = await waitUntil("B card gone", async () => ((await countCardsTitled("Hold check B")) === cardsBefore - 1 ? true : null), 10_000, 300);
-  check("D1 Delete task removes the task, its card and its folder after one confirmation", Boolean(deleted) && Boolean(cardGone) && hadFolder && !existsSync(secondFolder), `folder before=${hadFolder} after=${existsSync(secondFolder)} confirms=${JSON.stringify(await uiRecordedConfirms())}`);
+  const deleted = await waitUntil("C deleted", async () => (!(await daemon("listTasks")).some((task) => task.id === third.id) ? true : null), 10_000, 300);
+  const cardGone = await waitUntil("C card gone", async () => ((await countCardsTitled("Hold check C")) === cardsBefore - 1 ? true : null), 10_000, 300);
+  check("D1 Delete task removes the task, its card and its folder after one confirmation", Boolean(deleted) && Boolean(cardGone) && hadFolder && !existsSync(thirdFolder), `folder before=${hadFolder} after=${existsSync(thirdFolder)}`);
 
-  const blocker = await daemon("createTask", { homeProjectId: project.id, title: "Hold check C", description: "depends on A", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null, dependsOn: [first.id] });
   const refusal = await daemon("deleteTask", { taskId: first.id }).then(() => "deleted", (error) => error.message);
-  check("D2 a task that an unfinished task depends on cannot be deleted", refusal.includes("depend") && (await daemon("listTasks")).some((task) => task.id === first.id), refusal);
-  await daemon("deleteTask", { taskId: blocker.id });
+  check("D2 a task that an unfinished task depends on cannot be deleted", refusal.includes("Hold check B") && (await daemon("listTasks")).some((task) => task.id === first.id), refusal);
+  await daemon("deleteTask", { taskId: second.id });
   await daemon("deleteTask", { taskId: first.id });
 
   await uiClick("tab-agents");

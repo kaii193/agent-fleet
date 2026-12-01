@@ -55,7 +55,7 @@ log(`team file loaded=${Boolean((await daemon("setTeamFile", { path: teamFile })
 const base = { homeProjectId: project.id, goal: null, mode: { kind: "auto" }, priority: "P2", risk: "low", targetBranch: null, dependsOn: [] };
 
 const failing = await daemon("createTask", { ...base, title: "Fails right after its worktree is made", description: "x" });
-await daemon("startTask", { taskId: failing.id });
+await daemon("startTasks", { taskIds: [failing.id] });
 let task = failing;
 for (let attempt = 0; attempt < 60 && task.stage !== "failed"; attempt++) {
   await sleep(500);

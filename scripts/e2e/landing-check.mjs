@@ -24,7 +24,7 @@ const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
 const createStartedTask = async (params) => {
   const task = await daemon("createTask", params);
-  await daemon("startTask", { taskId: task.id });
+  await daemon("startTasks", { taskIds: [task.id] });
   return task;
 };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();

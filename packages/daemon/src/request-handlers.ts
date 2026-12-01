@@ -65,6 +65,8 @@ const saveIssueSourceSchema = z.object({ source: z.object({ projectId: z.string(
 const projectIdSchema = z.object({ projectId: z.string() });
 const setTeamFileSchema = z.object({ path: z.string().trim().min(1).nullable() });
 const taskIdSchema = z.object({ taskId: z.string() });
+const MAX_TASK_GROUP = 100;
+const taskGroupSchema = z.object({ taskIds: z.array(z.string()).min(1).max(MAX_TASK_GROUP) });
 const clearStorageSchema = z.object({ target: z.enum(["finished-tasks", "leftover-worktrees", "sweep-reports", "daemon-log"]) });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
@@ -138,11 +140,11 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       const { taskId, draft } = parseParams("updateTask", updateTaskSchema, params);
       return orchestrator.updateTask(taskId, draft);
     },
-    async startTask(params) {
-      return orchestrator.startTask(parseParams("startTask", taskIdSchema, params).taskId);
+    async startTasks(params) {
+      return orchestrator.startTasks(parseParams("startTasks", taskGroupSchema, params).taskIds);
     },
-    async holdTask(params) {
-      return orchestrator.holdTask(parseParams("holdTask", taskIdSchema, params).taskId);
+    async holdTasks(params) {
+      return orchestrator.holdTasks(parseParams("holdTasks", taskGroupSchema, params).taskIds);
     },
     async resubmitTask(params) {
       return orchestrator.resubmitTask(parseParams("resubmitTask", taskIdSchema, params).taskId);

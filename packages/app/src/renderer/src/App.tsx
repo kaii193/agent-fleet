@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
-import type { DaemonNotification, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
+import type { DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
@@ -12,6 +12,7 @@ import { TaskDetail } from "./components/TaskDetail";
 import { SweepPanel } from "./components/SweepPanel";
 import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
+import { holdGroupFor, startGroupFor } from "./task-groups";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
@@ -185,7 +186,17 @@ export function App() {
   const approveTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("approveTask", { taskId }) }));
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
-  const startTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("startTask", { taskId }) }));
+  const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
+    runSafely(async () => {
+      if (group.length === 0) return;
+      if (group.length > 1 && !window.confirm(`${question}\n\n${group.map((task) => `• ${task.title}`).join("\n")}`)) return;
+      const moved = await callDaemon(method, { taskIds: group.map((task) => task.id) });
+      for (const task of moved) dispatch({ type: "task-updated", task });
+    });
+  const startTask = (taskId: string) =>
+    moveTaskGroup(startGroupFor(state.tasks, taskId), "startTasks", "These tasks depend on each other, so they start together:");
+  const holdTask = (taskId: string) =>
+    moveTaskGroup(holdGroupFor(state.tasks, taskId), "holdTasks", "These queued tasks depend on it, so they go back on hold together:");
   const deleteTask = (taskId: string) =>
     runSafely(async () => {
       const question = "Delete this task with its run logs, plan, review, proof and leftover worktrees? Its pull request and issue on GitHub are not touched.";
@@ -194,7 +205,6 @@ export function App() {
       dispatch({ type: "task-deselected" });
       reloadSnapshot();
     });
-  const holdTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("holdTask", { taskId }) }));
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
 
@@ -348,6 +358,8 @@ export function App() {
                   projects={state.projects}
                   selectedTaskId={state.selectedTaskId}
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
+                  onStartTask={startTask}
+                  onHoldTask={holdTask}
                 />
               </>
             ) : state.view === "team" ? (

@@ -429,14 +429,14 @@ export class RunOrchestrator {
     return this.taskCoordinator.updateTask(taskId, draft);
   }
 
-  async startTask(taskId: string): Promise<Task> {
-    const task = await this.taskCoordinator.start(taskId);
+  async startTasks(taskIds: readonly string[]): Promise<Task[]> {
+    const tasks = await this.taskCoordinator.startTogether(taskIds);
     this.pumpTasks();
-    return task;
+    return tasks;
   }
 
-  holdTask(taskId: string): Promise<Task> {
-    return this.taskCoordinator.hold(taskId);
+  holdTasks(taskIds: readonly string[]): Promise<Task[]> {
+    return this.taskCoordinator.holdTogether(taskIds);
   }
 
   async resubmitTask(taskId: string): Promise<Task> {

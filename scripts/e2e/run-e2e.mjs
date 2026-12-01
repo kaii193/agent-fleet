@@ -472,12 +472,25 @@ async function phaseSweepPanel() {
     return text && text !== before ? text : null;
   }, 20_000, 300);
   const report = await daemon("getSweepReport");
-  check("S1 the Tasks tab shows the sweep panel, and Sweep now runs a sweep and shows its summary", before === "not run yet" && Boolean(report?.reportPath) && existsSync(report.reportPath), `${before} -> ${after}`);
-  await phaseHoldAndStart();
+  const hasFindings = ["stoppedRuns", "retriedTasks", "blockedTasks", "waitingTasks", "stalePullRequests", "errors"].some((key) => report[key].length > 0);
+  const isFileRuleKept = hasFindings ? Boolean(report.reportPath) && existsSync(report.reportPath) : report.reportPath === null;
+  check("S1 the Tasks tab shows the sweep panel, Sweep now shows its summary, and a file is written only when there is something to report", before === "not run yet" && isFileRuleKept, `${before} -> ${after} · file=${report.reportPath ?? "none"}`);
+  const { first, second } = await phaseHoldAndStart();
+  await phaseDeleteAndStorage(first, second);
   await quitApp();
 }
 
+async function removeEarlierHoldCheckTasks() {
+  for (let pass = 0; pass < 3; pass++) {
+    const leftovers = (await daemon("listTasks")).filter((task) => task.title.startsWith("Hold check"));
+    if (leftovers.length === 0) return;
+    for (const task of leftovers) await daemon("deleteTask", { taskId: task.id }).catch(() => undefined);
+  }
+  throw new Error("Earlier hold-check tasks could not be removed");
+}
+
 async function phaseHoldAndStart() {
+  await removeEarlierHoldCheckTasks();
   const project = (await daemon("listProjects"))[0];
   const base = { homeProjectId: project.id, description: "e2e hold check", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null };
   const first = await daemon("createTask", { ...base, title: "Hold check A", dependsOn: [] });
@@ -499,6 +512,36 @@ async function phaseHoldAndStart() {
   await uiClick("hold-task-button");
   const held = await waitUntil("B held", async () => ((await stageOf(second.id)) === "on-hold" ? "on-hold" : null), 10_000, 300);
   check("H3 Put on hold moves a queued task back to On hold", held === "on-hold", `B=${held}`);
+  return { first, second };
+}
+
+async function phaseDeleteAndStorage(first, second) {
+  const project = (await daemon("listProjects"))[0];
+  const secondFolder = join(DATA_DIR, "tasks", second.id);
+  const hadFolder = existsSync(secondFolder);
+  const countCardsTitled = (title) => cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"]')].filter((card) => card.textContent.includes(${JSON.stringify(title)})).length`);
+  const cardsBefore = await countCardsTitled("Hold check B");
+  await uiStubConfirm([true]);
+  await uiClick("delete-task-button");
+  const deleted = await waitUntil("B deleted", async () => (!(await daemon("listTasks")).some((task) => task.id === second.id) ? true : null), 10_000, 300);
+  const cardGone = await waitUntil("B card gone", async () => ((await countCardsTitled("Hold check B")) === cardsBefore - 1 ? true : null), 10_000, 300);
+  check("D1 Delete task removes the task, its card and its folder after one confirmation", Boolean(deleted) && Boolean(cardGone) && hadFolder && !existsSync(secondFolder), `folder before=${hadFolder} after=${existsSync(secondFolder)} confirms=${JSON.stringify(await uiRecordedConfirms())}`);
+
+  const blocker = await daemon("createTask", { homeProjectId: project.id, title: "Hold check C", description: "depends on A", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null, dependsOn: [first.id] });
+  const refusal = await daemon("deleteTask", { taskId: first.id }).then(() => "deleted", (error) => error.message);
+  check("D2 a task that an unfinished task depends on cannot be deleted", refusal.includes("depend") && (await daemon("listTasks")).some((task) => task.id === first.id), refusal);
+  await daemon("deleteTask", { taskId: blocker.id });
+  await daemon("deleteTask", { taskId: first.id });
+
+  await uiClick("tab-agents");
+  const logBefore = await waitUntil("storage panel", async () => uiText("clear-daemon-log-detail"), 10_000, 300);
+  await uiStubConfirm([true]);
+  await uiClick("clear-daemon-log");
+  const logAfter = await waitUntil("daemon log cleared", async () => {
+    const text = await uiText("clear-daemon-log-detail");
+    return text === "0 KB" ? text : null;
+  }, 10_000, 300);
+  check("D3 the Agents tab shows Storage with sizes, and Clear empties the daemon log after a confirmation", logBefore !== "0 KB" && logAfter === "0 KB" && (await uiText("storage-result"))?.startsWith("Removed"), `${logBefore} -> ${logAfter}`);
 }
 
 async function phaseShutdown() {

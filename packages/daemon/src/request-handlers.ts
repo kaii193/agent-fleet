@@ -65,6 +65,7 @@ const saveIssueSourceSchema = z.object({ source: z.object({ projectId: z.string(
 const projectIdSchema = z.object({ projectId: z.string() });
 const setTeamFileSchema = z.object({ path: z.string().trim().min(1).nullable() });
 const taskIdSchema = z.object({ taskId: z.string() });
+const clearStorageSchema = z.object({ target: z.enum(["finished-tasks", "leftover-worktrees", "sweep-reports", "daemon-log"]) });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
 function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: unknown): T {
@@ -193,6 +194,16 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async getSweepReport(params) {
       parseParams("getSweepReport", noParamsSchema, params);
       return orchestrator.getSweepReport();
+    },
+    async getStorageUsage(params) {
+      parseParams("getStorageUsage", noParamsSchema, params);
+      return orchestrator.getStorageUsage();
+    },
+    async deleteTask(params) {
+      return orchestrator.deleteTask(parseParams("deleteTask", taskIdSchema, params).taskId);
+    },
+    async clearStorage(params) {
+      return orchestrator.clearStorage(parseParams("clearStorage", clearStorageSchema, params).target);
     },
     async runSweep(params) {
       parseParams("runSweep", noParamsSchema, params);

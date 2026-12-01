@@ -1,8 +1,11 @@
-import { unwatchFile, watchFile } from "node:fs";
+import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type {
   AgentProfile,
+  StorageClearResult,
+  StorageTarget,
+  StorageUsage,
   SweepPullRequest,
   SweepReport,
   SweepStoppedRun,
@@ -38,11 +41,12 @@ import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } fro
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
 import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
-import { prepareRunWorktree, WorktreePrepError } from "./worktree-prep.ts";
+import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport } from "./task-sweep.ts";
+import type { StorageFiles } from "./storage.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
@@ -78,6 +82,7 @@ export interface OrchestratorDependencies {
   prepareWorktree: typeof prepareRunWorktree;
   schedulerIntervalMs: number;
   sweep: SweepSettings;
+  storage: StorageFiles;
   landingGit: LandingGit;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
@@ -116,6 +121,8 @@ const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 3_600_000;
 const WAITING_FOR_PERSON_LIMIT_MS = 2 * MS_PER_HOUR;
 const STALE_PULL_REQUEST_HOURS = 24;
+const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
+const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 const DEFAULT_REVIEW_ROUNDS = 3;
 const DEFAULT_TARGET_BRANCH = "main";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
@@ -725,7 +732,8 @@ export class RunOrchestrator {
       stalePullRequests,
       errors,
     };
-    this.latestSweep = { ...report, reportPath: await this.writeSweepReport(report) };
+    const hasFindings = [stoppedRuns, retriedTasks, report.blockedTasks, report.waitingTasks, stalePullRequests, errors].some((items) => items.length > 0);
+    this.latestSweep = { ...report, reportPath: hasFindings ? await this.writeSweepReport(report) : null };
     this.pumpTasks();
     return this.latestSweep;
   }
@@ -780,6 +788,89 @@ export class RunOrchestrator {
       this.deps.reportError(`Writing the sweep report ${reportPath} failed`, error);
       return null;
     }
+  }
+
+  async getStorageUsage(): Promise<StorageUsage> {
+    const sizes = await this.deps.storage.sizes();
+    const finishedTaskCount = this.taskCoordinator.listTasks().filter((task) => FINISHED_TASK_STAGES.has(task.stage)).length;
+    return { ...sizes, finishedTaskCount, leftoverWorktreeCount: this.findLeftoverWorktreeRuns().length };
+  }
+
+  async deleteTask(taskId: string): Promise<{ deleted: true }> {
+    const task = this.taskCoordinator.listTasks().find((candidate) => candidate.id === taskId);
+    if (!task) throw new OrchestratorError(`Task ${taskId} does not exist`);
+    const blocker = this.reasonTaskCannotBeDeleted(task);
+    if (blocker) throw new OrchestratorError(blocker);
+    const taskRuns = this.listRuns().filter((candidate) => candidate.taskId === taskId);
+    for (const run of taskRuns) {
+      await this.removeLeftoverWorktree(run);
+      await this.deps.storage.removeRunFiles(run.id);
+      this.runs.delete(run.id);
+    }
+    this.taskCoordinator.removeTask(taskId);
+    await this.deps.storage.removeTaskFiles(taskId);
+    await this.persist();
+    this.deps.notify({ notification: "task-deleted", taskId, runIds: taskRuns.map((run) => run.id) });
+    return { deleted: true };
+  }
+
+  async clearStorage(target: StorageTarget): Promise<StorageClearResult> {
+    if (target === "sweep-reports") return { removed: await this.deps.storage.clearSweepReports(), skipped: [] };
+    if (target === "daemon-log") {
+      await this.deps.storage.clearDaemonLog();
+      return { removed: 1, skipped: [] };
+    }
+    if (target === "leftover-worktrees") {
+      const runs = this.findLeftoverWorktreeRuns();
+      for (const run of runs) await this.removeLeftoverWorktree(run);
+      await this.persist();
+      return { removed: runs.length, skipped: [] };
+    }
+    const finished = this.taskCoordinator.listTasks().filter((task) => FINISHED_TASK_STAGES.has(task.stage));
+    const skipped: string[] = [];
+    let removed = 0;
+    for (const task of finished) {
+      const blocker = this.reasonTaskCannotBeDeleted(task);
+      if (blocker) {
+        skipped.push(`${task.title}: ${blocker}`);
+        continue;
+      }
+      await this.deleteTask(task.id);
+      removed++;
+    }
+    return { removed, skipped };
+  }
+
+  private reasonTaskCannotBeDeleted(task: Task): string | null {
+    if (!DELETABLE_TASK_STAGES.has(task.stage)) return `Task "${task.title}" is ${task.stage}; wait for it to finish or reject it first`;
+    if (this.listRuns().some((run) => run.taskId === task.id && (run.status === "queued" || run.status === "running"))) return `Task "${task.title}" still has a running agent`;
+    const dependents = this.taskCoordinator.listTasks().filter((candidate) => candidate.dependsOn.includes(task.id) && !FINISHED_TASK_STAGES.has(candidate.stage));
+    if (dependents.length > 0) return `Unfinished tasks depend on "${task.title}": ${dependents.map((dependent) => dependent.title).join(", ")}`;
+    return null;
+  }
+
+  private findLeftoverWorktreeRuns(): Run[] {
+    const tasks = new Map(this.taskCoordinator.listTasks().map((task) => [task.id, task]));
+    const isCurrentRunOf = (task: Task, runId: string) =>
+      [...task.planRunIds, ...task.devRunIds, ...task.fixRunIds, task.reviewRunId, task.checkRunId].includes(runId);
+    return this.listRuns().filter((run) => {
+      if (!run.taskId || run.status === "queued" || run.status === "running") return false;
+      if (!existsSync(this.worktreePathOf(run))) return false;
+      const task = tasks.get(run.taskId);
+      return !task || FINISHED_TASK_STAGES.has(task.stage) || !isCurrentRunOf(task, run.id);
+    });
+  }
+
+  private worktreePathOf(run: Run): string {
+    return run.worktreePath ?? runWorktreePath(this.requireProject(run.projectId).repoPath, run.worktreeName);
+  }
+
+  private async removeLeftoverWorktree(run: Run): Promise<void> {
+    const worktreePath = this.worktreePathOf(run);
+    if (!existsSync(worktreePath)) return;
+    const project = this.requireProject(run.projectId);
+    await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath, worktreeName: run.worktreeName }, true);
+    if (this.runs.has(run.id)) this.updateRun(run.id, { worktreePath: null });
   }
 
   getRunEvents(runId: string): Promise<RunEvent[]> {

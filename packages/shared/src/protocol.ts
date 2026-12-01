@@ -1,4 +1,4 @@
-import type { AgentProfile, IssueSource, Project, Run, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, IssueSource, Project, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -77,6 +77,9 @@ export interface DaemonMethods {
   mergeRun: { params: { runId: string }; result: Run };
   getSweepReport: { params: Record<string, never>; result: SweepReport | null };
   runSweep: { params: Record<string, never>; result: SweepReport };
+  getStorageUsage: { params: Record<string, never>; result: StorageUsage };
+  deleteTask: { params: { taskId: string }; result: { deleted: true } };
+  clearStorage: { params: { target: StorageTarget }; result: StorageClearResult };
 }
 
 export type RunMergeResult =
@@ -149,6 +152,9 @@ export const DAEMON_METHOD_NAMES = [
   "mergeRun",
   "getSweepReport",
   "runSweep",
+  "getStorageUsage",
+  "deleteTask",
+  "clearStorage",
 ] as const satisfies readonly DaemonMethodName[];
 
 export function isDaemonMethodName(value: unknown): value is DaemonMethodName {
@@ -166,7 +172,8 @@ export type DaemonResponse = { id: number; ok: true; result: unknown } | { id: n
 export type DaemonNotification =
   | { notification: "run-updated"; run: Run }
   | { notification: "run-event"; runId: string; event: RunEvent }
-  | { notification: "task-updated"; task: Task };
+  | { notification: "task-updated"; task: Task }
+  | { notification: "task-deleted"; taskId: string; runIds: string[] };
 
 export type DaemonMessage = DaemonResponse | DaemonNotification;
 

@@ -1701,3 +1701,7 @@ button.skill-option:hover {
   margin: 0;
   padding-left: 18px;
 }
+
+.storage-row {
+  display: contents;
+}

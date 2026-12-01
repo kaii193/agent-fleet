@@ -37,6 +37,7 @@ export type AppAction =
   | { type: "run-updated"; run: Run }
   | { type: "tasks-loaded"; tasks: Task[] }
   | { type: "task-updated"; task: Task }
+  | { type: "task-deleted"; taskId: string; runIds: string[] }
   | { type: "task-selected"; taskId: string }
   | { type: "task-deselected" }
   | { type: "run-selected"; runId: string; events: RunEvent[] }
@@ -97,6 +98,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, tasks: action.tasks };
     case "task-updated":
       return { ...state, tasks: upsertById(state.tasks, action.task) };
+    case "task-deleted":
+      return {
+        ...state,
+        tasks: state.tasks.filter((task) => task.id !== action.taskId),
+        runs: state.runs.filter((run) => !action.runIds.includes(run.id)),
+        selectedTaskId: state.selectedTaskId === action.taskId ? null : state.selectedTaskId,
+      };
     case "task-selected":
       return { ...state, selectedTaskId: action.taskId, selectedRunId: null, selectedRunEvents: [], editingContextWorkspaceId: null };
     case "task-deselected":

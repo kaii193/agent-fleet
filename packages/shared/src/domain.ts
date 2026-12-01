@@ -158,6 +158,24 @@ export interface TaskLanding {
   note: string | null;
 }
 
+export interface StorageUsage {
+  dataDir: string;
+  runLogBytes: number;
+  taskFileBytes: number;
+  sweepReportBytes: number;
+  sweepReportCount: number;
+  daemonLogBytes: number;
+  finishedTaskCount: number;
+  leftoverWorktreeCount: number;
+}
+
+export type StorageTarget = "finished-tasks" | "leftover-worktrees" | "sweep-reports" | "daemon-log";
+
+export interface StorageClearResult {
+  removed: number;
+  skipped: string[];
+}
+
 export type PullRequestChecks = "passing" | "failing" | "pending" | "none";
 
 export interface SweepTaskNote {

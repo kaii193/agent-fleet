@@ -11,6 +11,7 @@ import { RunDetail } from "./components/RunDetail";
 import { TaskDetail } from "./components/TaskDetail";
 import { SweepPanel } from "./components/SweepPanel";
 import { TasksView } from "./components/TasksView";
+import { StoragePanel } from "./components/StoragePanel";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
@@ -29,6 +30,7 @@ const VIEWS: ReadonlyArray<[BoardView, string]> = [
 function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "run-updated") return { type: "run-updated", run: notification.run };
   if (notification.notification === "task-updated") return { type: "task-updated", task: notification.task };
+  if (notification.notification === "task-deleted") return { type: "task-deleted", taskId: notification.taskId, runIds: notification.runIds };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
 }
 
@@ -86,16 +88,20 @@ export function App() {
     };
   }, [reportError]);
 
-  useEffect(() => {
-    if (state.connectionStatus !== "connected") return;
+  const reloadSnapshot = useCallback(() => {
     Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {}), callDaemon("getDaemonInfo", {})])
       .then(([projects, runs, daemonInfo]) => dispatch({ type: "snapshot-loaded", projects, runs, daemonInfo }))
       .catch(reportError);
     callDaemon("listTasks", {})
       .then((tasks) => dispatch({ type: "tasks-loaded", tasks }))
       .catch(reportError);
+  }, [reportError]);
+
+  useEffect(() => {
+    if (state.connectionStatus !== "connected") return;
+    reloadSnapshot();
     void refreshWorkspaces();
-  }, [state.connectionStatus, reportError, refreshWorkspaces]);
+  }, [state.connectionStatus, reloadSnapshot, refreshWorkspaces]);
 
   const runSafely = async (action: () => Promise<void>) => {
     try {
@@ -180,6 +186,14 @@ export function App() {
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
   const startTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("startTask", { taskId }) }));
+  const deleteTask = (taskId: string) =>
+    runSafely(async () => {
+      const question = "Delete this task with its run logs, plan, review, proof and leftover worktrees? Its pull request and issue on GitHub are not touched.";
+      if (!window.confirm(question)) return;
+      await callDaemon("deleteTask", { taskId });
+      dispatch({ type: "task-deselected" });
+      reloadSnapshot();
+    });
   const holdTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("holdTask", { taskId }) }));
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
@@ -339,15 +353,18 @@ export function App() {
             ) : state.view === "team" ? (
               <TeamView onError={reportError} />
             ) : (
-              <AgentsView
-                runs={visibleRuns}
-                projects={state.projects}
-                workspaces={state.workspaces}
-                daemonInfo={state.daemonInfo}
-                selectedRunId={state.selectedRunId}
-                now={now}
-                onSelectRun={selectRun}
-              />
+              <>
+                <AgentsView
+                  runs={visibleRuns}
+                  projects={state.projects}
+                  workspaces={state.workspaces}
+                  daemonInfo={state.daemonInfo}
+                  selectedRunId={state.selectedRunId}
+                  now={now}
+                  onSelectRun={selectRun}
+                />
+                <StoragePanel onError={reportError} onCleared={reloadSnapshot} />
+              </>
             )}
           </div>
           {selectedTask && (
@@ -361,6 +378,7 @@ export function App() {
               onResubmit={resubmitTask}
               onStart={startTask}
               onHold={holdTask}
+              onDelete={deleteTask}
               onRequestChanges={requestTaskChanges}
               onSelectRun={selectRun}
               onClose={() => dispatch({ type: "task-deselected" })}

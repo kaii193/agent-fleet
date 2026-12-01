@@ -14,6 +14,7 @@ import { startClaudeRun } from "./run-executor.ts";
 import { RunLog } from "./run-log.ts";
 import { StateStore } from "./state-store.ts";
 import { DirectorySkillCatalog } from "./team.ts";
+import { DataDirectoryStorage } from "./storage.ts";
 import { ghIssueReader } from "./issue-source.ts";
 import { prepareRunWorktree } from "./worktree-prep.ts";
 import { systemLandingGit } from "./task-landing.ts";
@@ -91,6 +92,14 @@ async function startDaemon(): Promise<void> {
     prepareWorktree: prepareRunWorktree,
     schedulerIntervalMs: 30_000,
     sweep: { intervalMinutes: config.sweepMinutes, stuckMinutes: config.stuckMinutes, reportsDir: join(config.dataDir, "sweeps") },
+    storage: new DataDirectoryStorage({
+      dataDir: config.dataDir,
+      runLogDir: join(config.dataDir, "runs"),
+      runContextDir: join(config.dataDir, "run-contexts"),
+      tasksDir: join(config.dataDir, "tasks"),
+      sweepsDir: join(config.dataDir, "sweeps"),
+      daemonLogPath: join(config.dataDir, "daemon.log"),
+    }),
     landingGit: systemLandingGit,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     skills: new DirectorySkillCatalog(config.skillsDir),

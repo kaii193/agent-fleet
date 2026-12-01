@@ -14,10 +14,13 @@ interface TaskDetailProps {
   onResubmit: (taskId: string) => Promise<void>;
   onStart: (taskId: string) => Promise<void>;
   onHold: (taskId: string) => Promise<void>;
+  onDelete: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
   onClose: () => void;
 }
+
+const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 
 function describeGoal(run: Run): string {
   if (run.goalOutcome === "met") return `goal met · ${run.goalFeedbackCount} retries`;
@@ -26,7 +29,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onHold, onRequestChanges, onSelectRun, onClose } = props;
+  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onHold, onDelete, onRequestChanges, onSelectRun, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -95,6 +98,13 @@ export function TaskDetail(props: TaskDetailProps) {
             Put on hold
           </button>
         </div>
+      )}
+      {DELETABLE_STAGES.has(task.stage) && (
+        <p>
+          <button type="button" className="ghost danger" data-testid="delete-task-button" disabled={isBusy} onClick={() => act(() => onDelete(task.id))}>
+            Delete task
+          </button>
+        </p>
       )}
       {task.stage === "needs-input" && (
         <div className="approval">

@@ -26,6 +26,13 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
     issuePollMinutes: 0,
     prepareWorktree: async () => [],
     schedulerIntervalMs: 0,
+    storage: {
+      sizes: async () => ({ dataDir: "C:/data", runLogBytes: 0, taskFileBytes: 0, sweepReportBytes: 0, sweepReportCount: 0, daemonLogBytes: 0 }),
+      removeRunFiles: async () => undefined,
+      removeTaskFiles: async () => undefined,
+      clearSweepReports: async () => 0,
+      clearDaemonLog: async () => undefined,
+    },
     sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: "sweeps" },
     landingGit: {
       fetchTarget: async () => "origin/main",

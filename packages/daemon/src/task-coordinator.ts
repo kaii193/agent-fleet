@@ -223,6 +223,11 @@ export class TaskCoordinator {
     return next;
   }
 
+  removeTask(taskId: string): void {
+    this.requireTask(taskId);
+    this.tasks.delete(taskId);
+  }
+
   async start(taskId: string): Promise<Task> {
     this.requireStage(taskId, "on-hold");
     const next = this.update(taskId, { stage: "backlog" });

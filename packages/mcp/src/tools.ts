@@ -151,6 +151,29 @@ export const TOOLS: readonly McpTool[] = [
     },
   }),
   defineTool({
+    name: "list_agents",
+    title: "List agents",
+    description:
+      "List the agent team: each agent's role (plan, dev, review), model, skills, the repositories a developer is bound to, and the shell commands it may run. Read this before writing a goal: a goal can only be checked with commands the repository's developer is allowed to run.",
+    input: z.object({}),
+    async run(_args, daemon) {
+      const [agents, projects] = await Promise.all([daemon("listAgents", {}), daemon("listProjects", {})]);
+      const repositoriesOf = (agent: AgentProfile) => {
+        if (agent.role !== "dev") return [];
+        if (agent.projectIds.length === 0) return "any repository without its own developer";
+        return agent.projectIds.map((projectId) => projects.find((project) => project.id === projectId)?.name ?? "unknown");
+      };
+      return agents.map((agent) => ({
+        name: agent.name,
+        role: agent.role,
+        model: agent.model ?? "daemon default",
+        skills: agent.skills,
+        repositories: repositoriesOf(agent),
+        allowedCommands: agent.commandAllowlist,
+      }));
+    },
+  }),
+  defineTool({
     name: "create_task",
     title: "Create an Agent Fleet task",
     description: [

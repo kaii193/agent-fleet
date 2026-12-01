@@ -13,6 +13,7 @@ import { SweepPanel } from "./components/SweepPanel";
 import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
 import { holdGroupFor, startGroupFor } from "./task-groups";
+import { readSavedView, saveView } from "./view-memory";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
@@ -63,7 +64,10 @@ async function fetchWorkspaces(): Promise<AppAction> {
 }
 
 export function App() {
-  const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE);
+  const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view) }));
+  const [refreshCount, setRefreshCount] = useState(0);
+
+  useEffect(() => saveView(state.view), [state.view]);
   const [isNewRunOpen, setIsNewRunOpen] = useState(false);
   const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
@@ -97,6 +101,12 @@ export function App() {
       .then((tasks) => dispatch({ type: "tasks-loaded", tasks }))
       .catch(reportError);
   }, [reportError]);
+
+  const refreshAll = () => {
+    reloadSnapshot();
+    void refreshWorkspaces();
+    setRefreshCount((count) => count + 1);
+  };
 
   useEffect(() => {
     if (state.connectionStatus !== "connected") return;
@@ -299,6 +309,9 @@ export function App() {
             ))}
           </div>
           <div className="toolbar-actions">
+            <button type="button" className="ghost" data-testid="refresh-button" title="Reload everything from the daemon, keeping this tab" disabled={state.connectionStatus !== "connected"} onClick={refreshAll}>
+              ↻ Refresh
+            </button>
             <button type="button" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setIsNewRunOpen(true)}>
               + Quick run
             </button>
@@ -352,7 +365,7 @@ export function App() {
               </>
             ) : state.view === "tasks" ? (
               <>
-                <SweepPanel onError={reportError} />
+                <SweepPanel key={refreshCount} onError={reportError} />
                 <TasksView
                   tasks={visibleTasks}
                   projects={state.projects}
@@ -363,7 +376,7 @@ export function App() {
                 />
               </>
             ) : state.view === "team" ? (
-              <TeamView onError={reportError} />
+              <TeamView key={refreshCount} onError={reportError} />
             ) : (
               <>
                 <AgentsView
@@ -375,7 +388,7 @@ export function App() {
                   now={now}
                   onSelectRun={selectRun}
                 />
-                <StoragePanel onError={reportError} onCleared={reloadSnapshot} />
+                <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
               </>
             )}
           </div>

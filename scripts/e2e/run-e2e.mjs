@@ -174,6 +174,7 @@ async function launchApp() {
   const target = await waitUntil("renderer target", findRendererTarget, 30_000, 500);
   cdp = await openCdpSession(target.webSocketDebuggerUrl);
   await waitUntil("daemon connected", async () => (await uiText("connection-status")) === "daemon connected", 30_000, 500);
+  await uiClick("tab-fleet");
 }
 
 async function quitApp() {
@@ -573,6 +574,22 @@ async function phaseDeleteAndStorage(first, second, third) {
     return text === "0 KB" ? text : null;
   }, 10_000, 300);
   check("D3 the Agents tab shows Storage with sizes, and Clear empties the daemon log after a confirmation", logBefore !== "0 KB" && logAfter === "0 KB" && (await uiText("storage-result"))?.startsWith("Removed"), `${logBefore} -> ${logAfter}`);
+  await checkRefreshKeepsTheTab();
+}
+
+async function checkRefreshKeepsTheTab() {
+  const isTasksTabSelected = async () => (await cdp.evaluate(`document.querySelector('[data-testid="tab-tasks"]')?.getAttribute("aria-selected")`)) === "true";
+  await uiClick("tab-tasks");
+  await uiClick("refresh-button");
+  await sleep(800);
+  const afterRefresh = await isTasksTabSelected();
+  const sweepStillShown = (await uiCount("sweep-panel")) === 1;
+  await cdp.evaluate("location.reload()");
+  await sleep(1500);
+  await waitUntil("daemon connected after reload", async () => (await uiText("connection-status")) === "daemon connected", 30_000, 500);
+  const afterReload = await isTasksTabSelected();
+  check("R2 Refresh reloads data without leaving the Tasks tab, and reloading the window reopens the Tasks tab", afterRefresh && sweepStillShown && afterReload, `after refresh=${afterRefresh} after reload=${afterReload}`);
+  await uiClick("tab-agents");
 }
 
 async function phaseShutdown() {

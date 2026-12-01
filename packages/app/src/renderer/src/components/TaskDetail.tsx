@@ -57,6 +57,14 @@ export function TaskDetail(props: TaskDetailProps) {
         </button>
       </div>
       <h3 className="task-title">{task.title}</h3>
+      {task.source && (
+        <p className="muted">
+          From GitHub issue{" "}
+          <a href={task.source.url} target="_blank" rel="noreferrer">
+            #{task.source.number}
+          </a>
+        </p>
+      )}
       {task.description && <p className="drawer-prompt">{task.description}</p>}
       {task.failureReason && <p className="failure">{task.failureReason}</p>}
       {task.steps.length > 0 && (

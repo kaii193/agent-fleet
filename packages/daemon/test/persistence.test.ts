@@ -10,6 +10,7 @@ const SAMPLE_STATE: DaemonState = {
   tasks: [],
   agents: [],
   workflows: [],
+  issueSources: [],
   projects: [{ id: "p1", name: "demo", repoPath: "C:/repos/demo" }],
   runs: [],
 };
@@ -22,7 +23,7 @@ describe("StateStore", () => {
   it("loads an empty state when no file exists yet", async () => {
     const store = new StateStore(join(await createTempDir(), "state.json"));
 
-    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [] });
+    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [] });
   });
 
   it("round-trips a saved state and leaves no temporary file behind", async () => {

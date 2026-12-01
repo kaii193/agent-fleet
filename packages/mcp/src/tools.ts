@@ -209,6 +209,7 @@ export const TOOLS: readonly McpTool[] = [
         ...summarizeTask(task, projects),
         description: task.description,
         goal: task.goal,
+        githubIssue: task.source?.url ?? null,
         next: describeNextStep(task),
         steps: describeWorkflow(task, agents),
         currentStep: task.steps[task.stepIndex]?.role ?? null,

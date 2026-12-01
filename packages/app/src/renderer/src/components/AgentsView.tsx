@@ -98,6 +98,10 @@ export function AgentsView(props: AgentsViewProps) {
           <dd>{agent ? `${agent.maxTurns} turns, $${agent.maxBudgetUsd} per run` : "—"}</dd>
           <dt>Parallel</dt>
           <dd>{daemonInfo ? `${daemonInfo.maxConcurrentRuns} agents at once` : "—"}</dd>
+          <dt>Conflicts</dt>
+          <dd>{daemonInfo ? (daemonInfo.conflictMode === "human" ? "Stop and wait for you" : "An agent resolves them") : "—"}</dd>
+          <dt>GitHub issues</dt>
+          <dd>{daemonInfo ? (daemonInfo.issuePollMinutes > 0 ? `Checked every ${daemonInfo.issuePollMinutes} min` : "Not checked automatically") : "—"}</dd>
           <dt>Context</dt>
           <dd>Workspace AGENTS.md + the repository's CLAUDE.md, added to every run</dd>
         </dl>

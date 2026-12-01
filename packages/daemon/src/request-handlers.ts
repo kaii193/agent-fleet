@@ -53,6 +53,8 @@ const saveWorkflowSchema = z.object({
   }),
 });
 const workflowIdSchema = z.object({ workflowId: z.string() });
+const saveIssueSourceSchema = z.object({ source: z.object({ projectId: z.string(), label: z.string(), workflowId: z.string(), isEnabled: z.boolean() }) });
+const projectIdSchema = z.object({ projectId: z.string() });
 const taskIdSchema = z.object({ taskId: z.string() });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
@@ -93,6 +95,20 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async saveWorkspaceSkills(params) {
       const { workspaceId, skills } = parseParams("saveWorkspaceSkills", saveWorkspaceSkillsSchema, params);
       return orchestrator.saveWorkspaceSkills(workspaceId, skills);
+    },
+    async listIssueSources(params) {
+      parseParams("listIssueSources", noParamsSchema, params);
+      return orchestrator.listIssueSources();
+    },
+    async saveIssueSource(params) {
+      return orchestrator.saveIssueSource(parseParams("saveIssueSource", saveIssueSourceSchema, params).source);
+    },
+    async deleteIssueSource(params) {
+      await orchestrator.deleteIssueSource(parseParams("deleteIssueSource", projectIdSchema, params).projectId);
+      return { deleted: true };
+    },
+    async pollIssueSource(params) {
+      return orchestrator.pollIssueSource(parseParams("pollIssueSource", projectIdSchema, params).projectId);
     },
     async listTasks(params) {
       parseParams("listTasks", noParamsSchema, params);

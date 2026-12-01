@@ -2,6 +2,7 @@ import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { buildDaemonPipePath } from "@agent-fleet/shared";
 import { z } from "zod";
+import type { ConflictMode } from "@agent-fleet/shared";
 import type { AgentSettings } from "./orchestrator.ts";
 
 export interface DaemonConfig {
@@ -10,6 +11,8 @@ export interface DaemonConfig {
   pipePath: string;
   maxConcurrentRuns: number;
   autoGather: boolean;
+  conflictMode: ConflictMode;
+  issuePollMinutes: number;
   agent: AgentSettings;
 }
 
@@ -20,6 +23,8 @@ export class InvalidDaemonConfigError extends Error {
 const DEFAULT_MAX_CONCURRENT_RUNS = 2;
 const MAX_CONCURRENT_RUNS_LIMIT = 16;
 const DEFAULT_MAX_TURNS = 30;
+const DEFAULT_ISSUE_POLL_MINUTES = 5;
+const MAX_ISSUE_POLL_MINUTES = 1440;
 const DEFAULT_MAX_BUDGET_USD = 2;
 const DEFAULT_CLAUDE_EXECUTABLE = "claude";
 const DEFAULT_ALLOWED_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write"] as const;
@@ -35,6 +40,8 @@ const environmentSchema = z.object({
   AGENT_FLEET_MAX_TURNS: z.coerce.number().int().min(1).optional(),
   AGENT_FLEET_MAX_BUDGET_USD: z.coerce.number().positive().optional(),
   AGENT_FLEET_AUTO_GATHER: z.enum(["0", "1"]).optional(),
+  AGENT_FLEET_CONFLICTS: z.enum(["agent", "human"]).optional(),
+  AGENT_FLEET_ISSUE_POLL_MINUTES: z.coerce.number().int().min(0).max(MAX_ISSUE_POLL_MINUTES).optional(),
 });
 
 export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
@@ -49,6 +56,8 @@ export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
     pipePath: env.AGENT_FLEET_PIPE ?? buildDaemonPipePath(userInfo().username),
     maxConcurrentRuns: env.AGENT_FLEET_MAX_CONCURRENT ?? DEFAULT_MAX_CONCURRENT_RUNS,
     autoGather: env.AGENT_FLEET_AUTO_GATHER !== "0",
+    conflictMode: env.AGENT_FLEET_CONFLICTS ?? "agent",
+    issuePollMinutes: env.AGENT_FLEET_ISSUE_POLL_MINUTES ?? DEFAULT_ISSUE_POLL_MINUTES,
     agent: {
       executable: env.AGENT_FLEET_CLAUDE ?? DEFAULT_CLAUDE_EXECUTABLE,
       allowedTools: DEFAULT_ALLOWED_TOOLS,

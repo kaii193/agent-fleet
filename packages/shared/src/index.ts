@@ -1,7 +1,9 @@
 export type {
   AgentProfile,
   AgentRole,
+  ConflictMode,
   GoalOutcome,
+  IssueSource,
   Project,
   ReviewVerdict,
   Run,
@@ -10,6 +12,7 @@ export type {
   RunStatus,
   Task,
   TaskGoal,
+  TaskSource,
   TaskStage,
   Workflow,
   WorkflowStep,

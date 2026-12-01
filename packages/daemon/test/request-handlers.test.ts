@@ -4,7 +4,7 @@ import { createRequestHandlers, InvalidParamsError } from "../src/request-handle
 
 async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
   return RunOrchestrator.create({
-    store: { load: async () => ({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [] }), save: async () => undefined },
+    store: { load: async () => ({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [] }), save: async () => undefined },
     runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
     git: {
       resolveRepoRoot: async () => "C:/repo",
@@ -22,6 +22,9 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
     autoGather: false,
     tasksRoot: "C:/data/tasks",
     skills: { listSkills: async () => [] },
+    conflictMode: "agent",
+    issueReader: { listLabeledIssues: async () => [] },
+    issuePollMinutes: 0,
     contextFiles: {
       isDirectory: async () => true,
       readWorkspaceContext: async () => null,
@@ -58,6 +61,8 @@ describe("createRequestHandlers", () => {
     expect(await handlers.getDaemonInfo({})).toEqual({
       maxConcurrentRuns: 1,
       autoGather: false,
+      conflictMode: "agent",
+      issuePollMinutes: 0,
       agent: { model: null, allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1 },
     });
   });

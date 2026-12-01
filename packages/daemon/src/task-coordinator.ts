@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 
@@ -25,6 +25,7 @@ export interface NewTask {
   title: string;
   description: string;
   goal: TaskGoal | null;
+  source: TaskSource | null;
 }
 
 export interface TaskHost {
@@ -117,7 +118,7 @@ export class TaskCoordinator {
     }
   }
 
-  async createTask({ homeProjectId, workflow, title, description, goal }: NewTask): Promise<Task> {
+  async createTask({ homeProjectId, workflow, title, description, goal, source }: NewTask): Promise<Task> {
     this.host.requireProject(homeProjectId);
     const trimmedTitle = title.trim();
     if (!trimmedTitle) throw new TaskError("A task needs a title");
@@ -136,6 +137,7 @@ export class TaskCoordinator {
       stepIndex: 0,
       reviewVerdict: null,
       goal,
+      source,
       planRunIds: [],
       planPath: null,
       repoOrder: [],

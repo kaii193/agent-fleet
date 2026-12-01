@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { AgentProfile, AgentRole, Project, SkillSummary, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, AgentRole, IssueSource, Project, SkillSummary, Workflow, Workspace } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { AgentForm, type AgentFormValues } from "./AgentForm";
+import { IssueSourceForm, type IssueSourceValues } from "./IssueSourceForm";
 import { Modal } from "./Modal";
 import { SharedSkillsForm } from "./SharedSkillsForm";
 import { WorkflowForm, type WorkflowFormValues } from "./WorkflowForm";
@@ -18,23 +19,26 @@ interface Team {
   workflows: Workflow[];
   projects: Project[];
   workspaces: Workspace[];
+  issueSources: IssueSource[];
 }
 
 type Editor =
   | { kind: "agent"; agent: AgentProfile | null }
   | { kind: "workflow"; workflow: Workflow | null }
   | { kind: "shared-skills"; workspace: Workspace }
+  | { kind: "issue-source"; project: Project }
   | null;
 
 async function fetchTeam(): Promise<Team> {
-  const [skills, agents, workflows, projects, workspaces] = await Promise.all([
+  const [skills, agents, workflows, projects, workspaces, issueSources] = await Promise.all([
     callDaemon("listSkills", {}),
     callDaemon("listAgents", {}),
     callDaemon("listWorkflows", {}),
     callDaemon("listProjects", {}),
     callDaemon("listWorkspaces", {}),
+    callDaemon("listIssueSources", {}),
   ]);
-  return { skills, agents, workflows, projects, workspaces };
+  return { skills, agents, workflows, projects, workspaces, issueSources };
 }
 
 interface TeamSectionProps {
@@ -165,6 +169,37 @@ export function TeamView({ onError }: TeamViewProps) {
         ))}
       </TeamSection>
 
+      <TeamSection title="GitHub issues">
+        {team.projects.map((project) => {
+          const source = team.issueSources.find((candidate) => candidate.projectId === project.id);
+          const workflowName = team.workflows.find((workflow) => workflow.id === source?.workflowId)?.name ?? "missing workflow";
+          return (
+            <button type="button" className="team-card" key={project.id} data-testid="issue-source-card" onClick={() => setEditor({ kind: "issue-source", project })}>
+              <strong>{project.name}</strong>
+              <span className="chips">
+                {!source && <span className="muted">Off</span>}
+                {source && <span className="chip">label: {source.label}</span>}
+                {source && <span className="chip">{workflowName}</span>}
+                {source && !source.isEnabled && <span className="chip">paused</span>}
+              </span>
+              {source?.lastError && <span className="failure clamp-2">{source.lastError}</span>}
+            </button>
+          );
+        })}
+      </TeamSection>
+
+      {editor?.kind === "issue-source" && (
+        <Modal title={`GitHub issues for ${editor.project.name}`} onClose={closeEditor}>
+          <IssueSourceForm
+            project={editor.project}
+            source={team.issueSources.find((candidate) => candidate.projectId === editor.project.id) ?? null}
+            workflows={team.workflows}
+            onSubmit={(values: IssueSourceValues) => submit(() => callDaemon("saveIssueSource", { source: values }))}
+            onCheckNow={(projectId) => submit(() => callDaemon("pollIssueSource", { projectId }))}
+            onDelete={(projectId) => remove("Stop turning this repository's issues into tasks?", () => callDaemon("deleteIssueSource", { projectId }))}
+          />
+        </Modal>
+      )}
       {editor?.kind === "shared-skills" && (
         <Modal title={`Shared skills for ${editor.workspace.name}`} onClose={closeEditor}>
           <SharedSkillsForm

@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { AgentProfile, Project, Run, Task, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, IssueSource, Project, Run, Task, Workflow, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
@@ -10,6 +10,7 @@ export interface DaemonState {
   tasks: Task[];
   agents: AgentProfile[];
   workflows: Workflow[];
+  issueSources: IssueSource[];
 }
 
 export class CorruptStateError extends Error {
@@ -85,6 +86,7 @@ const taskSchema = z.object({
   stepIndex: z.number().default(0),
   reviewVerdict: z.enum(["blocking", "clear"]).nullable().default(null),
   goal: z.object({ condition: z.string(), rounds: z.number() }).nullable().default(null),
+  source: z.object({ kind: z.literal("github-issue"), number: z.number(), url: z.string() }).nullable().default(null),
   planRunIds: z.array(z.string()),
   planPath: z.string().nullable(),
   repoOrder: z.array(z.array(z.string())),
@@ -102,12 +104,25 @@ const stateSchema = z.object({
   tasks: z.array(taskSchema).default([]),
   agents: z.array(agentSchema).default([]),
   workflows: z.array(workflowSchema).default([]),
+  issueSources: z
+    .array(
+      z.object({
+        projectId: z.string(),
+        label: z.string(),
+        workflowId: z.string(),
+        isEnabled: z.boolean(),
+        lastPolledAt: z.string().nullable(),
+        lastError: z.string().nullable(),
+        importedCount: z.number(),
+      }),
+    )
+    .default([]),
   workspaces: z.array(workspaceSchema).default([]),
   projects: z.array(projectSchema),
   runs: z.array(runSchema),
 });
 
-const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [] };
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [] };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

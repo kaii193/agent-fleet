@@ -14,6 +14,7 @@ import { startClaudeRun } from "./run-executor.ts";
 import { RunLog } from "./run-log.ts";
 import { StateStore } from "./state-store.ts";
 import { DirectorySkillCatalog } from "./team.ts";
+import { ghIssueReader } from "./issue-source.ts";
 import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
 
@@ -83,6 +84,9 @@ async function startDaemon(): Promise<void> {
     deleteWorktree: deleteRunWorktree,
     gather: systemGatherGit,
     autoGather: config.autoGather,
+    conflictMode: config.conflictMode,
+    issueReader: ghIssueReader,
+    issuePollMinutes: config.issuePollMinutes,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     skills: new DirectorySkillCatalog(config.skillsDir),
     tasksRoot: join(config.dataDir, "tasks"),

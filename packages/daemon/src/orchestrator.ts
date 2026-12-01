@@ -1,6 +1,8 @@
 import { basename } from "node:path";
 import type {
   AgentProfile,
+  ConflictMode,
+  IssueSource,
   SkillSummary,
   TaskGoal,
   Workflow,
@@ -25,7 +27,9 @@ import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
-import { createDefaultTeam, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
+import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
+import { TaskError } from "./task-coordinator.ts";
+import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
 import type { DaemonState, StateStore } from "./state-store.ts";
@@ -49,6 +53,9 @@ export interface OrchestratorDependencies {
   deleteWorktree: (location: WorktreeLocation, isUnmergedBranchConfirmed: boolean) => Promise<WorktreeDeletionResult>;
   gather: GatherGit;
   autoGather: boolean;
+  conflictMode: ConflictMode;
+  issueReader: IssueReader;
+  issuePollMinutes: number;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
   tasksRoot: string;
@@ -80,6 +87,9 @@ const GATHER_LOST_REASON = "The daemon restarted before this run was gathered; g
 const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
+const MS_PER_MINUTE = 60_000;
+const MAX_TASK_TITLE_LENGTH = 200;
+const MAX_ISSUE_BODY_LENGTH = 19_000;
 const GOAL_ROUND_CAP_ENV = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
 const GOAL_ARMED_PREFIX = "Goal set:";
 const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checked the goal";
@@ -165,6 +175,7 @@ export class RunOrchestrator {
   private workspaces: Workspace[];
   private readonly taskCoordinator: TaskCoordinator;
   private readonly team: TeamRegistry;
+  private readonly issuePoller: IssuePoller;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -174,6 +185,15 @@ export class RunOrchestrator {
     const hasNoTeam = state.agents.length === 0 && state.workflows.length === 0;
     this.team = new TeamRegistry(hasNoTeam ? createDefaultTeam() : state, deps.skills, deps.createId);
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
+    this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
+      repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
+      hasTaskForIssue: (projectId, issueNumber) =>
+        this.taskCoordinator.listTasks().some((task) => task.homeProjectId === projectId && task.source?.number === issueNumber),
+      createTaskFromIssue: (source, issue) => this.createTaskFromIssue(source, issue),
+      persist: () => this.persist(),
+      reportError: (message, error) => this.deps.reportError(message, error),
+      now: () => this.deps.now(),
+    });
   }
 
   static async create(deps: OrchestratorDependencies): Promise<RunOrchestrator> {
@@ -182,6 +202,7 @@ export class RunOrchestrator {
     orchestrator.taskCoordinator.markInterruptedTasks();
     await orchestrator.persist();
     orchestrator.startQueuedRuns();
+    if (deps.issuePollMinutes > 0) orchestrator.issuePoller.start(deps.issuePollMinutes * MS_PER_MINUTE);
     return orchestrator;
   }
 
@@ -223,10 +244,47 @@ export class RunOrchestrator {
     return this.taskCoordinator.listTasks();
   }
 
+  listIssueSources(): IssueSource[] {
+    return this.issuePoller.list();
+  }
+
+  async saveIssueSource(source: Pick<IssueSource, "projectId" | "label" | "workflowId" | "isEnabled">): Promise<IssueSource> {
+    this.requireProject(source.projectId);
+    this.team.requireWorkflow(source.workflowId);
+    const saved = this.issuePoller.save(source);
+    await this.persist();
+    return saved;
+  }
+
+  async deleteIssueSource(projectId: string): Promise<void> {
+    this.issuePoller.remove(projectId);
+    await this.persist();
+  }
+
+  pollIssueSource(projectId: string): Promise<IssueSource> {
+    return this.issuePoller.poll(projectId);
+  }
+
+  private async createTaskFromIssue(source: IssueSource, issue: GitHubIssue): Promise<void> {
+    try {
+      await this.taskCoordinator.createTask({
+        homeProjectId: source.projectId,
+        workflow: this.team.requireWorkflow(source.workflowId),
+        title: `#${issue.number} ${issue.title}`.slice(0, MAX_TASK_TITLE_LENGTH),
+        description: `${issue.body.slice(0, MAX_ISSUE_BODY_LENGTH)}\n\nGitHub issue: ${issue.url}`,
+        goal: null,
+        source: { kind: "github-issue", number: issue.number, url: issue.url },
+      });
+    } catch (error) {
+      if (error instanceof TeamError || error instanceof TaskError) throw new IssueSourceError(`Issue #${issue.number} could not become a task: ${error.message}`);
+      throw error;
+    }
+  }
+
   createTask(input: { homeProjectId: string; workflowId: string | null; title: string; description: string; goal: TaskGoal | null; review: boolean }): Promise<Task> {
     if (input.workflowId === null && input.goal === null) throw new OrchestratorError("A task needs a workflow, a goal, or both");
     const workflow = input.workflowId === null ? this.team.goalWorkflow({ includeReview: input.review }) : this.team.requireWorkflow(input.workflowId);
-    return this.taskCoordinator.createTask({ homeProjectId: input.homeProjectId, workflow, title: input.title, description: input.description, goal: input.goal });
+    return this.taskCoordinator.createTask({ homeProjectId: input.homeProjectId, workflow, title: input.title, description: input.description, goal: input.goal, source: null });
   }
 
   approveTask(taskId: string): Promise<Task> {
@@ -363,10 +421,12 @@ export class RunOrchestrator {
   }
 
   describeDaemon(): DaemonInfo {
-    const { agent, maxConcurrentRuns, autoGather } = this.deps;
+    const { agent, maxConcurrentRuns, autoGather, conflictMode, issuePollMinutes } = this.deps;
     return {
       maxConcurrentRuns,
       autoGather,
+      conflictMode,
+      issuePollMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
     };
   }
@@ -414,6 +474,10 @@ export class RunOrchestrator {
       summary: summarizeForCommit(run.prompt),
       branchStamp: branchStampFrom(this.deps.now()),
     });
+    if (result.outcome === "conflict" && this.deps.conflictMode === "human") {
+      this.markNeedsYou(runId, `Conflicts with ${result.integrationBranch} in ${result.conflictedFiles.join(", ")}; resolve them yourself, then gather again`);
+      return result;
+    }
     if (result.outcome === "conflict") {
       await this.resolveConflict(run, project, result.conflictedFiles, result.integrationBranch);
       return result;
@@ -786,6 +850,7 @@ export class RunOrchestrator {
       tasks: this.taskCoordinator.listTasks(),
       agents: this.team.listAgents(),
       workflows: this.team.listWorkflows(),
+      issueSources: this.issuePoller.list(),
     });
   }
 

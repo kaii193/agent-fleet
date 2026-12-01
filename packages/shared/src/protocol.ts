@@ -1,4 +1,4 @@
-import type { AgentProfile, Project, Run, Task, TaskGoal, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, ConflictMode, IssueSource, Project, Run, Task, TaskGoal, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -29,6 +29,10 @@ export interface DaemonMethods {
   listWorkflows: { params: Record<string, never>; result: Workflow[] };
   saveWorkflow: { params: { workflow: Omit<Workflow, "id"> & { id: string | null } }; result: Workflow };
   deleteWorkflow: { params: { workflowId: string }; result: { deleted: true } };
+  listIssueSources: { params: Record<string, never>; result: IssueSource[] };
+  saveIssueSource: { params: { source: Pick<IssueSource, "projectId" | "label" | "workflowId" | "isEnabled"> }; result: IssueSource };
+  deleteIssueSource: { params: { projectId: string }; result: { deleted: true } };
+  pollIssueSource: { params: { projectId: string }; result: IssueSource };
   listTasks: { params: Record<string, never>; result: Task[] };
   createTask: {
     params: { homeProjectId: string; workflowId: string | null; title: string; description: string; goal: TaskGoal | null; review: boolean };
@@ -72,6 +76,8 @@ export interface AgentSetup {
 export interface DaemonInfo {
   maxConcurrentRuns: number;
   autoGather: boolean;
+  conflictMode: ConflictMode;
+  issuePollMinutes: number;
   agent: AgentSetup;
 }
 
@@ -89,6 +95,10 @@ export const DAEMON_METHOD_NAMES = [
   "listWorkflows",
   "saveWorkflow",
   "deleteWorkflow",
+  "listIssueSources",
+  "saveIssueSource",
+  "deleteIssueSource",
+  "pollIssueSource",
   "listTasks",
   "createTask",
   "approveTask",

@@ -40,6 +40,24 @@ export interface TaskGoal {
 
 export type GoalOutcome = "met" | "not-met";
 
+export interface TaskSource {
+  kind: "github-issue";
+  number: number;
+  url: string;
+}
+
+export interface IssueSource {
+  projectId: string;
+  label: string;
+  workflowId: string;
+  isEnabled: boolean;
+  lastPolledAt: string | null;
+  lastError: string | null;
+  importedCount: number;
+}
+
+export type ConflictMode = "agent" | "human";
+
 export interface Task {
   id: string;
   homeProjectId: string;
@@ -51,6 +69,7 @@ export interface Task {
   stepIndex: number;
   reviewVerdict: ReviewVerdict | null;
   goal: TaskGoal | null;
+  source: TaskSource | null;
   planRunIds: string[];
   planPath: string | null;
   repoOrder: string[][];

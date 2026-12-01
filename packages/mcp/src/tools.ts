@@ -24,7 +24,7 @@ const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 const DEFAULT_GOAL_ROUNDS = 9;
 const MAX_GOAL_ROUNDS = 30;
-const APPROVAL_NOTE = "A new task is checked by the supervisor at once and, when ready, waits in Queued to run in priority order; with hold it waits On hold until a person drags it to Queued in the Agent Fleet app. Starting held tasks, approving, rejecting and requesting changes happen only in the app; agents cannot do them through this server.";
+const APPROVAL_NOTE = "A new task is checked by the supervisor at once and, when ready, waits in Queued to run in priority order; with hold it waits On hold until it is started. start_tasks starts held tasks or resumes stopped ones when the user asks; approving, rejecting and requesting changes happen only in the app.";
 
 function defineTool<Schema extends z.ZodType>(definition: {
   name: string;
@@ -117,15 +117,15 @@ function resolveMode(workflows: readonly Workflow[], args: { workflow?: string |
 
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
-  if (task.stage === "on-hold" && task.readinessNote && !task.isChecked) return `Blocked and put back On hold: ${task.readinessNote}. Fix the task with update_task (it is checked again), then a person drags it to Queued in the app.`;
-  if (task.stage === "on-hold") return task.isChecked ? "On hold, checked and Ready: it runs as soon as a person drags it to Queued in the Agent Fleet app." : "On hold: nothing runs until a person drags it to Queued in the Agent Fleet app (Tasks tab).";
+  if (task.stage === "on-hold" && task.readinessNote && !task.isChecked) return `Blocked and put back On hold: ${task.readinessNote}. Fix the task with update_task (it is checked again), then start it with start_tasks when the user asks.`;
+  if (task.stage === "on-hold") return task.isChecked ? "On hold, checked and Ready: start_tasks runs it when the user asks." : "On hold: nothing runs until it is started (start_tasks when the user asks, or the app).";
   if (task.stage === "backlog" && !task.isChecked) return "Queued; the supervisor checks it before it runs.";
   if (task.stage === "backlog") return task.dependsOn.length > 0 ? "Checked and ready; it runs when its dependencies are merged and a slot is free." : "Checked and ready; it runs when a slot is free.";
   if (task.stage === "checking") return "The supervisor is checking whether the task is ready (goal and a runnable proof).";
   if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
   if (task.stage === "awaiting-approval") return `Waiting for a person to approve the ${step?.role === "plan" ? "plan" : "review"} in the Agent Fleet app.`;
   if (task.stage === "done") return "Finished; the developers' work was gathered into a fleet/ branch of each repository.";
-  if (task.stage === "failed") return `Stopped: ${task.failureReason ?? "unknown reason"}`;
+  if (task.stage === "failed") return `Stopped: ${task.failureReason ?? "unknown reason"}. When the user asks, start_tasks resumes it from the step that stopped.`;
   if (task.stage === "rejected") return "Rejected by a person.";
   return `Agents are working on the ${step?.role ?? task.stage} step.`;
 }
@@ -345,6 +345,21 @@ export const TOOLS: readonly McpTool[] = [
         plan: documents.plan ? { path: documents.plan.path, content: truncate(documents.plan.content) } : null,
         review: documents.review ? { path: documents.review.path, content: truncate(documents.review.content) } : null,
       };
+    },
+  }),
+  defineTool({
+    name: "start_tasks",
+    title: "Start or resume Agent Fleet tasks",
+    description:
+      "Start tasks that wait On hold, or resume Stopped tasks from the step that stopped (earlier steps are kept). Use it only when the user asks to start, run or resume tasks. Tasks that depend on each other must be started together: the daemon refuses a group that leaves out an On hold task one of them depends on, and its message names the missing tasks.",
+    input: z.object({
+      task_ids: z.array(z.string().min(1)).min(1).max(100).describe(`Task ids, or unique prefixes of at least ${MIN_TASK_ID_PREFIX} characters.`),
+    }),
+    async run(args, daemon) {
+      const [tasks, projects] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {})]);
+      const taskIds = args.task_ids.map((reference) => findTask(tasks, reference).id);
+      const started = await daemon("startTasks", { taskIds });
+      return started.map((task) => ({ ...summarizeTask(task, projects), next: describeNextStep(task) }));
     },
   }),
   defineTool({

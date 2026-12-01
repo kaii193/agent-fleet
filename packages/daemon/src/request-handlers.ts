@@ -34,7 +34,7 @@ const taskDraftShape = {
   dependsOn: z.array(z.string()).max(50),
   targetBranch: z.string().max(200).nullable().default(null),
 };
-const createTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape });
+const createTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape, hold: z.boolean().default(false) });
 const updateTaskSchema = z.object({ taskId: z.string(), draft: z.object(taskDraftShape) });
 const agentRoleSchema = z.enum(["plan", "dev", "review"]);
 const MAX_SKILLS_PER_AGENT = 50;

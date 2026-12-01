@@ -1362,6 +1362,11 @@ tbody tr.selected {
   background: color-mix(in srgb, var(--running) 14%, transparent);
 }
 
+.chip.ready {
+  color: var(--done);
+  background: color-mix(in srgb, var(--done) 16%, transparent);
+}
+
 .chip.reference {
   color: var(--ink);
   font-weight: 600;

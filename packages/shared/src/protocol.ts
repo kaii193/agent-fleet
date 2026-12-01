@@ -29,6 +29,10 @@ export interface TaskDraftParams {
   targetBranch: string | null;
 }
 
+export interface CreateTaskParams extends TaskDraftParams {
+  hold?: boolean;
+}
+
 export interface SkillSummary {
   name: string;
   description: string;
@@ -49,7 +53,7 @@ export interface DaemonMethods {
   deleteIssueSource: { params: { projectId: string }; result: { deleted: true } };
   pollIssueSource: { params: { projectId: string }; result: IssueSource };
   listTasks: { params: Record<string, never>; result: Task[] };
-  createTask: { params: TaskDraftParams; result: Task };
+  createTask: { params: CreateTaskParams; result: Task };
   updateTask: { params: { taskId: string; draft: Omit<TaskDraftParams, "homeProjectId"> }; result: Task };
   resubmitTask: { params: { taskId: string }; result: Task };
   startTasks: { params: { taskIds: string[] }; result: Task[] };

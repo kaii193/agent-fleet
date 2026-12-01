@@ -20,11 +20,7 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
-const createStartedTask = async (params) => {
-  const task = await daemon("createTask", params);
-  await daemon("startTasks", { taskIds: [task.id] });
-  return task;
-};
+const createStartedTask = (params) => daemon("createTask", params);
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 if (await isDaemonListening(PIPE)) {
@@ -63,18 +59,39 @@ writeFileSync(
 log(`team file loaded=${Boolean((await daemon("setTeamFile", { path: teamFile })).loadedAt)}`);
 const [project] = await daemon("listProjects");
 const base = { homeProjectId: project.id, mode: { kind: "auto" }, dependsOn: [], goal: null, priority: "P2", risk: "low" };
-const withIssue = await createStartedTask({ ...base, title: "Add multiply(a, b)", description: "Export multiply(a, b) from calc.mjs returning a * b. Implements #7." });
 const withoutIssue = await createStartedTask({ ...base, title: "Add subtract(a, b)", description: "Export subtract(a, b) from calc.mjs returning a - b." });
-const names = { [withIssue.id]: "with #7", [withoutIssue.id]: "without issue" };
+const withIssue = await createStartedTask({ ...base, title: "Add multiply(a, b)", description: "Export multiply(a, b) from calc.mjs returning a * b. Implements #7.", dependsOn: [withoutIssue.id] });
+const held = await daemon("createTask", { ...base, title: "Add divide(a, b)", description: "Export divide(a, b) from calc.mjs returning a / b. Implements #8.", hold: true });
+const names = { [withIssue.id]: "with #7 (after subtract)", [withoutIssue.id]: "without issue", [held.id]: "held #8" };
+log(`created: ${withoutIssue.stage} / ${withIssue.stage} / ${held.stage}`);
+const refusal = await daemon("createTask", { ...base, title: "Needs the held one", description: "Implements #9.", dependsOn: [held.id] }).then(() => "created", (error) => error.message);
+log(`queued task depending on a held task: ${refusal}`);
 
-const verdicts = {};
-const deadline = Date.now() + 300_000;
-while (Date.now() < deadline && Object.keys(verdicts).length < 2) {
-  for (const task of await daemon("listTasks")) {
-    if (verdicts[task.id] || ["backlog", "checking"].includes(task.stage)) continue;
-    verdicts[task.id] = task.stage;
-    log(`${names[task.id]} -> ${task.stage}${task.readinessNote ? ` · ${task.readinessNote}` : ""}`);
+const seen = {};
+let heldStartedAt = 0;
+const startedAt = Date.now();
+const deadline = startedAt + 300_000;
+const byId = async () => Object.fromEntries((await daemon("listTasks")).map((task) => [task.id, task]));
+while (Date.now() < deadline) {
+  const tasks = await byId();
+  for (const task of Object.values(tasks)) {
+    if (!names[task.id]) continue;
+    const marker = `${task.stage}|${task.isChecked}`;
+    if (seen[task.id] === marker) continue;
+    seen[task.id] = marker;
+    log(`${names[task.id]} -> ${task.stage}${task.stage === "backlog" ? (task.isChecked ? " (Ready)" : " (not checked)") : ""}${task.readinessNote ? ` · ${task.readinessNote}` : ""}`);
   }
+  if (!heldStartedAt && Date.now() - startedAt > 15_000) {
+    const heldRuns = (await daemon("listRuns")).filter((run) => run.taskId === held.id).length;
+    log(`held after 15s: stage=${tasks[held.id].stage} runs=${heldRuns}`);
+    await daemon("startTasks", { taskIds: [held.id] });
+    heldStartedAt = Date.now();
+    log("dragged held #8 to Queued (startTasks)");
+  }
+  const isWithoutDone = tasks[withoutIssue.id].stage === "needs-input";
+  const isWithReady = tasks[withIssue.id].stage === "backlog" && tasks[withIssue.id].isChecked;
+  const isHeldChecked = heldStartedAt > 0 && !["on-hold", "checking"].includes(tasks[held.id].stage) && !(tasks[held.id].stage === "backlog" && !tasks[held.id].isChecked);
+  if (isWithoutDone && isWithReady && isHeldChecked) break;
   await sleep(2000);
 }
 await daemon("shutdown");

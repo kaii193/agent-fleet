@@ -22,11 +22,7 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
-const createStartedTask = async (params) => {
-  const task = await daemon("createTask", params);
-  await daemon("startTasks", { taskIds: [task.id] });
-  return task;
-};
+const createStartedTask = (params) => daemon("createTask", params);
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 if (await isDaemonListening(PIPE)) {

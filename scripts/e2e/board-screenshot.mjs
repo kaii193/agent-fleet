@@ -38,15 +38,16 @@ spawn("node", [join(ROOT, "packages", "daemon", "src", "main.ts")], { env, detac
 for (let attempt = 0; attempt < 50 && !(await isDaemonListening(PIPE)); attempt++) await sleep(200);
 const project = await daemon("addProject", { repoPath: repo });
 const base = { homeProjectId: project.id, description: "x", goal: null, mode: { kind: "auto" }, targetBranch: null };
-const make = (title, priority, risk, dependsOn = []) => daemon("createTask", { ...base, title, priority, risk, dependsOn });
+const make = (title, priority, risk, dependsOn = [], hold = true) => daemon("createTask", { ...base, title, priority, risk, dependsOn, hold });
 const memory = await make("Bộ nhớ dài hạn chạy được trên prod, có giám sát và bộ đo chất lượng (GFA #31)", "P1", "high");
 await make("Xoá sạch dữ liệu Findy khi khách xoá tài khoản, không để dữ liệu sống lại (GFA #32)", "P1", "high", [memory.id]);
 const interest = await make("Findy nhớ nhu cầu tìm nhà (interest) và việc khách định làm (pending) (GFA #33)", "P1", null, [memory.id]);
 await make("Khách xem, xoá điều Findy nhớ và tắt việc ghi nhớ (GFA #34)", "P1", null, [interest.id]);
 await make("Findy không quên phần đầu của cuộc chat dài — rolling summary (GFA #35)", "P2", "medium");
 await make("Findy nối mạch với lần trò chuyện trước — digest, khối LẦN TRƯỚC, tìm chuyện cũ (GFA #36)", "P2", null);
-const failing = await make("Sửa lỗi chính tả trong README", "P3", "low");
-await daemon("startTasks", { taskIds: [failing.id] });
+const typo = await make("Sửa lỗi chính tả trong README", "P3", "low", [], false);
+await sleep(2500);
+await make("Cập nhật mục cài đặt trong README sau khi sửa chính tả", "P3", "low", [typo.id], false);
 await sleep(2500);
 
 const electron = createRequire(join(APP_DIR, "package.json"))("electron");

@@ -37,6 +37,7 @@ export type {
 } from "./domain.ts";
 export type {
   AgentSetup,
+  CreateTaskParams,
   DaemonInfo,
   DaemonMessage,
   DaemonMethodName,

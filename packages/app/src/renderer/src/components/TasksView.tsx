@@ -21,8 +21,8 @@ interface Lane {
 }
 
 const LANES: readonly Lane[] = [
-  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Drag to Queued to start", order: "priority" },
-  { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Runs when a slot is free", order: "priority" },
+  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started. Drag to Queued to check and run", order: "priority" },
+  { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
   { key: "needs-you", title: "Needs you", stages: ["needs-input", "awaiting-approval"], hint: null, order: "recent" },
   { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
   { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
@@ -114,7 +114,8 @@ function TaskCard({ task, repositoryName, waitsFor, showsStage, isSelected, isDr
       <span className="task-card-chips">
         <span className={`chip priority-${task.priority}`}>{task.priority}</span>
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
-        {showsStage && <TaskStageBadge stage={task.stage} />}
+        {showsStage && task.stage !== "backlog" && <TaskStageBadge stage={task.stage} />}
+        {task.stage === "backlog" && <span className={task.isChecked ? "chip ready" : "chip"}>{task.isChecked ? "Ready" : "Not checked"}</span>}
         {reference && <span className="chip reference">{reference}</span>}
       </span>
       <strong className="task-card-title" title={task.title}>

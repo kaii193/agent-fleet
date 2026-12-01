@@ -130,6 +130,7 @@ const taskSchema = z.object({
   failureReason: z.string().nullable(),
   isRetryable: z.boolean().default(false),
   retryCount: z.number().int().min(0).default(0),
+  isChecked: z.boolean().default(false),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

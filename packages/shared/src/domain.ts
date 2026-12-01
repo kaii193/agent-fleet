@@ -110,6 +110,7 @@ export interface Task {
   failureReason: string | null;
   isRetryable: boolean;
   retryCount: number;
+  isChecked: boolean;
   createdAt: string;
   updatedAt: string;
 }

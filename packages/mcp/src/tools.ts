@@ -24,7 +24,7 @@ const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 const DEFAULT_GOAL_ROUNDS = 9;
 const MAX_GOAL_ROUNDS = 30;
-const APPROVAL_NOTE = "New tasks wait On hold until a person presses Start in the Agent Fleet app (Tasks tab). Starting, approving, rejecting and requesting changes happen only in the app; agents cannot do them through this server.";
+const APPROVAL_NOTE = "A new task is checked by the supervisor at once and, when ready, waits in Queued to run in priority order; with hold it waits On hold until a person drags it to Queued in the Agent Fleet app. Starting held tasks, approving, rejecting and requesting changes happen only in the app; agents cannot do them through this server.";
 
 function defineTool<Schema extends z.ZodType>(definition: {
   name: string;
@@ -117,8 +117,9 @@ function resolveMode(workflows: readonly Workflow[], args: { workflow?: string |
 
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
-  if (task.stage === "on-hold") return "On hold: it runs only after a person presses Start in the Agent Fleet app (Tasks tab).";
-  if (task.stage === "backlog") return task.dependsOn.length > 0 ? "In the backlog; it starts when its dependencies are done and a slot is free." : "In the backlog; the supervisor picks it up when a slot is free.";
+  if (task.stage === "on-hold") return "On hold: nothing runs until a person drags it to Queued in the Agent Fleet app (Tasks tab); it is checked then.";
+  if (task.stage === "backlog" && !task.isChecked) return "Queued; the supervisor checks it before it runs.";
+  if (task.stage === "backlog") return task.dependsOn.length > 0 ? "Checked and ready; it runs when its dependencies are merged and a slot is free." : "Checked and ready; it runs when a slot is free.";
   if (task.stage === "checking") return "The supervisor is checking whether the task is ready (goal and a runnable proof).";
   if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
   if (task.stage === "awaiting-approval") return `Waiting for a person to approve the ${step?.role === "plan" ? "plan" : "review"} in the Agent Fleet app.`;
@@ -212,10 +213,10 @@ export const TOOLS: readonly McpTool[] = [
   }),
   defineTool({
     name: "create_task",
-    title: "Add a task to Agent Fleet (it waits On hold)",
+    title: "Add a task to Agent Fleet",
     description: [
       "Before writing the first task in a conversation, call get_task_writing_guide and follow it.",
-      "Add a task to Agent Fleet. It lands On hold and runs only after a person presses Start in the app. Once started, the supervisor picks backlog tasks by priority (P0 first) once their dependencies are done, checks that each is ready (a clear outcome and a proof the repository's developer can run), picks the workflow from the risk, and the team plans, develops, reviews and gathers the work.",
+      "Add a task to Agent Fleet. The supervisor checks it at once (a clear outcome and a proof the repository's developer can run): a ready task waits in Queued and runs by priority (P0 first) once its dependencies are merged; a task that is not ready goes to Needs input with the reason. Set `hold` when the user says not to do it yet (for example a later sprint): it then waits On hold, unchecked, until a person drags it to Queued in the app.",
       "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list. Give `goal` as checkable evidence using only commands from list_agents' allowedCommands for that repository's developer; the implement step loops until a separate checker sees it met.",
       "Leave `workflow` empty to let the risk choose it; set `goal_only` for small tasks that need no plan.",
       APPROVAL_NOTE,
@@ -233,6 +234,7 @@ export const TOOLS: readonly McpTool[] = [
       goal_only: z.boolean().optional().describe("Skip planning: only the goal loop (needs `goal`)."),
       review: z.boolean().optional().describe("With goal_only: also review before gathering."),
       target_branch: z.string().optional().describe("Branch the pull request targets, when the repository allows more than one (e.g. main or dev for mvp); empty = the repository's default."),
+      hold: z.boolean().optional().describe("true only when the user says not to start it yet; it then waits On hold until a person drags it to Queued in the app."),
     }),
     async run(args, daemon) {
       const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
@@ -248,6 +250,7 @@ export const TOOLS: readonly McpTool[] = [
         risk: args.risk ?? null,
         dependsOn: resolveDependencies(tasks, args.depends_on),
         targetBranch: args.target_branch?.trim() || null,
+        hold: args.hold ?? false,
       });
       return { ...summarizeTask(task, projects), next: describeNextStep(task), note: APPROVAL_NOTE };
     },

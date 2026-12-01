@@ -55,6 +55,7 @@ export interface TaskDraft {
 export interface NewTask extends TaskDraft {
   homeProjectId: string;
   source: TaskSource | null;
+  hold: boolean;
 }
 
 export interface TaskHost {
@@ -116,6 +117,7 @@ const FRESH_PROGRESS = {
   revisionNote: null,
   failureReason: null,
   isRetryable: false,
+  isChecked: false,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
@@ -182,7 +184,7 @@ export class TaskCoordinator {
   markInterruptedTasks(): void {
     for (const task of this.tasks.values()) {
       if (task.stage === "checking" && !(task.checkRunId && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status))) {
-        this.update(task.id, { stage: "backlog", checkRunId: null });
+        this.update(task.id, { stage: "backlog", checkRunId: null, isChecked: false });
         continue;
       }
       const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
@@ -195,7 +197,9 @@ export class TaskCoordinator {
 
   async createTask(input: NewTask): Promise<Task> {
     this.host.requireProject(input.homeProjectId);
-    const draft = this.validateDraft(input, null);
+    const { hold, ...fields } = input;
+    const draft = this.validateDraft(fields, null);
+    if (!hold) this.assertNoHeldDependency(draft.dependsOn);
     const createdAt = this.host.now().toISOString();
     const task: Task = {
       id: this.host.createId(),
@@ -212,15 +216,32 @@ export class TaskCoordinator {
     this.host.notifyTask(task);
     await mkdir(this.taskDirectory(task.id), { recursive: true });
     await this.host.persist();
-    return task;
+    if (!hold) await this.enqueue(task.id);
+    return this.requireTask(task.id);
+  }
+
+  private async enqueue(taskId: string): Promise<void> {
+    const supervisor = this.host.supervisorAgent();
+    this.update(taskId, { stage: "backlog", isChecked: !supervisor });
+    await this.host.persist();
+    if (!supervisor) return;
+    try {
+      await this.startReadinessCheck(taskId, supervisor);
+    } catch (error) {
+      this.host.reportError(`Could not check task ${taskId} yet; it is checked when its turn comes`, error);
+    }
   }
 
   async updateTask(taskId: string, draft: TaskDraft): Promise<Task> {
     const task = this.requireTask(taskId);
     if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks in the backlog or waiting for input can be edited`);
-    const next = this.update(taskId, this.validateDraft(draft, taskId));
+    const validated = this.validateDraft(draft, taskId);
+    if (task.stage === "backlog") this.assertNoHeldDependency(validated.dependsOn);
+    const next = this.update(taskId, { ...validated, isChecked: false });
     await this.host.persist();
-    return next;
+    if (next.stage !== "backlog") return next;
+    await this.enqueue(taskId);
+    return this.requireTask(taskId);
   }
 
   removeTask(taskId: string): void {
@@ -233,9 +254,8 @@ export class TaskCoordinator {
     const members = [...group].map((taskId) => this.requireStage(taskId, "on-hold"));
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
-    const started = members.map((task) => this.update(task.id, { stage: "backlog" }));
-    await this.host.persist();
-    return started;
+    for (const task of members) await this.enqueue(task.id);
+    return members.map((task) => this.requireTask(task.id));
   }
 
   async holdTogether(taskIds: readonly string[]): Promise<Task[]> {
@@ -245,9 +265,14 @@ export class TaskCoordinator {
       .filter((candidate) => candidate.stage === "backlog" && !group.has(candidate.id) && candidate.dependsOn.some((dependencyId) => group.has(dependencyId)))
       .map((candidate) => candidate.id);
     if (missing.length > 0) throw new TaskError(`Put these on hold too, because they depend on the tasks: ${this.titlesOf(missing)}`);
-    const held = members.map((task) => this.update(task.id, { stage: "on-hold" }));
+    const held = members.map((task) => this.update(task.id, { stage: "on-hold", isChecked: false }));
     await this.host.persist();
     return held;
+  }
+
+  private assertNoHeldDependency(dependsOn: readonly string[]): void {
+    const held = dependsOn.filter((dependencyId) => this.tasks.get(dependencyId)?.stage === "on-hold");
+    if (held.length > 0) throw new TaskError(`It depends on tasks that are On hold (${this.titlesOf(held)}): hold this task too, or start those first`);
   }
 
   private titlesOf(taskIds: readonly string[]): string {
@@ -256,16 +281,16 @@ export class TaskCoordinator {
 
   async resubmit(taskId: string): Promise<Task> {
     this.requireStage(taskId, "needs-input");
-    const next = this.update(taskId, { stage: "backlog", readinessNote: null });
-    await this.host.persist();
-    return next;
+    this.update(taskId, { readinessNote: null });
+    await this.enqueue(taskId);
+    return this.requireTask(taskId);
   }
 
   async pull(taskId: string): Promise<void> {
-    this.requireStage(taskId, "backlog");
+    const task = this.requireStage(taskId, "backlog");
     const supervisor = this.host.supervisorAgent();
-    if (!supervisor) {
-      await this.begin(taskId, this.requireTask(taskId).risk ?? DEFAULT_RISK);
+    if (task.isChecked || !supervisor) {
+      await this.begin(taskId, task.risk ?? DEFAULT_RISK);
       return;
     }
     await this.startReadinessCheck(taskId, supervisor);
@@ -328,8 +353,15 @@ export class TaskCoordinator {
       return;
     }
     const task = this.requireTask(taskId);
-    this.update(taskId, { checkRunId: null, readinessNote: verdict.reasons || null, commitTitle: verdict.commitTitle });
-    await this.begin(taskId, task.risk ?? verdict.risk ?? DEFAULT_RISK);
+    this.update(taskId, {
+      stage: "backlog",
+      isChecked: true,
+      checkRunId: null,
+      risk: task.risk ?? verdict.risk ?? DEFAULT_RISK,
+      readinessNote: verdict.reasons || null,
+      commitTitle: verdict.commitTitle,
+    });
+    await this.host.persist();
   }
 
   private async begin(taskId: string, risk: TaskRisk): Promise<void> {

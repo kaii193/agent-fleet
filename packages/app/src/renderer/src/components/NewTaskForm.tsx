@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { Project, TaskDraftParams, TaskPriority, TaskRisk, Workflow } from "@agent-fleet/shared";
+import type { CreateTaskParams, Project, TaskPriority, TaskRisk, Workflow } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { ROLE_LABELS } from "./TeamView";
 
-export type TaskDraft = TaskDraftParams;
+export type TaskDraft = CreateTaskParams;
 
 interface NewTaskFormProps {
   projects: readonly Project[];
@@ -33,6 +33,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
   const [priority, setPriority] = useState<TaskPriority>("P2");
   const [risk, setRisk] = useState<TaskRisk | null>(null);
   const [isReviewed, setIsReviewed] = useState(false);
+  const [isHeld, setIsHeld] = useState(false);
   const [targetBranch, setTargetBranch] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
@@ -57,6 +58,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
       risk,
       dependsOn: [],
       targetBranch: targetBranch.trim() || null,
+      hold: isHeld,
     });
     setIsSubmitting(false);
     if (!isCreated) return;
@@ -168,9 +170,13 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
           Review before gathering
         </label>
       )}
+      <label className="inline">
+        <input type="checkbox" data-testid="task-hold" checked={isHeld} onChange={(event) => setIsHeld(event.target.checked)} />
+        Not yet: keep it On hold (it is checked when you drag it to Queued)
+      </label>
       <div className="modal-actions">
         <button className="primary" type="submit" data-testid="create-task-button" disabled={isSubmitting || !canSubmit}>
-          Add (on hold)
+          {isHeld ? "Add on hold" : "Add and check"}
         </button>
       </div>
     </form>

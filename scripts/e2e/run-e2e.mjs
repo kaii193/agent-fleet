@@ -506,7 +506,7 @@ async function removeEarlierHoldCheckTasks() {
 async function phaseHoldAndStart() {
   await removeEarlierHoldCheckTasks();
   const project = (await daemon("listProjects"))[0];
-  const base = { homeProjectId: project.id, description: "e2e hold check", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null };
+  const base = { homeProjectId: project.id, description: "e2e hold check", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null, hold: true };
   const first = await daemon("createTask", { ...base, title: "Hold check A", dependsOn: [] });
   const second = await daemon("createTask", { ...base, title: "Hold check B", dependsOn: [first.id] });
   const third = await daemon("createTask", { ...base, title: "Hold check C", dependsOn: [second.id] });
@@ -516,7 +516,7 @@ async function phaseHoldAndStart() {
     const count = await cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"][data-stage="on-hold"]')].filter((card) => card.textContent.includes("Hold check")).length`);
     return count === 3 ? count : null;
   }, 10_000, 300);
-  check("H1 new tasks land On hold and show in the On hold column", [first, second, third].every((task) => task.stage === "on-hold") && onHoldCards === 3, `${onHoldCards} hold-check cards on hold`);
+  check("H1 tasks created with hold land On hold and show in the On hold column", [first, second, third].every((task) => task.stage === "on-hold") && onHoldCards === 3, `${onHoldCards} hold-check cards on hold`);
 
   await uiStubConfirm([false]);
   const firstDrop = await uiDrag("Hold check C", "queued");

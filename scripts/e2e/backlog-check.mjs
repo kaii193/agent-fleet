@@ -12,11 +12,7 @@ const env = { ...process.env, AGENT_FLEET_DATA_DIR: join(WORK, "data"), AGENT_FL
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
-const createStartedTask = async (params) => {
-  const task = await daemon("createTask", params);
-  await daemon("startTasks", { taskIds: [task.id] });
-  return task;
-};
+const createStartedTask = (params) => daemon("createTask", params);
 
 function callMcp(name, args) {
   const server = spawn("node", [join(ROOT, "packages", "mcp", "src", "main.ts")], { env: { ...process.env, AGENT_FLEET_PIPE: PIPE }, stdio: ["pipe", "pipe", "inherit"] });

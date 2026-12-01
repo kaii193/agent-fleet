@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type {
   AgentProfile,
+  CreateTaskParams,
   StorageClearResult,
   StorageTarget,
   StorageUsage,
@@ -406,6 +407,7 @@ export class RunOrchestrator {
         description: `${issue.body.slice(0, MAX_ISSUE_BODY_LENGTH)}\n\nGitHub issue: ${issue.url}`,
         goal: null,
         source: { kind: "github-issue", number: issue.number, url: issue.url },
+        hold: false,
       });
       this.pumpTasks();
     } catch (error) {
@@ -414,10 +416,11 @@ export class RunOrchestrator {
     }
   }
 
-  async createTask(input: TaskDraftParams): Promise<Task> {
+  async createTask(input: CreateTaskParams): Promise<Task> {
     if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
     this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
-    const task = await this.taskCoordinator.createTask({ ...input, source: null });
+    const { hold, ...draft } = input;
+    const task = await this.taskCoordinator.createTask({ ...draft, source: null, hold: hold ?? false });
     this.pumpTasks();
     return task;
   }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Project, Run, RunEvent } from "@agent-fleet/shared";
 import { formatElapsed } from "../console-model";
 import { describeRunEvent, formatCost } from "../format";
@@ -22,6 +22,14 @@ const STOPPABLE_STATUSES: ReadonlySet<Run["status"]> = new Set(["queued", "runni
 export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, onDeleteWorktree, onMergeRun, onClose }: RunDetailProps) {
   const [diff, setDiff] = useState<{ runId: string; text: string } | null>(null);
   const [isMerging, setIsMerging] = useState(false);
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
   const isStoppable = STOPPABLE_STATUSES.has(run.status);
   const canDeleteWorktree = !isStoppable && run.worktreePath !== null;
   const canGather = canDeleteWorktree && run.status === "succeeded" && (run.mergeState === null || run.mergeState === "needs-you");
@@ -38,16 +46,23 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
   };
 
   return (
-    <aside className="drawer" data-testid="run-detail" data-run-id={run.id}>
-      <div className="drawer-top">
-        <span data-testid="run-detail-status">
-          <StatusBadge status={run.status} />
-          <GatherBadge run={run} />
-        </span>
-        <button type="button" className="ghost" onClick={onClose} aria-label="Close run details">
-          Close
-        </button>
-      </div>
+    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal task-modal" role="dialog" aria-modal="true" aria-label={`Run ${run.id.slice(0, 8)}`} data-testid="run-detail" data-run-id={run.id}>
+      <header className="task-modal-head">
+        <div className="drawer-top">
+          <span data-testid="run-detail-status">
+            <StatusBadge status={run.status} />
+            <GatherBadge run={run} />
+          </span>
+          <button type="button" className="ghost" onClick={onClose} aria-label="Close run details">
+            Close
+          </button>
+        </div>
+        <h3 className="task-title">
+          {project?.name ?? "Run"} · <span className="mono">{run.id.slice(0, 8)}</span>
+        </h3>
+      </header>
+      <div className="task-modal-body">
       <p className="drawer-prompt">{run.prompt}</p>
       {run.failureReason && <p className="failure">{run.failureReason}</p>}
       {run.goalRounds !== null && (
@@ -117,6 +132,8 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
         ))}
         {events.length === 0 && <li className="muted">No activity yet.</li>}
       </ol>
-    </aside>
+      </div>
+    </div>
+    </div>
   );
 }

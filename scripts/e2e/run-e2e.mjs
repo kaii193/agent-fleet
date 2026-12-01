@@ -58,8 +58,9 @@ async function waitUntil(description, produce, timeoutMs = AGENT_RUN_TIMEOUT_MS,
 
 function latestDaemonPid() {
   const lines = readFileSync(join(DATA_DIR, "daemon.log"), "utf8").trim().split("\n");
-  const listeningLine = lines.reverse().find((line) => line.includes("listening on"));
-  return Number(/daemon (\d+) listening/.exec(listeningLine)[1]);
+  const listeningLine = lines.reverse().find((line) => line.includes("listening on")) ?? "";
+  const match = /daemon (\d+) listening/.exec(listeningLine);
+  return match ? Number(match[1]) : null;
 }
 
 function countClaudeProcessesFor(worktreeName) {
@@ -593,6 +594,10 @@ async function checkRefreshKeepsTheTab() {
 }
 
 async function phaseShutdown() {
+  if (await isDaemonListening(PIPE) && latestDaemonPid() === null) {
+    await daemon("shutdown");
+    await waitUntil("daemon stopped before restart", async () => !(await isDaemonListening(PIPE)), 15_000, 300);
+  }
   if (!(await isDaemonListening(PIPE))) await startDaemonDetached();
   const daemonPid = latestDaemonPid();
   await daemon("shutdown");

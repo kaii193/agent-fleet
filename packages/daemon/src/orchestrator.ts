@@ -5,7 +5,8 @@ import type {
   IssueSource,
   RepositorySettings,
   SkillSummary,
-  TaskGoal,
+  TaskDraftParams,
+  TaskRisk,
   TeamFileStatus,
   Workflow,
   RunMergeResult,
@@ -33,7 +34,8 @@ import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } fro
 import { TaskError } from "./task-coordinator.ts";
 import { prepareRunWorktree, WorktreePrepError } from "./worktree-prep.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
-import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile } from "./team-file.ts";
+import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
+import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
@@ -61,6 +63,7 @@ export interface OrchestratorDependencies {
   issueReader: IssueReader;
   issuePollMinutes: number;
   prepareWorktree: typeof prepareRunWorktree;
+  schedulerIntervalMs: number;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
   tasksRoot: string;
@@ -94,6 +97,7 @@ const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
 const TEAM_FILE_POLL_MS = 2000;
+const DEFAULT_RISK_WORKFLOW_IDS: Record<TaskRisk, string> = { low: "quick", medium: "standard", high: "high-risk" };
 const MAX_TASK_TITLE_LENGTH = 200;
 const MAX_ISSUE_BODY_LENGTH = 19_000;
 const GOAL_ROUND_CAP_ENV = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
@@ -101,6 +105,7 @@ const GOAL_ARMED_PREFIX = "Goal set:";
 const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checked the goal";
 const GOAL_NO_VERDICT_FEEDBACK = "The developer stopped without reporting whether the goal was met";
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
+  supervise: [...READ_TOOLS, "Skill"],
   plan: [...READ_TOOLS, "Write", "Skill"],
   dev: [...READ_TOOLS, "Edit", "Write", "Skill"],
   review: [...READ_TOOLS, "Write", "Skill"],
@@ -185,6 +190,8 @@ export class RunOrchestrator {
   private teamFile: TeamFileStatus = { path: null, loadedAt: null, error: null };
   private teamFileHash: string | null = null;
   private repositorySettings = new Map<string, RepositorySettings>();
+  private riskWorkflows: RiskWorkflows = {};
+  private pumping: Promise<void> = Promise.resolve();
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -215,6 +222,8 @@ export class RunOrchestrator {
     orchestrator.startQueuedRuns();
     if (deps.issuePollMinutes > 0) orchestrator.issuePoller.start(deps.issuePollMinutes * MS_PER_MINUTE);
     if (orchestrator.teamFile.path) await orchestrator.attachTeamFile(orchestrator.teamFile.path);
+    if (deps.schedulerIntervalMs > 0) setInterval(() => orchestrator.pumpTasks(), deps.schedulerIntervalMs).unref();
+    orchestrator.pumpTasks();
     return orchestrator;
   }
 
@@ -269,7 +278,7 @@ export class RunOrchestrator {
       id: slugify(workflow.name),
       steps: workflow.steps.map((step) => ({ ...step, agentId: renamed.get(step.agentId) ?? step.agentId })),
     }));
-    const text = serializeTeam({ agents, workflows, repositories: [...this.repositorySettings.values()] }, this.workspaces, this.projects, path);
+    const text = serializeTeam({ agents, workflows, repositories: [...this.repositorySettings.values()], riskWorkflows: this.riskWorkflows }, this.workspaces, this.projects, path);
     await writeTeamFile(path, text);
     await this.loadTeamFile(path, text);
   }
@@ -280,6 +289,7 @@ export class RunOrchestrator {
       const resolved = resolveTeamFile(text, path, this.projects);
       await this.team.replaceAll(resolved, new Set(this.projects.map((project) => project.id)));
       this.repositorySettings = new Map(resolved.repositories.map((settings) => [settings.projectId, settings]));
+      this.riskWorkflows = resolved.riskWorkflows;
       for (const entry of resolved.workspaces) {
         await this.team.assertSkillsInstalled(entry.sharedSkills);
         this.workspaces = this.workspaces.map((workspace) =>
@@ -297,7 +307,7 @@ export class RunOrchestrator {
   private async persistTeam(): Promise<void> {
     if (this.teamFile.path) {
       const text = serializeTeam(
-        { agents: this.team.listAgents(), workflows: this.team.listWorkflows(), repositories: [...this.repositorySettings.values()] },
+        { agents: this.team.listAgents(), workflows: this.team.listWorkflows(), repositories: [...this.repositorySettings.values()], riskWorkflows: this.riskWorkflows },
         this.workspaces,
         this.projects,
         this.teamFile.path,
@@ -352,30 +362,88 @@ export class RunOrchestrator {
     try {
       await this.taskCoordinator.createTask({
         homeProjectId: source.projectId,
-        workflow: this.team.requireWorkflow(source.workflowId),
+        mode: { kind: "workflow", workflowId: this.team.requireWorkflow(source.workflowId).id },
+        priority: "P2",
+        risk: null,
+        dependsOn: [],
         title: `#${issue.number} ${issue.title}`.slice(0, MAX_TASK_TITLE_LENGTH),
         description: `${issue.body.slice(0, MAX_ISSUE_BODY_LENGTH)}\n\nGitHub issue: ${issue.url}`,
         goal: null,
         source: { kind: "github-issue", number: issue.number, url: issue.url },
       });
+      this.pumpTasks();
     } catch (error) {
       if (error instanceof TeamError || error instanceof TaskError) throw new IssueSourceError(`Issue #${issue.number} could not become a task: ${error.message}`);
       throw error;
     }
   }
 
-  createTask(input: { homeProjectId: string; workflowId: string | null; title: string; description: string; goal: TaskGoal | null; review: boolean }): Promise<Task> {
-    if (input.workflowId === null && input.goal === null) throw new OrchestratorError("A task needs a workflow, a goal, or both");
-    const workflow = input.workflowId === null ? this.team.goalWorkflow({ includeReview: input.review }) : this.team.requireWorkflow(input.workflowId);
-    return this.taskCoordinator.createTask({ homeProjectId: input.homeProjectId, workflow, title: input.title, description: input.description, goal: input.goal, source: null });
+  async createTask(input: TaskDraftParams): Promise<Task> {
+    if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
+    const task = await this.taskCoordinator.createTask({ ...input, source: null });
+    this.pumpTasks();
+    return task;
   }
 
-  approveTask(taskId: string): Promise<Task> {
-    return this.taskCoordinator.approve(taskId);
+  async updateTask(taskId: string, draft: Omit<TaskDraftParams, "homeProjectId">): Promise<Task> {
+    if (draft.mode.kind === "workflow") this.team.requireWorkflow(draft.mode.workflowId);
+    return this.taskCoordinator.updateTask(taskId, draft);
   }
 
-  rejectTask(taskId: string): Promise<Task> {
-    return this.taskCoordinator.reject(taskId);
+  async resubmitTask(taskId: string): Promise<Task> {
+    const task = await this.taskCoordinator.resubmit(taskId);
+    this.pumpTasks();
+    return task;
+  }
+
+  pumpTasks(): void {
+    this.pumping = this.pumping.then(() => this.startWaitingTasks()).catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
+  }
+
+  private async startWaitingTasks(): Promise<void> {
+    const tasks = this.taskCoordinator.listTasks();
+    for (const task of pickTasksToStart(tasks, this.deps.maxConcurrentRuns - countActiveTasks(tasks))) {
+      await this.taskCoordinator.pull(task.id).catch((error: unknown) => this.deps.reportError(`Starting task ${task.id} failed`, error));
+    }
+  }
+
+  private workflowForTask(task: Task, risk: TaskRisk): Workflow {
+    if (task.mode.kind === "workflow") return this.team.requireWorkflow(task.mode.workflowId);
+    if (task.mode.kind === "goal-only") return this.team.goalWorkflow({ includeReview: task.mode.review });
+    const workflows = this.team.listWorkflows();
+    const preferredId = this.riskWorkflows[risk] ?? DEFAULT_RISK_WORKFLOW_IDS[risk];
+    const workflow = workflows.find((candidate) => candidate.id === preferredId) ?? workflows[0];
+    if (!workflow) throw new TeamError("There is no workflow to run the task with; add one in the Team tab");
+    return workflow;
+  }
+
+  private describeDevelopersFor(projectId: string): string {
+    return this.workspaceProjectsOf(projectId)
+      .map((project) => {
+        const developer = this.team.devAgentFor(project.id) ?? this.team.listAgents().find((agent) => agent.role === "dev" && agent.projectIds.length === 0);
+        if (!developer) return `- ${project.name}: no developer agent`;
+        const commands = developer.commandAllowlist.length > 0 ? developer.commandAllowlist.join(", ") : "none (can only read and edit files)";
+        return `- ${project.name}: ${developer.name}; allowed commands: ${commands}`;
+      })
+      .join("\n");
+  }
+
+  private async finalMessageOf(runId: string): Promise<string> {
+    const events = await this.deps.runLog.read(runId);
+    const result = [...events].reverse().find((event) => event.kind === "result");
+    return result?.kind === "result" ? result.resultText : "";
+  }
+
+  async approveTask(taskId: string): Promise<Task> {
+    const task = await this.taskCoordinator.approve(taskId);
+    this.pumpTasks();
+    return task;
+  }
+
+  async rejectTask(taskId: string): Promise<Task> {
+    const task = await this.taskCoordinator.reject(taskId);
+    this.pumpTasks();
+    return task;
   }
 
   requestTaskChanges(taskId: string, note: string): Promise<Task> {
@@ -390,6 +458,10 @@ export class RunOrchestrator {
     return {
       requireProject: (projectId) => this.requireProject(projectId),
       requireAgent: (agentId) => this.team.requireAgent(agentId),
+      supervisorAgent: () => this.team.listAgents().find((agent) => agent.role === "supervise"),
+      workflowFor: (task, risk) => this.workflowForTask(task, risk),
+      describeDevelopersFor: (projectId) => this.describeDevelopersFor(projectId),
+      finalMessageOf: (runId) => this.finalMessageOf(runId),
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
@@ -890,7 +962,10 @@ export class RunOrchestrator {
   private continueGathering(runId: string): void {
     const run = this.requireRun(runId);
     if (run.taskId) {
-      this.taskCoordinator.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Task step after run ${runId} failed`, error));
+      this.taskCoordinator
+        .onRunFinished(run)
+        .catch((error: unknown) => this.deps.reportError(`Task step after run ${runId} failed`, error))
+        .finally(() => this.pumpTasks());
       return;
     }
     if (run.resolvesRunId) {

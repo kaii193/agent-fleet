@@ -8,6 +8,9 @@ interface TasksViewProps {
 }
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
+  backlog: "Backlog",
+  checking: "Being checked",
+  "needs-input": "Needs input",
   planning: "Planning",
   "awaiting-approval": "Needs your approval",
   developing: "Developing",
@@ -18,6 +21,8 @@ export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
 };
 
 const COLUMNS: ReadonlyArray<[string, readonly TaskStage[]]> = [
+  ["Backlog", ["backlog", "checking"]],
+  ["Needs input", ["needs-input"]],
   ["Planning", ["planning"]],
   ["Needs your approval", ["awaiting-approval"]],
   ["Developing", ["developing"]],
@@ -27,6 +32,9 @@ const COLUMNS: ReadonlyArray<[string, readonly TaskStage[]]> = [
 ];
 
 function describeProgress(task: Task): string {
+  if (task.stage === "backlog") return `${task.priority}${task.risk ? ` · ${task.risk} risk` : ""}${task.dependsOn.length > 0 ? ` · waits for ${task.dependsOn.length} task(s)` : ""}`;
+  if (task.stage === "needs-input") return task.readinessNote ?? "Needs input";
+  if (task.stage === "checking") return "Supervisor is checking it";
   if (task.stage === "developing") return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
   if (task.stage === "failed") return task.failureReason ?? "Failed";
   if (task.planRunIds.length > 1 && task.stage === "planning") return `Re-planning (round ${task.planRunIds.length})`;

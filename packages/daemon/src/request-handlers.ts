@@ -20,14 +20,21 @@ const workspaceIdSchema = z.object({ workspaceId: z.string() });
 const saveWorkspaceContextSchema = z.object({ workspaceId: z.string(), content: z.string().max(MAX_WORKSPACE_CONTEXT_LENGTH) });
 const MAX_GOAL_LENGTH = 4000;
 const MAX_GOAL_ROUNDS = 30;
-const createTaskSchema = z.object({
-  homeProjectId: z.string(),
-  workflowId: z.string().nullable(),
+const taskDraftShape = {
   title: z.string(),
   description: z.string(),
   goal: z.object({ condition: z.string().trim().min(1).max(MAX_GOAL_LENGTH), rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS) }).nullable(),
-  review: z.boolean(),
-});
+  mode: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("auto") }),
+    z.object({ kind: z.literal("workflow"), workflowId: z.string() }),
+    z.object({ kind: z.literal("goal-only"), review: z.boolean() }),
+  ]),
+  priority: z.enum(["P0", "P1", "P2", "P3"]),
+  risk: z.enum(["low", "medium", "high"]).nullable(),
+  dependsOn: z.array(z.string()).max(50),
+};
+const createTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape });
+const updateTaskSchema = z.object({ taskId: z.string(), draft: z.object(taskDraftShape) });
 const agentRoleSchema = z.enum(["plan", "dev", "review"]);
 const MAX_SKILLS_PER_AGENT = 50;
 const MAX_WORKFLOW_STEPS = 3;
@@ -124,6 +131,13 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     },
     async createTask(params) {
       return orchestrator.createTask(parseParams("createTask", createTaskSchema, params));
+    },
+    async updateTask(params) {
+      const { taskId, draft } = parseParams("updateTask", updateTaskSchema, params);
+      return orchestrator.updateTask(taskId, draft);
+    },
+    async resubmitTask(params) {
+      return orchestrator.resubmitTask(parseParams("resubmitTask", taskIdSchema, params).taskId);
     },
     async approveTask(params) {
       return orchestrator.approveTask(parseParams("approveTask", taskIdSchema, params).taskId);

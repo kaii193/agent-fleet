@@ -1,4 +1,4 @@
-import type { AgentProfile, Project, Run, Task, TaskStage, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, Project, Run, Task, TaskMode, TaskStage, Workflow, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { CallDaemon } from "./daemon-caller.ts";
 
@@ -18,7 +18,9 @@ const MAX_DOCUMENT_CHARACTERS = 20_000;
 const MIN_TASK_ID_PREFIX = 4;
 const DEFAULT_TASK_LIMIT = 20;
 const MAX_TASK_LIMIT = 100;
-const TASK_STAGES = ["planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
+const TASK_STAGES = ["backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
+const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
+const RISKS = ["low", "medium", "high"] as const;
 const DEFAULT_GOAL_ROUNDS = 9;
 const MAX_GOAL_ROUNDS = 30;
 const APPROVAL_NOTE = "Approving, rejecting and requesting changes happen in the Agent Fleet app (Tasks tab); agents cannot do it through this server.";
@@ -95,13 +97,28 @@ function summarizeTask(task: Task, projects: readonly Project[]) {
     title: task.title,
     stage: task.stage,
     repository: projects.find((project) => project.id === task.homeProjectId)?.name ?? "unknown",
-    workflow: task.workflowName,
+    workflow: task.workflowName || (task.mode.kind === "auto" ? "chosen by risk when it starts" : task.mode.kind),
+    priority: task.priority,
+    risk: task.risk ?? "decided by the supervisor",
     updatedAt: task.updatedAt,
   };
 }
 
+function resolveDependencies(tasks: readonly Task[], references: readonly string[] | undefined): string[] {
+  return (references ?? []).map((reference) => findTask(tasks, reference).id);
+}
+
+function resolveMode(workflows: readonly Workflow[], args: { workflow?: string | undefined; goal_only?: boolean | undefined; review?: boolean | undefined }): TaskMode {
+  if (args.goal_only) return { kind: "goal-only", review: args.review ?? false };
+  if (args.workflow) return { kind: "workflow", workflowId: findWorkflow(workflows, args.workflow).id };
+  return { kind: "auto" };
+}
+
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
+  if (task.stage === "backlog") return task.dependsOn.length > 0 ? "In the backlog; it starts when its dependencies are done and a slot is free." : "In the backlog; the supervisor picks it up when a slot is free.";
+  if (task.stage === "checking") return "The supervisor is checking whether the task is ready (goal and a runnable proof).";
+  if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
   if (task.stage === "awaiting-approval") return `Waiting for a person to approve the ${step?.role === "plan" ? "plan" : "review"} in the Agent Fleet app.`;
   if (task.stage === "done") return "Finished; the developers' work was gathered into a fleet/ branch of each repository.";
   if (task.stage === "failed") return `Stopped: ${task.failureReason ?? "unknown reason"}`;
@@ -175,30 +192,81 @@ export const TOOLS: readonly McpTool[] = [
   }),
   defineTool({
     name: "create_task",
-    title: "Create an Agent Fleet task",
+    title: "Add a task to the Agent Fleet backlog",
     description: [
-      "Hand a task to the Agent Fleet agent team. Agents plan it, develop it in isolated git worktrees (one per repository, in dependency order), review it, and gather the work into a fleet/ branch.",
-      "Write the description as a task prompt: the goal (the end state and why) and how to verify it is achieved (commands that pass/fail, numbers to beat). A GitHub issue written by gf-write-issues can be pasted as is.",
-      "Pass `goal` to make the implement step a goal loop: the developer keeps working until a separate checker sees the condition met (or `goal_rounds` checks fail). With `goal` and no `workflow`, the task skips planning and runs only the goal loop (plus a review if `review` is true). Write the goal as checkable evidence, e.g. '`pnpm test -- search` passes and `pnpm lint` reports no errors'; the developer agent must be allowed to run those commands (agent setting: allowed commands).",
+      "Add a task to the Agent Fleet backlog. The supervisor picks backlog tasks by priority (P0 first) once their dependencies are done, checks that each is ready (a clear outcome and a proof the repository's developer can run), picks the workflow from the risk, and the team plans, develops, reviews and gathers the work.",
+      "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list. Give `goal` as checkable evidence using only commands from list_agents' allowedCommands for that repository's developer; the implement step loops until a separate checker sees it met.",
+      "Leave `workflow` empty to let the risk choose it; set `goal_only` for small tasks that need no plan.",
       APPROVAL_NOTE,
     ].join(" "),
     input: z.object({
       repository: z.string().min(1).describe("Main repository: its name from list_repositories, or its path. Other repositories in the same workspace can be changed too."),
       title: z.string().min(1).max(200).describe("Short outcome-first title."),
-      description: z.string().max(20_000).describe("The task prompt: goal plus how achievement is verified."),
-      workflow: z.string().optional().describe("Workflow name from list_workflows. Defaults to the first workflow, unless `goal` is given without a workflow (then: goal loop only)."),
-      goal: z.string().max(4000).optional().describe("Condition the implement step loops on until a checker sees it met, written as checkable evidence."),
-      goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional().describe(`How many failed checks before the loop gives up and the task stops for a person (default ${DEFAULT_GOAL_ROUNDS}).`),
-      review: z.boolean().optional().describe("For a goal-only task: also run a review before gathering."),
+      description: z.string().max(20_000).describe("The task prompt: end state, constraints, 'Done when' list."),
+      goal: z.string().max(4000).optional().describe("Evidence the implement step loops on, using the developer's allowed commands."),
+      goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional().describe(`Failed checks before the loop gives up (default ${DEFAULT_GOAL_ROUNDS}).`),
+      priority: z.enum(PRIORITIES).optional().describe("P0 (urgent) … P3 (low); default P2."),
+      risk: z.enum(RISKS).optional().describe("Leave empty for the supervisor to judge. high = auth, payments, migrations, contract changes, CI."),
+      depends_on: z.array(z.string()).optional().describe("Task ids (or unique prefixes) that must be done first."),
+      workflow: z.string().optional().describe("Force a workflow by name; empty = chosen by risk."),
+      goal_only: z.boolean().optional().describe("Skip planning: only the goal loop (needs `goal`)."),
+      review: z.boolean().optional().describe("With goal_only: also review before gathering."),
     }),
     async run(args, daemon) {
-      const [projects, workflows] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {})]);
+      const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
       const repository = findRepository(projects, args.repository);
       const goal = args.goal?.trim() ? { condition: args.goal.trim(), rounds: args.goal_rounds ?? DEFAULT_GOAL_ROUNDS } : null;
-      const isGoalOnly = goal !== null && args.workflow === undefined;
-      const workflowId = isGoalOnly ? null : findWorkflow(workflows, args.workflow).id;
-      const task = await daemon("createTask", { homeProjectId: repository.id, workflowId, title: args.title, description: args.description, goal, review: args.review ?? false });
+      const task = await daemon("createTask", {
+        homeProjectId: repository.id,
+        title: args.title,
+        description: args.description,
+        goal,
+        mode: resolveMode(workflows, args),
+        priority: args.priority ?? "P2",
+        risk: args.risk ?? null,
+        dependsOn: resolveDependencies(tasks, args.depends_on),
+      });
       return { ...summarizeTask(task, projects), next: describeNextStep(task), note: APPROVAL_NOTE };
+    },
+  }),
+  defineTool({
+    name: "update_task",
+    title: "Fix a task in the backlog",
+    description:
+      "Change a task that is still in the backlog or was sent back as 'needs input' by the supervisor. Only the fields you pass change. A 'needs input' task goes back to the backlog to be checked again.",
+    input: z.object({
+      task_id: z.string().min(1).describe("Task id or unique prefix."),
+      title: z.string().min(1).max(200).optional(),
+      description: z.string().max(20_000).optional(),
+      goal: z.string().max(4000).optional().describe("New goal; an empty string removes it."),
+      goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional(),
+      priority: z.enum(PRIORITIES).optional(),
+      risk: z.enum([...RISKS, "auto"]).optional().describe("auto = let the supervisor judge."),
+      depends_on: z.array(z.string()).optional(),
+      workflow: z.string().optional(),
+      goal_only: z.boolean().optional(),
+      review: z.boolean().optional(),
+    }),
+    async run(args, daemon) {
+      const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
+      const task = findTask(tasks, args.task_id);
+      const goalText = args.goal === undefined ? task.goal?.condition : args.goal.trim();
+      const goal = goalText ? { condition: goalText, rounds: args.goal_rounds ?? task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS } : null;
+      const isModeChanged = args.workflow !== undefined || args.goal_only !== undefined || args.review !== undefined;
+      const updated = await daemon("updateTask", {
+        taskId: task.id,
+        draft: {
+          title: args.title ?? task.title,
+          description: args.description ?? task.description,
+          goal,
+          mode: isModeChanged ? resolveMode(workflows, args) : task.mode,
+          priority: args.priority ?? task.priority,
+          risk: args.risk === undefined ? task.risk : args.risk === "auto" ? null : args.risk,
+          dependsOn: args.depends_on === undefined ? task.dependsOn : resolveDependencies(tasks, args.depends_on),
+        },
+      });
+      const final = updated.stage === "needs-input" ? await daemon("resubmitTask", { taskId: updated.id }) : updated;
+      return { ...summarizeTask(final, projects), next: describeNextStep(final) };
     },
   }),
   defineTool({
@@ -233,6 +301,8 @@ export const TOOLS: readonly McpTool[] = [
         description: task.description,
         goal: task.goal,
         githubIssue: task.source?.url ?? null,
+        dependsOn: task.dependsOn.map((dependencyId) => tasks.find((candidate) => candidate.id === dependencyId)?.title ?? dependencyId),
+        readinessNote: task.readinessNote,
         next: describeNextStep(task),
         steps: describeWorkflow(task, agents),
         currentStep: task.steps[task.stepIndex]?.role ?? null,

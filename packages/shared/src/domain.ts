@@ -2,11 +2,29 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "stopped
 
 export type RunMergeState = "waiting" | "resolving" | "merged" | "needs-you";
 
-export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve";
+export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve" | "supervise";
 
-export type TaskStage = "planning" | "awaiting-approval" | "developing" | "reviewing" | "done" | "failed" | "rejected";
+export type TaskStage =
+  | "backlog"
+  | "checking"
+  | "needs-input"
+  | "planning"
+  | "awaiting-approval"
+  | "developing"
+  | "reviewing"
+  | "done"
+  | "failed"
+  | "rejected";
 
-export type AgentRole = "plan" | "dev" | "review";
+export type TaskPriority = "P0" | "P1" | "P2" | "P3";
+
+export type TaskRisk = "low" | "medium" | "high";
+
+export type TaskMode = { kind: "auto" } | { kind: "workflow"; workflowId: string } | { kind: "goal-only"; review: boolean };
+
+export type AgentRole = "plan" | "dev" | "review" | "supervise";
+
+export type StepRole = Exclude<AgentRole, "supervise">;
 
 export interface AgentProfile {
   id: string;
@@ -20,7 +38,7 @@ export interface AgentProfile {
 }
 
 export interface WorkflowStep {
-  role: AgentRole;
+  role: StepRole;
   agentId: string;
   waitForApproval: boolean;
 }
@@ -68,6 +86,12 @@ export interface Task {
   reviewVerdict: ReviewVerdict | null;
   goal: TaskGoal | null;
   source: TaskSource | null;
+  priority: TaskPriority;
+  risk: TaskRisk | null;
+  dependsOn: string[];
+  mode: TaskMode;
+  checkRunId: string | null;
+  readinessNote: string | null;
   planRunIds: string[];
   planPath: string | null;
   repoOrder: string[][];

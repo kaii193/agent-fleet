@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import type { AgentProfile, Project, RepositorySettings, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, Project, RepositorySettings, TaskRisk, Workflow, Workspace } from "@agent-fleet/shared";
 import { validateLinkPath } from "./worktree-prep.ts";
 import { z } from "zod";
 
@@ -20,11 +20,16 @@ export interface ResolvedTeam {
   workflows: Workflow[];
   workspaces: TeamFileWorkspace[];
   repositories: RepositorySettings[];
+  riskWorkflows: RiskWorkflows;
 }
 
 const TEAM_FILE_VERSION = 1;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
-const roleSchema = z.enum(["plan", "dev", "review"]);
+const roleSchema = z.enum(["plan", "dev", "review", "supervise"]);
+const stepRoleSchema = z.enum(["plan", "dev", "review"]);
+const riskWorkflowsSchema = z.object({ low: z.string().optional(), medium: z.string().optional(), high: z.string().optional() });
+
+export type RiskWorkflows = { [Risk in TaskRisk]?: string | undefined };
 
 const teamFileSchema = z.object({
   version: z.literal(TEAM_FILE_VERSION),
@@ -44,11 +49,12 @@ const teamFileSchema = z.object({
     z.object({
       id: z.string().regex(ID_PATTERN),
       name: z.string().min(1),
-      steps: z.array(z.object({ role: roleSchema, agent: z.string(), waitForApproval: z.boolean().default(false) })),
+      steps: z.array(z.object({ role: stepRoleSchema, agent: z.string(), waitForApproval: z.boolean().default(false) })),
     }),
   ),
   workspaces: z.array(z.object({ name: z.string(), context: z.string().optional(), sharedSkills: z.array(z.string()).default([]) })).default([]),
   repositories: z.array(z.object({ name: z.string(), link: z.array(z.string()).default([]) })).default([]),
+  riskWorkflows: riskWorkflowsSchema.default({}),
 });
 
 export function hashText(text: string): string {
@@ -120,11 +126,14 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
       throw error;
     }
   });
-  return { agents, workflows, workspaces, repositories };
+  const workflowIds = new Set(workflows.map((workflow) => workflow.id));
+  const unknownRiskWorkflows = Object.values(parsed.data.riskWorkflows).filter((workflowId) => workflowId && !workflowIds.has(workflowId));
+  if (unknownRiskWorkflows.length > 0) throw new TeamFileError(`riskWorkflows names workflows that are not in the file: ${unknownRiskWorkflows.join(", ")}`);
+  return { agents, workflows, workspaces, repositories, riskWorkflows: parsed.data.riskWorkflows };
 }
 
 export function serializeTeam(
-  team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[]; repositories: readonly RepositorySettings[] },
+  team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[]; repositories: readonly RepositorySettings[]; riskWorkflows: RiskWorkflows },
   workspaces: readonly Workspace[],
   projects: readonly Project[],
   filePath: string,
@@ -153,6 +162,7 @@ export function serializeTeam(
       sharedSkills: workspace.sharedSkills,
     })),
     repositories: team.repositories.map((repository) => ({ name: projectName(repository.projectId), link: repository.linkPaths })),
+    riskWorkflows: team.riskWorkflows,
   };
   return `${JSON.stringify(document, null, 2)}\n`;
 }

@@ -21,7 +21,7 @@ interface AgentFormProps {
   onDelete?: ((agentId: string) => Promise<boolean>) | undefined;
 }
 
-const AGENT_ROLES: readonly AgentRole[] = ["plan", "dev", "review"];
+const AGENT_ROLES: readonly AgentRole[] = ["plan", "dev", "review", "supervise"];
 const DEFAULT_MODEL_CHOICE = "";
 const CUSTOM_MODEL_CHOICE = "custom";
 
@@ -29,6 +29,7 @@ const ROLE_HINTS: Record<AgentRole, string> = {
   plan: "Plan — reads the repositories and writes the plan. Cannot change code.",
   dev: "Develop — changes code in its own worktree, one repository at a time.",
   review: "Review — reads the diffs and writes the review. Cannot change code.",
+  supervise: "Supervise — checks each backlog task is ready (goal + runnable proof) and judges its risk before it starts.",
 };
 
 export function AgentForm({ agent, skills, projects, onSubmit, onDelete }: AgentFormProps) {

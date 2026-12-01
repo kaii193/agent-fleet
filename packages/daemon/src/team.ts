@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, AgentRole, SkillSummary, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, AgentRole, SkillSummary, StepRole, Workflow, WorkflowStep } from "@agent-fleet/shared";
 
 export class TeamError extends Error {
   override name = "TeamError";
@@ -20,10 +20,10 @@ const MODEL_PATTERN = /^[A-Za-z0-9._[\]-]+$/;
 const MAX_ALLOWED_COMMANDS = 20;
 const MAX_COMMAND_LENGTH = 120;
 const ALLOWED_COMMAND_PATTERN = /^[A-Za-z0-9._/:@=+-]+( [A-Za-z0-9._/:@=+-]+)+$/;
-const STEP_POSITION: Record<AgentRole, number> = { plan: 0, dev: 1, review: 2 };
+const STEP_POSITION: Record<StepRole, number> = { plan: 0, dev: 1, review: 2 };
 const FRONTMATTER_PATTERN = /^﻿?---\r?\n([\s\S]*?)\r?\n---/;
 
-export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
+export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review", supervise: "Supervise" };
 
 export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
   const agents: AgentProfile[] = [

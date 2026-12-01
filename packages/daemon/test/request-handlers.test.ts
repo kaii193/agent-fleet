@@ -25,6 +25,7 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
     issueReader: { listLabeledIssues: async () => [] },
     issuePollMinutes: 0,
     prepareWorktree: async () => [],
+    schedulerIntervalMs: 0,
     contextFiles: {
       isDirectory: async () => true,
       readWorkspaceContext: async () => null,

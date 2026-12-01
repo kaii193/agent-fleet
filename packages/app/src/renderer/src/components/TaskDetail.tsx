@@ -11,6 +11,7 @@ interface TaskDetailProps {
   onLoadDocuments: (taskId: string) => Promise<TaskDocuments | null>;
   onApprove: (taskId: string) => Promise<void>;
   onReject: (taskId: string) => Promise<void>;
+  onResubmit: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
   onClose: () => void;
@@ -23,7 +24,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onRequestChanges, onSelectRun, onClose } = props;
+  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onResubmit, onRequestChanges, onSelectRun, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -67,6 +68,24 @@ export function TaskDetail(props: TaskDetailProps) {
       )}
       {task.description && <p className="drawer-prompt">{task.description}</p>}
       {task.failureReason && <p className="failure">{task.failureReason}</p>}
+      <p className="muted" data-testid="task-meta">
+        {task.priority} · {task.risk ? `${task.risk} risk` : "risk judged by the supervisor"} ·{" "}
+        {task.mode.kind === "auto" ? "workflow chosen by risk" : task.mode.kind === "goal-only" ? "goal only" : "fixed workflow"}
+        {task.dependsOn.length > 0 && <> · waits for {task.dependsOn.length} task(s)</>}
+      </p>
+      {task.readinessNote && (
+        <p className={task.stage === "needs-input" ? "failure" : "muted"} data-testid="task-readiness">
+          Supervisor: {task.readinessNote}
+        </p>
+      )}
+      {task.stage === "needs-input" && (
+        <div className="approval">
+          <p className="muted">Fix the task (for example through Claude Code: “update_task …”), then send it back to the backlog.</p>
+          <button type="button" className="primary" data-testid="resubmit-task-button" disabled={isBusy} onClick={() => act(() => onResubmit(task.id))}>
+            Back to backlog
+          </button>
+        </div>
+      )}
       {task.steps.length > 0 && (
         <p className="muted" data-testid="task-workflow">
           {task.workflowName}:{" "}

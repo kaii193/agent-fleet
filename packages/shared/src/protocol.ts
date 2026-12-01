@@ -1,4 +1,4 @@
-import type { AgentProfile, IssueSource, Project, Run, Task, TaskGoal, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, IssueSource, Project, Run, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -14,6 +14,17 @@ export interface TaskDocument {
 export interface TaskDocuments {
   plan: TaskDocument | null;
   review: TaskDocument | null;
+}
+
+export interface TaskDraftParams {
+  homeProjectId: string;
+  title: string;
+  description: string;
+  goal: TaskGoal | null;
+  mode: TaskMode;
+  priority: TaskPriority;
+  risk: TaskRisk | null;
+  dependsOn: string[];
 }
 
 export interface SkillSummary {
@@ -36,10 +47,9 @@ export interface DaemonMethods {
   deleteIssueSource: { params: { projectId: string }; result: { deleted: true } };
   pollIssueSource: { params: { projectId: string }; result: IssueSource };
   listTasks: { params: Record<string, never>; result: Task[] };
-  createTask: {
-    params: { homeProjectId: string; workflowId: string | null; title: string; description: string; goal: TaskGoal | null; review: boolean };
-    result: Task;
-  };
+  createTask: { params: TaskDraftParams; result: Task };
+  updateTask: { params: { taskId: string; draft: Omit<TaskDraftParams, "homeProjectId"> }; result: Task };
+  resubmitTask: { params: { taskId: string }; result: Task };
   approveTask: { params: { taskId: string }; result: Task };
   rejectTask: { params: { taskId: string }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
@@ -104,6 +114,8 @@ export const DAEMON_METHOD_NAMES = [
   "pollIssueSource",
   "listTasks",
   "createTask",
+  "updateTask",
+  "resubmitTask",
   "approveTask",
   "rejectTask",
   "requestTaskChanges",

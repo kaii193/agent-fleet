@@ -1656,3 +1656,14 @@ button.skill-option:hover {
 .team-file-bar code {
   overflow-wrap: anywhere;
 }
+
+.role-supervise {
+  color: var(--muted);
+  border-color: var(--muted);
+}
+
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}

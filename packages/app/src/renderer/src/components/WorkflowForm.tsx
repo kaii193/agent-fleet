@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { AgentProfile, AgentRole, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, StepRole, Workflow, WorkflowStep } from "@agent-fleet/shared";
 
 export interface WorkflowFormValues {
   name: string;
@@ -19,16 +19,16 @@ interface StepDraft {
   waitForApproval: boolean;
 }
 
-const STEP_ROLES: readonly AgentRole[] = ["plan", "dev", "review"];
+const STEP_ROLES: readonly StepRole[] = ["plan", "dev", "review"];
 
-const STEP_TEXT: Record<AgentRole, { title: string; detail: string; approval: string }> = {
+const STEP_TEXT: Record<StepRole, { title: string; detail: string; approval: string }> = {
   plan: { title: "Plan", detail: "Writes the plan and the order the repositories change in.", approval: "Wait for me to approve the plan" },
   dev: { title: "Develop", detail: "One agent per repository, in the planned order (or the main repository if there is no plan).", approval: "Wait for me before reviewing" },
   review: { title: "Review", detail: "Reviews every diff. A blocking verdict always waits for you.", approval: "Always wait for me before gathering" },
 };
 
-function initialDrafts(workflow: Workflow | null, agents: readonly AgentProfile[]): Record<AgentRole, StepDraft> {
-  const draftFor = (role: AgentRole): StepDraft => {
+function initialDrafts(workflow: Workflow | null, agents: readonly AgentProfile[]): Record<StepRole, StepDraft> {
+  const draftFor = (role: StepRole): StepDraft => {
     const step = workflow?.steps.find((candidate) => candidate.role === role);
     const fallbackAgent = agents.find((agent) => agent.role === role)?.id ?? "";
     return { isIncluded: workflow ? Boolean(step) : true, agentId: step?.agentId ?? fallbackAgent, waitForApproval: step?.waitForApproval ?? role === "plan" };
@@ -41,7 +41,7 @@ export function WorkflowForm({ workflow, agents, onSubmit, onDelete }: WorkflowF
   const [drafts, setDrafts] = useState(() => initialDrafts(workflow, agents));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const changeStep = (role: AgentRole, patch: Partial<StepDraft>) => setDrafts((current) => ({ ...current, [role]: { ...current[role], ...patch } }));
+  const changeStep = (role: StepRole, patch: Partial<StepDraft>) => setDrafts((current) => ({ ...current, [role]: { ...current[role], ...patch } }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

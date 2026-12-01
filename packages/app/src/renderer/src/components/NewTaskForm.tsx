@@ -1,16 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { Project, TaskGoal, Workflow } from "@agent-fleet/shared";
+import type { Project, TaskDraftParams, TaskPriority, TaskRisk, Workflow } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { ROLE_LABELS } from "./TeamView";
 
-export interface TaskDraft {
-  homeProjectId: string;
-  workflowId: string | null;
-  title: string;
-  description: string;
-  goal: TaskGoal | null;
-  review: boolean;
-}
+export type TaskDraft = TaskDraftParams;
 
 interface NewTaskFormProps {
   projects: readonly Project[];
@@ -19,13 +12,17 @@ interface NewTaskFormProps {
   onError: (error: unknown) => void;
 }
 
-type TaskMode = "workflow" | "goal";
+type ModeChoice = "auto" | "workflow" | "goal-only";
 
 const DEFAULT_GOAL_ROUNDS = 9;
 const MAX_GOAL_ROUNDS = 30;
+const PRIORITIES: readonly TaskPriority[] = ["P0", "P1", "P2", "P3"];
+const RISKS: readonly TaskRisk[] = ["low", "medium", "high"];
+const MODE_CHOICES: readonly ModeChoice[] = ["auto", "workflow", "goal-only"];
+const MODE_LABELS: Record<ModeChoice, string> = { auto: "Auto (by risk)", workflow: "Pick a workflow", "goal-only": "Goal only" };
 
 export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onError }: NewTaskFormProps) {
-  const [mode, setMode] = useState<TaskMode>("workflow");
+  const [mode, setMode] = useState<ModeChoice>("auto");
   const [chosenProjectId, setChosenProjectId] = useState("");
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [chosenWorkflowId, setChosenWorkflowId] = useState("");
@@ -33,13 +30,14 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
   const [description, setDescription] = useState("");
   const [goal, setGoal] = useState("");
   const [rounds, setRounds] = useState(DEFAULT_GOAL_ROUNDS);
+  const [priority, setPriority] = useState<TaskPriority>("P2");
+  const [risk, setRisk] = useState<TaskRisk | null>(null);
   const [isReviewed, setIsReviewed] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
   const workflowId = chosenWorkflowId || workflows[0]?.id || "";
   const workflow = workflows.find((candidate) => candidate.id === workflowId);
-  const isGoalMode = mode === "goal";
-  const canSubmit = Boolean(title.trim()) && (isGoalMode ? Boolean(goal.trim()) : Boolean(workflowId));
+  const canSubmit = Boolean(title.trim()) && (mode !== "goal-only" || Boolean(goal.trim())) && (mode !== "workflow" || Boolean(workflowId));
 
   useEffect(() => {
     callDaemon("listWorkflows", {}).then(setWorkflows).catch(onError);
@@ -50,11 +48,13 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
     setIsSubmitting(true);
     const isCreated = await onCreateTask({
       homeProjectId: projectId,
-      workflowId: isGoalMode ? null : workflowId,
       title,
       description,
       goal: goal.trim() ? { condition: goal.trim(), rounds } : null,
-      review: isGoalMode && isReviewed,
+      mode: mode === "workflow" ? { kind: "workflow", workflowId } : mode === "goal-only" ? { kind: "goal-only", review: isReviewed } : { kind: "auto" },
+      priority,
+      risk,
+      dependsOn: [],
     });
     setIsSubmitting(false);
     if (!isCreated) return;
@@ -67,13 +67,13 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
 
   return (
     <form className="new-run" onSubmit={submit}>
+      <p className="muted">The task goes to the backlog. The supervisor checks it is ready, picks the workflow from its risk, and starts it when a slot is free.</p>
       <div className="tabs mode-switch" role="tablist">
-        <button type="button" role="tab" aria-selected={!isGoalMode} className={isGoalMode ? undefined : "on"} data-testid="task-mode-workflow" onClick={() => setMode("workflow")}>
-          Workflow
-        </button>
-        <button type="button" role="tab" aria-selected={isGoalMode} className={isGoalMode ? "on" : undefined} data-testid="task-mode-goal" onClick={() => setMode("goal")}>
-          Goal only
-        </button>
+        {MODE_CHOICES.map((choice) => (
+          <button key={choice} type="button" role="tab" aria-selected={mode === choice} className={mode === choice ? "on" : undefined} data-testid={`task-mode-${choice}`} onClick={() => setMode(choice)}>
+            {MODE_LABELS[choice]}
+          </button>
+        ))}
       </div>
       <label htmlFor="task-project">Main repository</label>
       <select id="task-project" data-testid="task-project-select" value={projectId} onChange={(event) => setChosenProjectId(event.target.value)}>
@@ -83,7 +83,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
           </option>
         ))}
       </select>
-      {!isGoalMode && (
+      {mode === "workflow" && (
         <>
           <label htmlFor="task-workflow">Workflow</label>
           <select id="task-workflow" data-testid="task-workflow-select" value={workflowId} onChange={(event) => setChosenWorkflowId(event.target.value)}>
@@ -93,13 +93,32 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
               </option>
             ))}
           </select>
-          {workflow && (
-            <p className="muted">
-              {workflow.steps.map((step) => `${ROLE_LABELS[step.role]}${step.waitForApproval ? " (waits for you)" : ""}`).join(" → ")} → Gather
-            </p>
-          )}
+          {workflow && <p className="muted">{workflow.steps.map((step) => `${ROLE_LABELS[step.role]}${step.waitForApproval ? " (waits for you)" : ""}`).join(" → ")} → Gather</p>}
         </>
       )}
+      <div className="field-row">
+        <label className="inline">
+          Priority
+          <select data-testid="task-priority-select" value={priority} onChange={(event) => setPriority(PRIORITIES.find((candidate) => candidate === event.target.value) ?? priority)}>
+            {PRIORITIES.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {candidate}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="inline">
+          Risk
+          <select data-testid="task-risk-select" value={risk ?? ""} onChange={(event) => setRisk(RISKS.find((candidate) => candidate === event.target.value) ?? null)}>
+            <option value="">Let the supervisor judge</option>
+            {RISKS.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {candidate}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <label htmlFor="task-title">Title</label>
       <input id="task-title" data-testid="task-title-input" autoFocus placeholder="e.g. Add saved-search alerts" value={title} onChange={(event) => setTitle(event.target.value)} />
       <label htmlFor="task-description">What should be done</label>
@@ -107,18 +126,18 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
         id="task-description"
         data-testid="task-description-input"
         rows={4}
-        placeholder="Describe the outcome, constraints, and anything the agents should know."
+        placeholder="End state, constraints, and a 'Done when' list."
         value={description}
         onChange={(event) => setDescription(event.target.value)}
       />
       <label htmlFor="task-goal">
-        Goal {isGoalMode ? "" : <span className="muted">(optional; otherwise the developer loops on the plan's acceptance criteria)</span>}
+        Goal {mode === "goal-only" ? "" : <span className="muted">(optional; otherwise the developer loops on the plan's acceptance criteria)</span>}
       </label>
       <textarea
         id="task-goal"
         data-testid="task-goal-input"
         rows={2}
-        placeholder="Checkable evidence, e.g. `pnpm test -- search` passes and `pnpm lint` reports no errors"
+        placeholder="Checkable evidence, e.g. `pnpm nx test go-find-api` passes and `pnpm lint` reports no errors"
         value={goal}
         onChange={(event) => setGoal(event.target.value)}
       />
@@ -137,7 +156,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
           failed checks
         </label>
       )}
-      {isGoalMode && (
+      {mode === "goal-only" && (
         <label className="inline">
           <input type="checkbox" data-testid="task-goal-review" checked={isReviewed} onChange={(event) => setIsReviewed(event.target.checked)} />
           Review before gathering
@@ -145,7 +164,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
       )}
       <div className="modal-actions">
         <button className="primary" type="submit" data-testid="create-task-button" disabled={isSubmitting || !canSubmit}>
-          Start task
+          Add to backlog
         </button>
       </div>
     </form>

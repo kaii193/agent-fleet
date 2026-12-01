@@ -177,6 +177,7 @@ export function App() {
 
   const approveTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("approveTask", { taskId }) }));
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
+  const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
 
@@ -351,6 +352,7 @@ export function App() {
               onLoadDocuments={loadTaskDocuments}
               onApprove={approveTask}
               onReject={rejectTask}
+              onResubmit={resubmitTask}
               onRequestChanges={requestTaskChanges}
               onSelectRun={selectRun}
               onClose={() => dispatch({ type: "task-deselected" })}

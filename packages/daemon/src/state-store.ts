@@ -42,7 +42,7 @@ const runSchema = z.object({
   mergeNote: z.string().nullable().default(null),
   resolvesRunId: z.string().nullable().default(null),
   taskId: z.string().nullable().default(null),
-  role: z.enum(["adhoc", "plan", "dev", "review", "resolve"]).default("adhoc"),
+  role: z.enum(["adhoc", "plan", "dev", "review", "resolve", "supervise"]).default("adhoc"),
   agentId: z.string().nullable().default(null),
   instructions: z.string().nullable().default(null),
   goalRounds: z.number().nullable().default(null),
@@ -61,7 +61,8 @@ const workspaceSchema = z.object({
   contextPath: z.string().nullable().default(null),
 });
 
-const agentRoleSchema = z.enum(["plan", "dev", "review"]);
+const agentRoleSchema = z.enum(["plan", "dev", "review", "supervise"]);
+const stepRoleSchema = z.enum(["plan", "dev", "review"]);
 
 const agentSchema = z.object({
   id: z.string(),
@@ -74,7 +75,7 @@ const agentSchema = z.object({
   commandAllowlist: z.array(z.string()).default([]),
 });
 
-const workflowStepSchema = z.object({ role: agentRoleSchema, agentId: z.string(), waitForApproval: z.boolean() });
+const workflowStepSchema = z.object({ role: stepRoleSchema, agentId: z.string(), waitForApproval: z.boolean() });
 
 const workflowSchema = z.object({ id: z.string(), name: z.string(), steps: z.array(workflowStepSchema) });
 
@@ -83,7 +84,19 @@ const taskSchema = z.object({
   homeProjectId: z.string(),
   title: z.string(),
   description: z.string(),
-  stage: z.enum(["planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"]),
+  stage: z.enum(["backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"]),
+  priority: z.enum(["P0", "P1", "P2", "P3"]).default("P2"),
+  risk: z.enum(["low", "medium", "high"]).nullable().default(null),
+  dependsOn: z.array(z.string()).default([]),
+  mode: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("auto") }),
+      z.object({ kind: z.literal("workflow"), workflowId: z.string() }),
+      z.object({ kind: z.literal("goal-only"), review: z.boolean() }),
+    ])
+    .default({ kind: "auto" }),
+  checkRunId: z.string().nullable().default(null),
+  readinessNote: z.string().nullable().default(null),
   workflowName: z.string().default(""),
   steps: z.array(workflowStepSchema).default([]),
   stepIndex: z.number().default(0),

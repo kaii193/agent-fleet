@@ -9,7 +9,7 @@ import { describeModel } from "./models";
 import { SharedSkillsForm } from "./SharedSkillsForm";
 import { WorkflowForm, type WorkflowFormValues } from "./WorkflowForm";
 
-export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
+export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review", supervise: "Supervise" };
 
 interface TeamViewProps {
   onError: (error: unknown) => void;

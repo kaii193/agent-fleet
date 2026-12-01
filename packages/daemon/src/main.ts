@@ -88,6 +88,7 @@ async function startDaemon(): Promise<void> {
     issueReader: ghIssueReader,
     issuePollMinutes: config.issuePollMinutes,
     prepareWorktree: prepareRunWorktree,
+    schedulerIntervalMs: 30_000,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     skills: new DirectorySkillCatalog(config.skillsDir),
     tasksRoot: join(config.dataDir, "tasks"),

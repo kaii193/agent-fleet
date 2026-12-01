@@ -1,8 +1,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, Task, TaskDocument, TaskDocuments, TaskGoal, TaskMode, TaskPriority, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
+import { readReadinessVerdict } from "./task-scheduler.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -10,7 +11,7 @@ export class TaskError extends Error {
 
 export interface TaskRunSpec {
   taskId: string;
-  role: Extract<RunRole, "plan" | "dev" | "review">;
+  role: Extract<RunRole, "plan" | "dev" | "review" | "supervise">;
   projectId: string;
   agentId: string;
   prompt: string;
@@ -19,18 +20,28 @@ export interface TaskRunSpec {
   goalRounds: number | null;
 }
 
-export interface NewTask {
-  homeProjectId: string;
-  workflow: Workflow;
+export interface TaskDraft {
   title: string;
   description: string;
   goal: TaskGoal | null;
+  mode: TaskMode;
+  priority: TaskPriority;
+  risk: TaskRisk | null;
+  dependsOn: string[];
+}
+
+export interface NewTask extends TaskDraft {
+  homeProjectId: string;
   source: TaskSource | null;
 }
 
 export interface TaskHost {
   requireProject(projectId: string): Project;
   requireAgent(agentId: string): AgentProfile;
+  supervisorAgent(): AgentProfile | undefined;
+  workflowFor(task: Task, risk: TaskRisk): Workflow;
+  describeDevelopersFor(projectId: string): string;
+  finalMessageOf(runId: string): Promise<string>;
   devAgentFor(projectId: string): AgentProfile | undefined;
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
@@ -53,6 +64,8 @@ const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const DIFF_DIRECTORY = "diffs";
 const DEFAULT_GOAL_ROUNDS = 9;
+const DEFAULT_RISK: TaskRisk = "medium";
+const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "needs-input"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
 
@@ -110,6 +123,10 @@ export class TaskCoordinator {
 
   markInterruptedTasks(): void {
     for (const task of this.tasks.values()) {
+      if (task.stage === "checking" && !(task.checkRunId && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status))) {
+        this.update(task.id, { stage: "backlog", checkRunId: null });
+        continue;
+      }
       const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
       const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
         .filter((runId) => runId.length > 0)
@@ -118,26 +135,22 @@ export class TaskCoordinator {
     }
   }
 
-  async createTask({ homeProjectId, workflow, title, description, goal, source }: NewTask): Promise<Task> {
-    this.host.requireProject(homeProjectId);
-    const trimmedTitle = title.trim();
-    if (!trimmedTitle) throw new TaskError("A task needs a title");
-    if (trimmedTitle.length > MAX_TITLE_LENGTH) throw new TaskError(`Task titles are limited to ${MAX_TITLE_LENGTH} characters`);
-    if (description.length > MAX_DESCRIPTION_LENGTH) throw new TaskError(`Task descriptions are limited to ${MAX_DESCRIPTION_LENGTH} characters`);
-
+  async createTask(input: NewTask): Promise<Task> {
+    this.host.requireProject(input.homeProjectId);
+    const draft = this.validateDraft(input, null);
     const createdAt = this.host.now().toISOString();
     const task: Task = {
       id: this.host.createId(),
-      homeProjectId,
-      title: trimmedTitle,
-      description: description.trim(),
-      stage: "planning",
-      workflowName: workflow.name,
-      steps: workflow.steps.map((step) => ({ ...step })),
+      homeProjectId: input.homeProjectId,
+      ...draft,
+      stage: "backlog",
+      workflowName: "",
+      steps: [],
       stepIndex: 0,
       reviewVerdict: null,
-      goal,
-      source,
+      source: input.source,
+      checkRunId: null,
+      readinessNote: null,
       planRunIds: [],
       planPath: null,
       repoOrder: [],
@@ -151,9 +164,98 @@ export class TaskCoordinator {
       updatedAt: createdAt,
     };
     this.tasks.set(task.id, task);
+    this.host.notifyTask(task);
     await mkdir(this.taskDirectory(task.id), { recursive: true });
-    await this.startStep(task.id);
-    return this.requireTask(task.id);
+    await this.host.persist();
+    return task;
+  }
+
+  async updateTask(taskId: string, draft: TaskDraft): Promise<Task> {
+    const task = this.requireTask(taskId);
+    if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks in the backlog or waiting for input can be edited`);
+    const next = this.update(taskId, this.validateDraft(draft, taskId));
+    await this.host.persist();
+    return next;
+  }
+
+  async resubmit(taskId: string): Promise<Task> {
+    this.requireStage(taskId, "needs-input");
+    const next = this.update(taskId, { stage: "backlog", readinessNote: null });
+    await this.host.persist();
+    return next;
+  }
+
+  async pull(taskId: string): Promise<void> {
+    this.requireStage(taskId, "backlog");
+    const supervisor = this.host.supervisorAgent();
+    if (!supervisor) {
+      await this.begin(taskId, this.requireTask(taskId).risk ?? DEFAULT_RISK);
+      return;
+    }
+    await this.startReadinessCheck(taskId, supervisor);
+  }
+
+  private validateDraft(draft: TaskDraft, taskId: string | null): TaskDraft {
+    const title = draft.title.trim();
+    if (!title) throw new TaskError("A task needs a title");
+    if (title.length > MAX_TITLE_LENGTH) throw new TaskError(`Task titles are limited to ${MAX_TITLE_LENGTH} characters`);
+    if (draft.description.length > MAX_DESCRIPTION_LENGTH) throw new TaskError(`Task descriptions are limited to ${MAX_DESCRIPTION_LENGTH} characters`);
+    if (draft.mode.kind === "goal-only" && !draft.goal) throw new TaskError("A goal-only task needs a goal");
+    const dependsOn = [...new Set(draft.dependsOn)];
+    const unknown = dependsOn.filter((dependencyId) => !this.tasks.has(dependencyId));
+    if (unknown.length > 0) throw new TaskError(`Unknown tasks in dependsOn: ${unknown.join(", ")}`);
+    if (taskId && dependsOn.includes(taskId)) throw new TaskError("A task cannot depend on itself");
+    return { ...draft, title, description: draft.description.trim(), dependsOn };
+  }
+
+  private async startReadinessCheck(taskId: string, supervisor: AgentProfile): Promise<void> {
+    const task = this.requireTask(taskId);
+    const home = this.host.requireProject(task.homeProjectId);
+    const prompt = [
+      `You are the supervisor deciding whether agent-fleet task "${task.title}" is ready for unattended agents. Do not change anything.`,
+      `Main repository: ${home.name} (you are in a copy of it).`,
+      `Task description:\n${task.description || "(empty)"}`,
+      `Goal for the implement step: ${task.goal ? task.goal.condition : "(none given; the developer will loop on the plan's acceptance criteria)"}`,
+      `Developers and the only shell commands each may run:\n${this.host.describeDevelopersFor(home.id)}`,
+      describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
+      "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
+      "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
+      "End your reply with exactly these three lines:",
+      "Readiness: ready | needs-input",
+      "Risk: low | medium | high",
+      "Reasons: <one line; when needs-input, say exactly what the task author must add>",
+    ].join("\n");
+    const run = await this.host.startTaskRun({
+      taskId,
+      role: "supervise",
+      projectId: home.id,
+      agentId: supervisor.id,
+      prompt,
+      instructions: null,
+      goalRounds: null,
+      extraDirs: [this.taskDirectory(taskId)],
+    });
+    this.update(taskId, { stage: "checking", checkRunId: run.id });
+    await this.host.persist();
+  }
+
+  private async finishReadinessCheck(taskId: string, runId: string): Promise<void> {
+    const verdict = readReadinessVerdict(await this.host.finalMessageOf(runId));
+    await this.host.removeRunWorktree(runId);
+    if (!verdict || !verdict.isReady) {
+      this.update(taskId, { stage: "needs-input", checkRunId: null, readinessNote: verdict?.reasons || "The supervisor did not give a readiness verdict" });
+      await this.host.persist();
+      return;
+    }
+    const task = this.requireTask(taskId);
+    this.update(taskId, { checkRunId: null, readinessNote: verdict.reasons || null });
+    await this.begin(taskId, task.risk ?? verdict.risk ?? DEFAULT_RISK);
+  }
+
+  private async begin(taskId: string, risk: TaskRisk): Promise<void> {
+    const workflow = this.host.workflowFor(this.requireTask(taskId), risk);
+    this.update(taskId, { risk, workflowName: workflow.name, steps: workflow.steps.map((step) => ({ ...step })), stepIndex: 0 });
+    await this.startStep(taskId);
   }
 
   async approve(taskId: string): Promise<Task> {
@@ -188,11 +290,17 @@ export class TaskCoordinator {
     if (!run.taskId) return;
     const task = this.tasks.get(run.taskId);
     if (!task) return;
+    if (run.role === "supervise" && run.status !== "succeeded") {
+      this.update(task.id, { stage: "needs-input", checkRunId: null, readinessNote: `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}; resubmit to check again` });
+      await this.host.persist();
+      return;
+    }
     if (run.status !== "succeeded") {
       this.fail(task.id, `The ${run.role} run ${run.id.slice(0, 8)} ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`);
       await this.host.persist();
       return;
     }
+    if (run.role === "supervise") await this.finishReadinessCheck(task.id, run.id);
     if (run.role === "plan") await this.finishPlanning(task.id);
     if (run.role === "dev" && run.goalOutcome === "not-met") {
       const project = this.host.requireProject(run.projectId);

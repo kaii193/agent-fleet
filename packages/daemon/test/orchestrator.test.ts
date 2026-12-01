@@ -110,6 +110,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
     issueReader: { listLabeledIssues: async () => [] },
     issuePollMinutes: 0,
     prepareWorktree: async () => [],
+    schedulerIntervalMs: 0,
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,
     notify: (notification) => notifications.push(notification),

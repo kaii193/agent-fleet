@@ -118,7 +118,7 @@ const FRESH_PROGRESS = {
   isRetryable: false,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
-const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "needs-input"]);
+const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
 
@@ -202,7 +202,7 @@ export class TaskCoordinator {
       homeProjectId: input.homeProjectId,
       ...draft,
       ...FRESH_PROGRESS,
-      stage: "backlog",
+      stage: "on-hold",
       source: input.source,
       retryCount: 0,
       createdAt,
@@ -219,6 +219,20 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks in the backlog or waiting for input can be edited`);
     const next = this.update(taskId, this.validateDraft(draft, taskId));
+    await this.host.persist();
+    return next;
+  }
+
+  async start(taskId: string): Promise<Task> {
+    this.requireStage(taskId, "on-hold");
+    const next = this.update(taskId, { stage: "backlog" });
+    await this.host.persist();
+    return next;
+  }
+
+  async hold(taskId: string): Promise<Task> {
+    this.requireStage(taskId, "backlog");
+    const next = this.update(taskId, { stage: "on-hold" });
     await this.host.persist();
     return next;
   }

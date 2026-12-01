@@ -5,6 +5,7 @@ export type RunMergeState = "waiting" | "resolving" | "merged" | "needs-you";
 export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve" | "supervise";
 
 export type TaskStage =
+  | "on-hold"
   | "backlog"
   | "checking"
   | "needs-input"

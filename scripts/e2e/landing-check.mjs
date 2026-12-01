@@ -22,6 +22,11 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 if (await isDaemonListening(PIPE)) {
@@ -72,7 +77,7 @@ log(`team file loaded=${Boolean((await daemon("setTeamFile", { path: teamFile })
 const [project] = await daemon("listProjects");
 const base = { homeProjectId: project.id, mode: { kind: "auto" }, dependsOn: [] };
 const isHighRiskOnly = process.argv.includes("--high-risk-only");
-const t1 = isHighRiskOnly ? null : await daemon("createTask", {
+const t1 = isHighRiskOnly ? null : await createStartedTask({
   ...base,
   title: "Add multiply(a, b)",
   description: "Export multiply(a, b) from calc.mjs returning a * b, with a test. Part of #42. Done when node --test passes.",
@@ -80,7 +85,7 @@ const t1 = isHighRiskOnly ? null : await daemon("createTask", {
   priority: "P1",
   risk: "low",
 });
-const t2 = isHighRiskOnly ? null : await daemon("createTask", {
+const t2 = isHighRiskOnly ? null : await createStartedTask({
   ...base,
   title: "Add square(a) built on multiply",
   description: "Export square(a) from calc.mjs implemented by calling multiply(a, a), with a test. Done when node --test passes.",
@@ -89,7 +94,7 @@ const t2 = isHighRiskOnly ? null : await daemon("createTask", {
   risk: "low",
   dependsOn: [t1?.id ?? ""],
 });
-const t3 = await daemon("createTask", {
+const t3 = await createStartedTask({
   ...base,
   title: "Rename add to sum",
   description: "Rename the exported add function to sum in calc.mjs and update the tests. This changes the public API. Done when node --test passes and no export named add remains.",
@@ -99,12 +104,12 @@ const t3 = await daemon("createTask", {
   targetBranch: "dev",
 });
 try {
-  await daemon("createTask", { ...base, title: "Bad branch", description: "x", goal: null, priority: "P3", risk: "low", targetBranch: "release" });
+  await createStartedTask({ ...base, title: "Bad branch", description: "x", goal: null, priority: "P3", risk: "low", targetBranch: "release" });
   log("UNEXPECTED: a task targeting release was accepted");
 } catch (error) {
   log(`target branch release refused: ${error.message}`);
 }
-const t4 = isHighRiskOnly ? null : await daemon("createTask", {
+const t4 = isHighRiskOnly ? null : await createStartedTask({
   ...base,
   title: "Add negate(a)",
   description: "Export negate(a) from calc.mjs returning -a, with a test. Done when node --test passes.",
@@ -112,7 +117,7 @@ const t4 = isHighRiskOnly ? null : await daemon("createTask", {
   priority: "P1",
   risk: "low",
 });
-const t5 = isHighRiskOnly ? null : await daemon("createTask", {
+const t5 = isHighRiskOnly ? null : await createStartedTask({
   ...base,
   title: "Add abs(a) built on negate",
   description: "Export abs(a) from calc.mjs using negate for negative numbers, with a test. Done when node --test passes.",

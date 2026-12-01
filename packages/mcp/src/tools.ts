@@ -19,12 +19,12 @@ const MAX_DOCUMENT_CHARACTERS = 20_000;
 const MIN_TASK_ID_PREFIX = 4;
 const DEFAULT_TASK_LIMIT = 20;
 const MAX_TASK_LIMIT = 100;
-const TASK_STAGES = ["backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
+const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
 const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 const DEFAULT_GOAL_ROUNDS = 9;
 const MAX_GOAL_ROUNDS = 30;
-const APPROVAL_NOTE = "Approving, rejecting and requesting changes happen in the Agent Fleet app (Tasks tab); agents cannot do it through this server.";
+const APPROVAL_NOTE = "New tasks wait On hold until a person presses Start in the Agent Fleet app (Tasks tab). Starting, approving, rejecting and requesting changes happen only in the app; agents cannot do them through this server.";
 
 function defineTool<Schema extends z.ZodType>(definition: {
   name: string;
@@ -117,6 +117,7 @@ function resolveMode(workflows: readonly Workflow[], args: { workflow?: string |
 
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
+  if (task.stage === "on-hold") return "On hold: it runs only after a person presses Start in the Agent Fleet app (Tasks tab).";
   if (task.stage === "backlog") return task.dependsOn.length > 0 ? "In the backlog; it starts when its dependencies are done and a slot is free." : "In the backlog; the supervisor picks it up when a slot is free.";
   if (task.stage === "checking") return "The supervisor is checking whether the task is ready (goal and a runnable proof).";
   if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
@@ -211,10 +212,10 @@ export const TOOLS: readonly McpTool[] = [
   }),
   defineTool({
     name: "create_task",
-    title: "Add a task to the Agent Fleet backlog",
+    title: "Add a task to Agent Fleet (it waits On hold)",
     description: [
       "Before writing the first task in a conversation, call get_task_writing_guide and follow it.",
-      "Add a task to the Agent Fleet backlog. The supervisor picks backlog tasks by priority (P0 first) once their dependencies are done, checks that each is ready (a clear outcome and a proof the repository's developer can run), picks the workflow from the risk, and the team plans, develops, reviews and gathers the work.",
+      "Add a task to Agent Fleet. It lands On hold and runs only after a person presses Start in the app. Once started, the supervisor picks backlog tasks by priority (P0 first) once their dependencies are done, checks that each is ready (a clear outcome and a proof the repository's developer can run), picks the workflow from the risk, and the team plans, develops, reviews and gathers the work.",
       "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list. Give `goal` as checkable evidence using only commands from list_agents' allowedCommands for that repository's developer; the implement step loops until a separate checker sees it met.",
       "Leave `workflow` empty to let the risk choose it; set `goal_only` for small tasks that need no plan.",
       APPROVAL_NOTE,

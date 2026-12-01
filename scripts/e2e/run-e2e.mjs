@@ -473,7 +473,32 @@ async function phaseSweepPanel() {
   }, 20_000, 300);
   const report = await daemon("getSweepReport");
   check("S1 the Tasks tab shows the sweep panel, and Sweep now runs a sweep and shows its summary", before === "not run yet" && Boolean(report?.reportPath) && existsSync(report.reportPath), `${before} -> ${after}`);
+  await phaseHoldAndStart();
   await quitApp();
+}
+
+async function phaseHoldAndStart() {
+  const project = (await daemon("listProjects"))[0];
+  const base = { homeProjectId: project.id, description: "e2e hold check", goal: null, mode: { kind: "auto" }, priority: "P3", risk: "low", targetBranch: null };
+  const first = await daemon("createTask", { ...base, title: "Hold check A", dependsOn: [] });
+  const second = await daemon("createTask", { ...base, title: "Hold check B", dependsOn: [first.id] });
+  const stageOf = async (taskId) => (await daemon("listTasks")).find((task) => task.id === taskId)?.stage;
+  const onHoldCards = await waitUntil("on-hold cards", async () => {
+    const count = await cdp.evaluate(`document.querySelectorAll('[data-testid="task-item"][data-stage="on-hold"]').length`);
+    return count >= 2 ? count : null;
+  }, 10_000, 300);
+  check("H1 new tasks land On hold and show in the On hold column", first.stage === "on-hold" && second.stage === "on-hold" && onHoldCards >= 2, `created as ${first.stage}/${second.stage}, ${onHoldCards} on-hold cards`);
+
+  await cdp.evaluate(`[...document.querySelectorAll('[data-testid="task-item"]')].find((card) => card.textContent.includes("Hold check B")).click()`);
+  await waitUntil("start button", async () => ((await uiCount("start-task-button")) > 0 ? true : null), 10_000, 300);
+  await uiClick("start-task-button");
+  const started = await waitUntil("B queued", async () => ((await stageOf(second.id)) === "backlog" ? "backlog" : null), 10_000, 300);
+  check("H2 Start moves the task to the backlog, where it waits for its on-hold dependency", started === "backlog" && (await stageOf(first.id)) === "on-hold", `B=${started} A=${await stageOf(first.id)}`);
+
+  await waitUntil("hold button", async () => ((await uiCount("hold-task-button")) > 0 ? true : null), 10_000, 300);
+  await uiClick("hold-task-button");
+  const held = await waitUntil("B held", async () => ((await stageOf(second.id)) === "on-hold" ? "on-hold" : null), 10_000, 300);
+  check("H3 Put on hold moves a queued task back to On hold", held === "on-hold", `B=${held}`);
 }
 
 async function phaseShutdown() {

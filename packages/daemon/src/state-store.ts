@@ -84,7 +84,7 @@ const taskSchema = z.object({
   homeProjectId: z.string(),
   title: z.string(),
   description: z.string(),
-  stage: z.enum(["backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected"]),
+  stage: z.enum(["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected"]),
   priority: z.enum(["P0", "P1", "P2", "P3"]).default("P2"),
   risk: z.enum(["low", "medium", "high"]).nullable().default(null),
   dependsOn: z.array(z.string()).default([]),

@@ -20,6 +20,11 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 const refusal = (promise) => promise.then(() => "ACCEPTED").catch((error) => error.message);
 
 function makeRepo(name, files) {
@@ -69,7 +74,7 @@ const workflow = await daemon("saveWorkflow", {
     ],
   },
 });
-const task = await daemon("createTask", {
+const task = await createStartedTask({
   homeProjectId: be.id,
   workflowId: workflow.id,
   title: "Add a GET /health endpoint",

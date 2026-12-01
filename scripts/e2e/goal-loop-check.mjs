@@ -19,6 +19,11 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 
 function callMcpTool(name, args) {
   const server = spawn("node", [join(ROOT, "packages", "mcp", "src", "main.ts")], { env: { ...process.env, AGENT_FLEET_PIPE: PIPE }, stdio: ["pipe", "pipe", "inherit"] });
@@ -83,7 +88,7 @@ const created = await callMcpTool("create_task", {
 log(`MCP create_task -> isError=${created.isError} ${created.content[0].text.replace(/\s+/g, " ").slice(0, 160)}`);
 const metTaskId = JSON.parse(created.content[0].text).taskId;
 
-const impossible = await daemon("createTask", {
+const impossible = await createStartedTask({
   homeProjectId: project.id,
   workflowId: null,
   title: "Impossible goal",

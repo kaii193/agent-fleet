@@ -422,6 +422,16 @@ export class RunOrchestrator {
     return this.taskCoordinator.updateTask(taskId, draft);
   }
 
+  async startTask(taskId: string): Promise<Task> {
+    const task = await this.taskCoordinator.start(taskId);
+    this.pumpTasks();
+    return task;
+  }
+
+  holdTask(taskId: string): Promise<Task> {
+    return this.taskCoordinator.hold(taskId);
+  }
+
   async resubmitTask(taskId: string): Promise<Task> {
     const task = await this.taskCoordinator.resubmit(taskId);
     this.pumpTasks();

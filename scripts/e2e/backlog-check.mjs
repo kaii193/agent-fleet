@@ -12,6 +12,11 @@ const env = { ...process.env, AGENT_FLEET_DATA_DIR: join(WORK, "data"), AGENT_FL
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 
 function callMcp(name, args) {
   const server = spawn("node", [join(ROOT, "packages", "mcp", "src", "main.ts")], { env: { ...process.env, AGENT_FLEET_PIPE: PIPE }, stdio: ["pipe", "pipe", "inherit"] });
@@ -67,8 +72,8 @@ writeFileSync(
 log(`team file: ${JSON.stringify(await daemon("setTeamFile", { path: teamFile }))}`);
 
 const base = { homeProjectId: project.id, mode: { kind: "auto" }, risk: null };
-const vague = await daemon("createTask", { ...base, title: "Make calc better", description: "Improve it.", goal: null, priority: "P0", dependsOn: [] });
-const multiply = await daemon("createTask", {
+const vague = await createStartedTask({ ...base, title: "Make calc better", description: "Improve it.", goal: null, priority: "P0", dependsOn: [] });
+const multiply = await createStartedTask({
   ...base,
   title: "Add multiply(a, b)",
   description: "Export multiply(a, b) from calc.mjs returning a * b, with a test in calc.test.mjs. Done when: node --test passes and the add test still passes.",
@@ -76,7 +81,7 @@ const multiply = await daemon("createTask", {
   priority: "P1",
   dependsOn: [],
 });
-const divide = await daemon("createTask", {
+const divide = await createStartedTask({
   ...base,
   title: "Add divide(a, b) next to multiply",
   description: "Export divide(a, b) from calc.mjs, placed right after multiply, throwing a RangeError when b is 0, with tests. Done when: node --test passes including divide and divide-by-zero tests.",

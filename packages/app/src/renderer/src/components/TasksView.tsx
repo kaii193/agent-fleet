@@ -8,6 +8,7 @@ interface TasksViewProps {
 }
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
+  "on-hold": "On hold",
   backlog: "Backlog",
   checking: "Being checked",
   "needs-input": "Needs input",
@@ -22,6 +23,7 @@ export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
 };
 
 const COLUMNS: ReadonlyArray<[string, readonly TaskStage[]]> = [
+  ["On hold", ["on-hold"]],
   ["Backlog", ["backlog", "checking"]],
   ["Needs input", ["needs-input"]],
   ["Planning", ["planning"]],
@@ -34,6 +36,7 @@ const COLUMNS: ReadonlyArray<[string, readonly TaskStage[]]> = [
 ];
 
 function describeProgress(task: Task): string {
+  if (task.stage === "on-hold") return `${task.priority} · press Start to queue it`;
   if (task.stage === "backlog") return `${task.priority}${task.risk ? ` · ${task.risk} risk` : ""}${task.dependsOn.length > 0 ? ` · waits for ${task.dependsOn.length} task(s)` : ""}`;
   if (task.stage === "needs-input") return task.readinessNote ?? "Needs input";
   if (task.stage === "checking") return "Supervisor is checking it";

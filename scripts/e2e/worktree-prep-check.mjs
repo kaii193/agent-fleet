@@ -11,6 +11,11 @@ const env = { ...process.env, AGENT_FLEET_DATA_DIR: join(WORK, "data"), AGENT_FL
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 
 if (await isDaemonListening(PIPE)) {
   await daemon("shutdown");
@@ -51,7 +56,7 @@ const status = await daemon("setTeamFile", { path: teamFile });
 log(`team file loaded=${Boolean(status.loadedAt)} error=${status.error}`);
 
 const [project] = await daemon("listProjects");
-const task = await daemon("createTask", {
+const task = await createStartedTask({
   homeProjectId: project.id,
   workflowId: null,
   title: "Add shout()",

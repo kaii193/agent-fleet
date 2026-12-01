@@ -170,7 +170,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
       )}
       <div className="modal-actions">
         <button className="primary" type="submit" data-testid="create-task-button" disabled={isSubmitting || !canSubmit}>
-          Add to backlog
+          Add (on hold)
         </button>
       </div>
     </form>

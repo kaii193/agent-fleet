@@ -20,6 +20,11 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 if (await isDaemonListening(PIPE)) {
@@ -58,8 +63,8 @@ writeFileSync(
 log(`team file loaded=${Boolean((await daemon("setTeamFile", { path: teamFile })).loadedAt)}`);
 const [project] = await daemon("listProjects");
 const base = { homeProjectId: project.id, mode: { kind: "auto" }, dependsOn: [], goal: null, priority: "P2", risk: "low" };
-const withIssue = await daemon("createTask", { ...base, title: "Add multiply(a, b)", description: "Export multiply(a, b) from calc.mjs returning a * b. Implements #7." });
-const withoutIssue = await daemon("createTask", { ...base, title: "Add subtract(a, b)", description: "Export subtract(a, b) from calc.mjs returning a - b." });
+const withIssue = await createStartedTask({ ...base, title: "Add multiply(a, b)", description: "Export multiply(a, b) from calc.mjs returning a * b. Implements #7." });
+const withoutIssue = await createStartedTask({ ...base, title: "Add subtract(a, b)", description: "Export subtract(a, b) from calc.mjs returning a - b." });
 const names = { [withIssue.id]: "with #7", [withoutIssue.id]: "without issue" };
 
 const verdicts = {};

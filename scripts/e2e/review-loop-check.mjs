@@ -11,6 +11,11 @@ const env = { ...process.env, AGENT_FLEET_DATA_DIR: join(WORK, "data"), AGENT_FL
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 
 if (await isDaemonListening(PIPE)) {
   await daemon("shutdown");
@@ -46,7 +51,7 @@ writeFileSync(
 );
 log(`team file: loaded=${Boolean((await daemon("setTeamFile", { path: teamFile })).loadedAt)}`);
 const [project] = await daemon("listProjects");
-const task = await daemon("createTask", {
+const task = await createStartedTask({
   homeProjectId: project.id,
   title: "Add divide(a, b)",
   description: "Export divide(a, b) from calc.mjs returning a / b, with a test that divide(6, 3) is 2.",

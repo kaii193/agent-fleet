@@ -35,7 +35,8 @@ Dữ liệu (trạng thái, log, báo cáo) nằm ở `%LOCALAPPDATA%\agent-flee
 
 ```mermaid
 flowchart LR
-  backlog[Backlog] --> checking[Supervisor kiểm tra]
+  hold[On hold] -->|bạn bấm Start| backlog[Backlog]
+  backlog --> checking[Supervisor kiểm tra]
   checking -->|chưa rõ| needs[Needs input]
   needs -->|bạn bổ sung| backlog
   checking -->|rõ| plan[Planning]
@@ -49,9 +50,10 @@ flowchart LR
   pr -->|bạn merge| merged((Task phụ thuộc được chạy))
 ```
 
-1. **Backlog.** Task chờ đến lượt. Ưu tiên cao chạy trước (P0 → P3). Task có `depends_on` chỉ chạy khi PR của task trước **đã merge**.
-2. **Supervisor kiểm tra.** Task phải có kết quả rõ ràng và kiểm được bằng lệnh agent được chạy. Repo bắt buộc liên kết issue (mvp) thì task phải có `#số`. Thiếu thì task vào **Needs input**, kèm lý do. Đủ thì supervisor chấm rủi ro và đặt sẵn tiêu đề commit theo chuẩn của repo.
-3. **Workflow theo rủi ro:**
+1. **On hold.** Mọi task mới, tạo qua Claude hay trong app, đều vào cột **On hold** và **không chạy gì** cho đến khi bạn bấm **Start** trong app. Task ở Backlog chưa chạy thì bấm **Put on hold** để đưa về lại. Task đang On hold vẫn sửa được.
+2. **Backlog.** Task chờ đến lượt. Ưu tiên cao chạy trước (P0 → P3). Task có `depends_on` chỉ chạy khi PR của task trước **đã merge**.
+3. **Supervisor kiểm tra.** Task phải có kết quả rõ ràng và kiểm được bằng lệnh agent được chạy. Repo bắt buộc liên kết issue (mvp) thì task phải có `#số`. Thiếu thì task vào **Needs input**, kèm lý do. Đủ thì supervisor chấm rủi ro và đặt sẵn tiêu đề commit theo chuẩn của repo.
+4. **Workflow theo rủi ro:**
 
    | Rủi ro | Workflow | Các bước |
    |---|---|---|
@@ -59,9 +61,9 @@ flowchart LR
    | Vừa (logic thường, cache, config) | Standard | plan → dev → review |
    | Cao (auth, thanh toán, migration, contract, CI) | High risk | plan (architect) → **bạn duyệt** → dev → review sâu |
 
-4. **Dev lặp theo goal.** Agent làm, tự chạy lệnh kiểm, và chỉ dừng khi một bộ kiểm riêng xác nhận goal đã đạt. Mỗi task có tối đa 9 vòng, chỉnh được.
-5. **Review.** Nếu review chặn, dev sửa tiếp trong cùng worktree, tối đa 3 vòng. Mỗi task có file `proof.md` ghi goal, lệnh đã chạy kèm kết quả, và kết luận review.
-6. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. **Không tự merge**, bạn merge.
+5. **Dev lặp theo goal.** Agent làm, tự chạy lệnh kiểm, và chỉ dừng khi một bộ kiểm riêng xác nhận goal đã đạt. Mỗi task có tối đa 9 vòng, chỉnh được.
+6. **Review.** Nếu review chặn, dev sửa tiếp trong cùng worktree, tối đa 3 vòng. Mỗi task có file `proof.md` ghi goal, lệnh đã chạy kèm kết quả, và kết luận review.
+7. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. **Không tự merge**, bạn merge.
 
 ### Repo và nhánh đích
 
@@ -156,7 +158,7 @@ Claude Code dùng cùng MCP server, đăng ký ở phạm vi user:
 > Yêu cầu: form đăng ký mvp phải báo lỗi khi email sai định dạng, trước khi gọi API.
 > Repo mvp, nhánh dev, issue #123.
 
-Claude đọc hướng dẫn, hỏi lại chỗ còn mơ hồ, rồi đưa bảng nháp. Bạn trả lời **"ok tạo"** thì task vào Backlog, và daemon kéo về trong vòng 30 giây.
+Claude đọc hướng dẫn, hỏi lại chỗ còn mơ hồ, rồi đưa bảng nháp. Bạn trả lời **"ok tạo"** thì task vào cột **On hold**. Khi muốn chạy, mở app → tab **Tasks** → chọn task → **Start**. Daemon kéo task về trong vòng 30 giây. Claude không tự bấm Start được.
 
 **Plan nhiều ngày:** dán cả plan vào chat. Claude gom thành task, xếp ưu tiên và `depends_on`, rồi hỏi bạn mọi điểm còn thiếu trong một lần.
 
@@ -165,7 +167,6 @@ Claude đọc hướng dẫn, hỏi lại chỗ còn mơ hồ, rồi đưa bản
 | Cách | Khi nào dùng | Giới hạn |
 |---|---|---|
 | App → Tasks → **+ New task** | Một task nhỏ, bạn đã biết rõ phải làm gì | Tự viết goal; **chưa chọn được phụ thuộc** |
-| Gắn label cho GitHub issue | Repo đã cài issue source (tab Team) | Daemon kiểm issue 5 phút một lần |
 | Claude Code (`gf-fleet-task`) | Đang làm việc trong terminal hoặc IDE | Giống Desktop |
 
 ### Một goal tốt
@@ -181,6 +182,7 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 
 1. Hỏi Claude *"fleet đang thế nào"*, hoặc mở tab **Tasks**.
 2. Xử lý theo thứ tự:
+   - **On hold:** bấm **Start** cho những task muốn chạy bây giờ. Những task chưa đến lượt thì cứ để đó.
    - **Chờ duyệt plan:** chỉ duyệt được trong app (Approve / Request changes / Reject).
    - **Needs input:** trả lời trong chat. Claude gọi `update_task` và task tự quay lại Backlog. Hoặc sửa task trong app rồi bấm **Resubmit**.
    - **Failed:** đọc lý do. Sweep đã làm lại một lần rồi mà vẫn fail thì cần bạn xem.
@@ -230,6 +232,7 @@ Sửa `gofind-method/agent-fleet/team.json` qua PR, hoặc trong tab **Team** c�
 | `get_task_writing_guide` báo chưa cài | Chưa cài skill gofind-method | Cài gofind-method vào `~/.claude/skills` |
 | Task vào **Needs input** | Thiếu goal kiểm được, thiếu số issue, yêu cầu mơ hồ | Đọc lý do, bổ sung, Resubmit |
 | Goal "not met" | Goal dùng lệnh agent không được chạy, hoặc goal không đạt được | Viết lại goal bằng lệnh trong bảng ở trên |
+| Task nằm mãi ở On hold | Chưa ai bấm Start | App → Tasks → chọn task → **Start** |
 | Task đứng yên ở Backlog | Đang chờ task phụ thuộc merge PR, hoặc hết slot | Xem báo cáo sweep (task bị chặn), merge PR đang chờ |
 
 ---

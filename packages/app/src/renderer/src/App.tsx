@@ -179,6 +179,8 @@ export function App() {
   const approveTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("approveTask", { taskId }) }));
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
+  const startTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("startTask", { taskId }) }));
+  const holdTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("holdTask", { taskId }) }));
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
 
@@ -357,6 +359,8 @@ export function App() {
               onApprove={approveTask}
               onReject={rejectTask}
               onResubmit={resubmitTask}
+              onStart={startTask}
+              onHold={holdTask}
               onRequestChanges={requestTaskChanges}
               onSelectRun={selectRun}
               onClose={() => dispatch({ type: "task-deselected" })}

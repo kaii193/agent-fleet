@@ -12,6 +12,8 @@ interface TaskDetailProps {
   onApprove: (taskId: string) => Promise<void>;
   onReject: (taskId: string) => Promise<void>;
   onResubmit: (taskId: string) => Promise<void>;
+  onStart: (taskId: string) => Promise<void>;
+  onHold: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
   onClose: () => void;
@@ -24,7 +26,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onResubmit, onRequestChanges, onSelectRun, onClose } = props;
+  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onHold, onRequestChanges, onSelectRun, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -77,6 +79,22 @@ export function TaskDetail(props: TaskDetailProps) {
         <p className={task.stage === "needs-input" ? "failure" : "muted"} data-testid="task-readiness">
           Supervisor: {task.readinessNote}
         </p>
+      )}
+      {task.stage === "on-hold" && (
+        <div className="approval">
+          <p className="muted">On hold: nothing runs until you start it. You can still edit it (for example through Claude: “update_task …”).</p>
+          <button type="button" className="primary" data-testid="start-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
+            Start
+          </button>
+        </div>
+      )}
+      {task.stage === "backlog" && (
+        <div className="approval">
+          <p className="muted">Queued: the supervisor picks it up when a slot is free{task.dependsOn.length > 0 ? " and its dependencies are merged" : ""}.</p>
+          <button type="button" data-testid="hold-task-button" disabled={isBusy} onClick={() => act(() => onHold(task.id))}>
+            Put on hold
+          </button>
+        </div>
       )}
       {task.stage === "needs-input" && (
         <div className="approval">

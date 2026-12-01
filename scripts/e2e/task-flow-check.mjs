@@ -20,6 +20,11 @@ const env = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (...parts) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
 const daemon = (method, params = {}) => requestDaemon(PIPE, method, params);
+const createStartedTask = async (params) => {
+  const task = await daemon("createTask", params);
+  await daemon("startTask", { taskId: task.id });
+  return task;
+};
 
 function makeRepo(name, files) {
   const path = join(WORK, name);
@@ -87,13 +92,13 @@ const quick = await daemon("saveWorkflow", {
 const invalid = await daemon("saveWorkflow", { workflow: { id: null, name: "Bad", steps: [{ role: "review", agentId: strictReviewer.id, waitForApproval: false }] } }).catch((error) => error.message);
 log(`review-only workflow rejected: ${JSON.stringify(invalid)}`);
 
-const standardTask = await daemon("createTask", {
+const standardTask = await createStartedTask({
   homeProjectId: beProject.id,
   workflowId: standard.id,
   title: "Add a GET /health endpoint",
   description: "Document a new GET /health endpoint in be/API.md (returns {status: 'ok'}), and list it in fe/README.md as an endpoint the frontend uses. Only documentation files change.",
 });
-const quickTask = await daemon("createTask", {
+const quickTask = await createStartedTask({
   homeProjectId: feProject.id,
   workflowId: quick.id,
   title: "Add a contact line",

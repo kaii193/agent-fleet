@@ -4,7 +4,7 @@ import { ToolInputError, type McpTool } from "./tools.ts";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "agent-fleet", title: "Agent Fleet", version: "0.1.0" };
 const INSTRUCTIONS =
-  "Agent Fleet runs a local team of Claude Code agents (plan → develop → review) in isolated git worktrees. Use create_task to hand it work, get_task to follow it. People approve plans and reviews in the Agent Fleet app.";
+  "Agent Fleet runs a local team of Claude Code agents (plan → develop → review) in isolated git worktrees. Before writing tasks, call get_task_writing_guide and follow it. Use create_task to hand it work, get_task and get_sweep_report to follow it. People approve plans and reviews in the Agent Fleet app.";
 
 const JSON_RPC_ERRORS = {
   parse: -32700,

@@ -1,6 +1,7 @@
 import type { AgentProfile, Project, Run, Task, TaskMode, TaskStage, Workflow, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { CallDaemon } from "./daemon-caller.ts";
+import { readTaskWritingGuide, skillsDirectory } from "./writing-guide.ts";
 
 export class ToolInputError extends Error {
   override name = "ToolInputError";
@@ -148,6 +149,24 @@ function workspaceOf(workspaces: readonly Workspace[], projectId: string) {
 
 export const TOOLS: readonly McpTool[] = [
   defineTool({
+    name: "get_task_writing_guide",
+    title: "How to write Agent Fleet tasks",
+    description:
+      "Return the team's guide for turning a request and its architecture into Agent Fleet tasks: how to pin the goal and the check that proves it (gf-write-requirement), then how to shape, draft, confirm and create the tasks (gf-fleet-task). Call it before writing or creating any task, and follow it.",
+    input: z.object({}),
+    async run() {
+      const sections = await readTaskWritingGuide(skillsDirectory(process.env));
+      const missing = sections.filter((section) => section.content === null);
+      if (missing.length > 0) {
+        throw new ToolInputError(`The task-writing guide is not installed: ${missing.map((section) => section.path).join(", ")} not found. Install the gofind-method skills (they go to ~/.claude/skills), then call this again.`);
+      }
+      return {
+        howToUse: "Follow both parts in order: first pin the goal and its check with the user, then draft the tasks and create them only after the user agrees.",
+        guides: sections.map((section) => ({ skill: section.skill, source: section.path, content: section.content })),
+      };
+    },
+  }),
+  defineTool({
     name: "list_repositories",
     title: "List repositories",
     description: "List the repositories Agent Fleet manages, with the workspace each belongs to and its role there. Use the name (or path) as `repository` in create_task.",
@@ -194,6 +213,7 @@ export const TOOLS: readonly McpTool[] = [
     name: "create_task",
     title: "Add a task to the Agent Fleet backlog",
     description: [
+      "Before writing the first task in a conversation, call get_task_writing_guide and follow it.",
       "Add a task to the Agent Fleet backlog. The supervisor picks backlog tasks by priority (P0 first) once their dependencies are done, checks that each is ready (a clear outcome and a proof the repository's developer can run), picks the workflow from the risk, and the team plans, develops, reviews and gathers the work.",
       "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list. Give `goal` as checkable evidence using only commands from list_agents' allowedCommands for that repository's developer; the implement step loops until a separate checker sees it met.",
       "Leave `workflow` empty to let the risk choose it; set `goal_only` for small tasks that need no plan.",

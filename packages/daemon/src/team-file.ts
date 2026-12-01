@@ -1,0 +1,158 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+import type { AgentProfile, Project, Workflow, Workspace } from "@agent-fleet/shared";
+import { z } from "zod";
+
+export class TeamFileError extends Error {
+  override name = "TeamFileError";
+}
+
+export interface TeamFileWorkspace {
+  name: string;
+  contextPath: string | null;
+  sharedSkills: string[];
+}
+
+export interface ResolvedTeam {
+  agents: AgentProfile[];
+  workflows: Workflow[];
+  workspaces: TeamFileWorkspace[];
+}
+
+const TEAM_FILE_VERSION = 1;
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const roleSchema = z.enum(["plan", "dev", "review"]);
+
+const teamFileSchema = z.object({
+  version: z.literal(TEAM_FILE_VERSION),
+  agents: z.array(
+    z.object({
+      id: z.string().regex(ID_PATTERN),
+      name: z.string().min(1),
+      role: roleSchema,
+      model: z.string().nullable().default(null),
+      skills: z.array(z.string()).default([]),
+      repositories: z.array(z.string()).default([]),
+      allowedCommands: z.array(z.string()).default([]),
+      instructions: z.string().default(""),
+    }),
+  ),
+  workflows: z.array(
+    z.object({
+      id: z.string().regex(ID_PATTERN),
+      name: z.string().min(1),
+      steps: z.array(z.object({ role: roleSchema, agent: z.string(), waitForApproval: z.boolean().default(false) })),
+    }),
+  ),
+  workspaces: z.array(z.object({ name: z.string(), context: z.string().optional(), sharedSkills: z.array(z.string()).default([]) })).default([]),
+});
+
+export function hashText(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export function slugify(name: string): string {
+  const slug = name
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return slug || "agent";
+}
+
+function toPortable(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+export function resolveTeamFile(text: string, filePath: string, projects: readonly Project[]): ResolvedTeam {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new TeamFileError(`${filePath} is not valid JSON: ${error.message}`);
+    throw error;
+  }
+  const parsed = teamFileSchema.safeParse(json);
+  if (!parsed.success) throw new TeamFileError(`${filePath} has the wrong shape: ${z.prettifyError(parsed.error)}`);
+
+  const projectIdByName = new Map(projects.map((project) => [project.name.toLowerCase(), project.id]));
+  const agents: AgentProfile[] = parsed.data.agents.map((agent) => {
+    const unknownRepositories = agent.repositories.filter((name) => !projectIdByName.has(name.toLowerCase()));
+    if (unknownRepositories.length > 0) throw new TeamFileError(`Agent ${agent.name} names repositories Agent Fleet does not know: ${unknownRepositories.join(", ")}`);
+    return {
+      id: agent.id,
+      name: agent.name,
+      role: agent.role,
+      model: agent.model,
+      skills: agent.skills,
+      instructions: agent.instructions,
+      projectIds: agent.repositories.map((name) => projectIdByName.get(name.toLowerCase()) ?? ""),
+      commandAllowlist: agent.allowedCommands,
+    };
+  });
+  const agentIds = new Set(agents.map((agent) => agent.id));
+  if (agentIds.size !== agents.length) throw new TeamFileError(`${filePath} uses the same agent id twice`);
+
+  const workflows: Workflow[] = parsed.data.workflows.map((workflow) => {
+    const missing = workflow.steps.filter((step) => !agentIds.has(step.agent)).map((step) => step.agent);
+    if (missing.length > 0) throw new TeamFileError(`Workflow ${workflow.name} uses agents that are not in the file: ${missing.join(", ")}`);
+    return { id: workflow.id, name: workflow.name, steps: workflow.steps.map((step) => ({ role: step.role, agentId: step.agent, waitForApproval: step.waitForApproval })) };
+  });
+
+  const workspaces: TeamFileWorkspace[] = parsed.data.workspaces.map((workspace) => ({
+    name: workspace.name,
+    contextPath: workspace.context ? (isAbsolute(workspace.context) ? workspace.context : resolve(dirname(filePath), workspace.context)) : null,
+    sharedSkills: workspace.sharedSkills,
+  }));
+  return { agents, workflows, workspaces };
+}
+
+export function serializeTeam(
+  team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[] },
+  workspaces: readonly Workspace[],
+  projects: readonly Project[],
+  filePath: string,
+): string {
+  const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? projectId;
+  const document = {
+    version: TEAM_FILE_VERSION,
+    agents: team.agents.map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      role: agent.role,
+      model: agent.model,
+      skills: agent.skills,
+      repositories: agent.projectIds.map(projectName),
+      allowedCommands: agent.commandAllowlist,
+      instructions: agent.instructions,
+    })),
+    workflows: team.workflows.map((workflow) => ({
+      id: workflow.id,
+      name: workflow.name,
+      steps: workflow.steps.map((step) => ({ role: step.role, agent: step.agentId, waitForApproval: step.waitForApproval })),
+    })),
+    workspaces: workspaces.map((workspace) => ({
+      name: workspace.name,
+      ...(workspace.contextPath ? { context: toPortable(relative(dirname(filePath), workspace.contextPath)) } : {}),
+      sharedSkills: workspace.sharedSkills,
+    })),
+  };
+  return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+export async function readTeamFile(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+export async function writeTeamFile(filePath: string, text: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, text, "utf8");
+}

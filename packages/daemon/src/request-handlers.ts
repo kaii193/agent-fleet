@@ -55,6 +55,7 @@ const saveWorkflowSchema = z.object({
 const workflowIdSchema = z.object({ workflowId: z.string() });
 const saveIssueSourceSchema = z.object({ source: z.object({ projectId: z.string(), label: z.string(), workflowId: z.string(), isEnabled: z.boolean() }) });
 const projectIdSchema = z.object({ projectId: z.string() });
+const setTeamFileSchema = z.object({ path: z.string().trim().min(1).nullable() });
 const taskIdSchema = z.object({ taskId: z.string() });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
@@ -95,6 +96,13 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async saveWorkspaceSkills(params) {
       const { workspaceId, skills } = parseParams("saveWorkspaceSkills", saveWorkspaceSkillsSchema, params);
       return orchestrator.saveWorkspaceSkills(workspaceId, skills);
+    },
+    async getTeamFile(params) {
+      parseParams("getTeamFile", noParamsSchema, params);
+      return orchestrator.getTeamFile();
+    },
+    async setTeamFile(params) {
+      return orchestrator.setTeamFile(parseParams("setTeamFile", setTeamFileSchema, params).path);
     },
     async listIssueSources(params) {
       parseParams("listIssueSources", noParamsSchema, params);

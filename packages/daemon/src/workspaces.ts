@@ -8,7 +8,7 @@ export class WorkspaceError extends Error {
 }
 
 export function workspaceContextPath(workspace: Workspace): string {
-  return join(workspace.rootPath, WORKSPACE_CONTEXT_FILE_NAME);
+  return workspace.contextPath ?? join(workspace.rootPath, WORKSPACE_CONTEXT_FILE_NAME);
 }
 
 export function findWorkspaceOfProject(workspaces: readonly Workspace[], projectId: string): Workspace | null {
@@ -21,7 +21,7 @@ export function buildWorkspace(id: string, name: string, rootPath: string, exist
   if (existing.some((workspace) => workspace.name.toLowerCase() === trimmedName.toLowerCase())) {
     throw new WorkspaceError(`A workspace named "${trimmedName}" already exists`);
   }
-  return { id, name: trimmedName, rootPath, repos: [], sharedSkills: [] };
+  return { id, name: trimmedName, rootPath, repos: [], sharedSkills: [], contextPath: null };
 }
 
 export function addRepoToWorkspace(workspaces: readonly Workspace[], workspaceId: string, repo: WorkspaceRepo): Workspace[] {

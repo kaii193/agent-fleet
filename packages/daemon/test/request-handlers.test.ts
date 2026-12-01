@@ -4,7 +4,7 @@ import { createRequestHandlers, InvalidParamsError } from "../src/request-handle
 
 async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
   return RunOrchestrator.create({
-    store: { load: async () => ({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [] }), save: async () => undefined },
+    store: { load: async () => ({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null }), save: async () => undefined },
     runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
     git: {
       resolveRepoRoot: async () => "C:/repo",

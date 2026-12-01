@@ -99,6 +99,13 @@ export interface Workspace {
   rootPath: string;
   repos: WorkspaceRepo[];
   sharedSkills: string[];
+  contextPath: string | null;
+}
+
+export interface TeamFileStatus {
+  path: string | null;
+  loadedAt: string | null;
+  error: string | null;
 }
 
 export interface Run {

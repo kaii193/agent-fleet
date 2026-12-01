@@ -1,9 +1,11 @@
+import { unwatchFile, watchFile } from "node:fs";
 import { basename } from "node:path";
 import type {
   AgentProfile,
   IssueSource,
   SkillSummary,
   TaskGoal,
+  TeamFileStatus,
   Workflow,
   RunMergeResult,
   RunRole,
@@ -28,6 +30,7 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError } from "./task-coordinator.ts";
+import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile } from "./team-file.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
@@ -86,6 +89,7 @@ const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
+const TEAM_FILE_POLL_MS = 2000;
 const MAX_TASK_TITLE_LENGTH = 200;
 const MAX_ISSUE_BODY_LENGTH = 19_000;
 const GOAL_ROUND_CAP_ENV = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
@@ -174,6 +178,8 @@ export class RunOrchestrator {
   private readonly taskCoordinator: TaskCoordinator;
   private readonly team: TeamRegistry;
   private readonly issuePoller: IssuePoller;
+  private teamFile: TeamFileStatus = { path: null, loadedAt: null, error: null };
+  private teamFileHash: string | null = null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -182,6 +188,7 @@ export class RunOrchestrator {
     this.runs = new Map(state.runs.map((run) => [run.id, run]));
     const hasNoTeam = state.agents.length === 0 && state.workflows.length === 0;
     this.team = new TeamRegistry(hasNoTeam ? createDefaultTeam() : state, deps.skills, deps.createId);
+    this.teamFile = { path: state.teamFile, loadedAt: null, error: null };
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
     this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
       repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
@@ -201,6 +208,7 @@ export class RunOrchestrator {
     await orchestrator.persist();
     orchestrator.startQueuedRuns();
     if (deps.issuePollMinutes > 0) orchestrator.issuePoller.start(deps.issuePollMinutes * MS_PER_MINUTE);
+    if (orchestrator.teamFile.path) await orchestrator.attachTeamFile(orchestrator.teamFile.path);
     return orchestrator;
   }
 
@@ -214,12 +222,77 @@ export class RunOrchestrator {
 
   async saveAgent(draft: AgentDraft): Promise<AgentProfile> {
     const agent = await this.team.saveAgent(draft, new Set(this.projects.map((project) => project.id)));
-    await this.persist();
+    await this.persistTeam();
     return agent;
   }
 
   async deleteAgent(agentId: string): Promise<void> {
     this.team.deleteAgent(agentId);
+    await this.persistTeam();
+  }
+
+  getTeamFile(): TeamFileStatus {
+    return { ...this.teamFile };
+  }
+
+  async setTeamFile(path: string | null): Promise<TeamFileStatus> {
+    if (this.teamFile.path) unwatchFile(this.teamFile.path);
+    this.teamFile = { path, loadedAt: null, error: null };
+    this.teamFileHash = null;
+    if (path) await this.attachTeamFile(path);
+    await this.persist();
+    return this.getTeamFile();
+  }
+
+  private async attachTeamFile(path: string): Promise<void> {
+    const text = await readTeamFile(path);
+    if (text === null) await this.exportTeamFile(path);
+    else await this.loadTeamFile(path, text);
+    watchFile(path, { interval: TEAM_FILE_POLL_MS }, () => {
+      readTeamFile(path)
+        .then((changed) => (changed !== null && hashText(changed) !== this.teamFileHash ? this.loadTeamFile(path, changed) : undefined))
+        .catch((error: unknown) => this.deps.reportError(`Reading team file ${path} failed`, error));
+    });
+  }
+
+  private async exportTeamFile(path: string): Promise<void> {
+    const renamed = new Map(this.team.listAgents().map((agent) => [agent.id, slugify(agent.name)]));
+    const agents = this.team.listAgents().map((agent) => ({ ...agent, id: renamed.get(agent.id) ?? agent.id }));
+    const workflows = this.team.listWorkflows().map((workflow) => ({
+      ...workflow,
+      id: slugify(workflow.name),
+      steps: workflow.steps.map((step) => ({ ...step, agentId: renamed.get(step.agentId) ?? step.agentId })),
+    }));
+    const text = serializeTeam({ agents, workflows }, this.workspaces, this.projects, path);
+    await writeTeamFile(path, text);
+    await this.loadTeamFile(path, text);
+  }
+
+  private async loadTeamFile(path: string, text: string): Promise<void> {
+    this.teamFileHash = hashText(text);
+    try {
+      const resolved = resolveTeamFile(text, path, this.projects);
+      await this.team.replaceAll(resolved, new Set(this.projects.map((project) => project.id)));
+      for (const entry of resolved.workspaces) {
+        await this.team.assertSkillsInstalled(entry.sharedSkills);
+        this.workspaces = this.workspaces.map((workspace) =>
+          workspace.name.toLowerCase() === entry.name.toLowerCase() ? { ...workspace, sharedSkills: entry.sharedSkills, contextPath: entry.contextPath } : workspace,
+        );
+      }
+      this.teamFile = { path, loadedAt: this.deps.now().toISOString(), error: null };
+    } catch (error) {
+      if (!(error instanceof TeamFileError || error instanceof TeamError)) throw error;
+      this.teamFile = { ...this.teamFile, path, error: `${error.message} (kept the previous team)` };
+    }
+    await this.persist();
+  }
+
+  private async persistTeam(): Promise<void> {
+    if (this.teamFile.path) {
+      const text = serializeTeam({ agents: this.team.listAgents(), workflows: this.team.listWorkflows() }, this.workspaces, this.projects, this.teamFile.path);
+      await writeTeamFile(this.teamFile.path, text);
+      this.teamFileHash = hashText(text);
+    }
     await this.persist();
   }
 
@@ -229,13 +302,13 @@ export class RunOrchestrator {
 
   async saveWorkflow(draft: WorkflowDraft): Promise<Workflow> {
     const workflow = this.team.saveWorkflow(draft);
-    await this.persist();
+    await this.persistTeam();
     return workflow;
   }
 
   async deleteWorkflow(workflowId: string): Promise<void> {
     this.team.deleteWorkflow(workflowId);
-    await this.persist();
+    await this.persistTeam();
   }
 
   listTasks(): Task[] {
@@ -406,7 +479,7 @@ export class RunOrchestrator {
     await this.team.assertSkillsInstalled(sharedSkills);
     const updated: Workspace = { ...workspace, sharedSkills };
     this.workspaces = this.workspaces.map((candidate) => (candidate.id === workspaceId ? updated : candidate));
-    await this.persist();
+    await this.persistTeam();
     return updated;
   }
 
@@ -844,6 +917,7 @@ export class RunOrchestrator {
       agents: this.team.listAgents(),
       workflows: this.team.listWorkflows(),
       issueSources: this.issuePoller.list(),
+      teamFile: this.teamFile.path,
     });
   }
 

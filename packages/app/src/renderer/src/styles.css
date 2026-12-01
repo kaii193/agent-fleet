@@ -1640,3 +1640,19 @@ button.skill-option:hover {
 .new-run textarea[rows="2"] {
   min-height: 0;
 }
+
+.team-file-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.team-file-bar input {
+  flex: 1 1 360px;
+}
+
+.team-file-bar code {
+  overflow-wrap: anywhere;
+}

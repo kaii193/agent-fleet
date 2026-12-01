@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { AgentProfile, AgentRole, IssueSource, Project, SkillSummary, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, AgentRole, IssueSource, Project, SkillSummary, TeamFileStatus, Workflow, Workspace } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { AgentForm, type AgentFormValues } from "./AgentForm";
 import { IssueSourceForm, type IssueSourceValues } from "./IssueSourceForm";
 import { Modal } from "./Modal";
+import { TeamFileBar } from "./TeamFileBar";
 import { describeModel } from "./models";
 import { SharedSkillsForm } from "./SharedSkillsForm";
 import { WorkflowForm, type WorkflowFormValues } from "./WorkflowForm";
@@ -21,6 +22,7 @@ interface Team {
   projects: Project[];
   workspaces: Workspace[];
   issueSources: IssueSource[];
+  teamFile: TeamFileStatus;
 }
 
 type Editor =
@@ -31,15 +33,16 @@ type Editor =
   | null;
 
 async function fetchTeam(): Promise<Team> {
-  const [skills, agents, workflows, projects, workspaces, issueSources] = await Promise.all([
+  const [skills, agents, workflows, projects, workspaces, issueSources, teamFile] = await Promise.all([
     callDaemon("listSkills", {}),
     callDaemon("listAgents", {}),
     callDaemon("listWorkflows", {}),
     callDaemon("listProjects", {}),
     callDaemon("listWorkspaces", {}),
     callDaemon("listIssueSources", {}),
+    callDaemon("getTeamFile", {}),
   ]);
-  return { skills, agents, workflows, projects, workspaces, issueSources };
+  return { skills, agents, workflows, projects, workspaces, issueSources, teamFile };
 }
 
 interface TeamSectionProps {
@@ -111,6 +114,7 @@ export function TeamView({ onError }: TeamViewProps) {
 
   return (
     <div className="team">
+      <TeamFileBar status={team.teamFile} onSetPath={(path) => submit(() => callDaemon("setTeamFile", { path }))} />
       <TeamSection title="Agents" addLabel="New agent" addTestId="new-agent" onAdd={() => setEditor({ kind: "agent", agent: null })}>
         {team.agents.map((agent) => (
           <button type="button" className="team-card" key={agent.id} data-testid="agent-card" onClick={() => setEditor({ kind: "agent", agent })}>

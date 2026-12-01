@@ -162,6 +162,29 @@ export class TeamRegistry {
 
   async saveAgent(draft: AgentDraft, knownProjectIds: ReadonlySet<string>): Promise<AgentProfile> {
     if (draft.id) this.requireAgent(draft.id);
+    const agent = await this.buildAgent(draft, draft.id ?? this.createId(), knownProjectIds);
+    if (draft.id) this.assertRoleChangeKeepsWorkflowsValid(draft.id, draft.role);
+    this.agents.set(agent.id, agent);
+    return agent;
+  }
+
+  async replaceAll(team: { agents: readonly AgentProfile[]; workflows: readonly Workflow[] }, knownProjectIds: ReadonlySet<string>): Promise<void> {
+    const staged = new TeamRegistry({ agents: [], workflows: [] }, this.catalog, this.createId);
+    for (const agent of team.agents) {
+      if (staged.agents.has(agent.id)) throw new TeamError(`Agent id ${agent.id} is used twice`);
+      staged.agents.set(agent.id, await staged.buildAgent(agent, agent.id, knownProjectIds));
+    }
+    for (const workflow of team.workflows) {
+      if (staged.workflows.has(workflow.id)) throw new TeamError(`Workflow id ${workflow.id} is used twice`);
+      staged.workflows.set(workflow.id, { id: workflow.id, name: requireName(workflow.name, "workflow"), steps: staged.validateSteps(workflow.steps) });
+    }
+    this.agents.clear();
+    this.workflows.clear();
+    for (const agent of staged.listAgents()) this.agents.set(agent.id, agent);
+    for (const workflow of staged.listWorkflows()) this.workflows.set(workflow.id, workflow);
+  }
+
+  private async buildAgent(draft: Omit<AgentProfile, "id">, id: string, knownProjectIds: ReadonlySet<string>): Promise<AgentProfile> {
     const name = requireName(draft.name, "agent");
     const model = draft.model?.trim() || null;
     if (model && !MODEL_PATTERN.test(model)) throw new TeamError(`"${model}" is not a model name`);
@@ -170,12 +193,8 @@ export class TeamRegistry {
     await this.assertSkillsInstalled(skills);
     const projectIds = [...new Set(draft.projectIds)];
     const commandAllowlist = normalizeAllowlist(draft.commandAllowlist);
-    this.assertBindingsValid(draft.id, draft.role, projectIds, knownProjectIds);
-    if (draft.id) this.assertRoleChangeKeepsWorkflowsValid(draft.id, draft.role);
-
-    const agent: AgentProfile = { id: draft.id ?? this.createId(), name, role: draft.role, model, skills, instructions: draft.instructions.trim(), projectIds, commandAllowlist };
-    this.agents.set(agent.id, agent);
-    return agent;
+    this.assertBindingsValid(id, draft.role, projectIds, knownProjectIds);
+    return { id, name, role: draft.role, model, skills, instructions: draft.instructions.trim(), projectIds, commandAllowlist };
   }
 
   deleteAgent(agentId: string): void {

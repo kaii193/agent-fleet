@@ -11,6 +11,7 @@ export interface DaemonState {
   agents: AgentProfile[];
   workflows: Workflow[];
   issueSources: IssueSource[];
+  teamFile: string | null;
 }
 
 export class CorruptStateError extends Error {
@@ -56,6 +57,7 @@ const workspaceSchema = z.object({
   rootPath: z.string(),
   repos: z.array(z.object({ projectId: z.string(), role: z.string(), hint: z.string() })),
   sharedSkills: z.array(z.string()).default([]),
+  contextPath: z.string().nullable().default(null),
 });
 
 const agentRoleSchema = z.enum(["plan", "dev", "review"]);
@@ -104,6 +106,7 @@ const stateSchema = z.object({
   tasks: z.array(taskSchema).default([]),
   agents: z.array(agentSchema).default([]),
   workflows: z.array(workflowSchema).default([]),
+  teamFile: z.string().nullable().default(null),
   issueSources: z
     .array(
       z.object({
@@ -122,7 +125,7 @@ const stateSchema = z.object({
   runs: z.array(runSchema),
 });
 
-const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [] };
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

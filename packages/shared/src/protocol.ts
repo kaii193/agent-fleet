@@ -1,4 +1,4 @@
-import type { AgentProfile, IssueSource, Project, Run, Task, TaskGoal, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, IssueSource, Project, Run, Task, TaskGoal, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -29,6 +29,8 @@ export interface DaemonMethods {
   listWorkflows: { params: Record<string, never>; result: Workflow[] };
   saveWorkflow: { params: { workflow: Omit<Workflow, "id"> & { id: string | null } }; result: Workflow };
   deleteWorkflow: { params: { workflowId: string }; result: { deleted: true } };
+  getTeamFile: { params: Record<string, never>; result: TeamFileStatus };
+  setTeamFile: { params: { path: string | null }; result: TeamFileStatus };
   listIssueSources: { params: Record<string, never>; result: IssueSource[] };
   saveIssueSource: { params: { source: Pick<IssueSource, "projectId" | "label" | "workflowId" | "isEnabled"> }; result: IssueSource };
   deleteIssueSource: { params: { projectId: string }; result: { deleted: true } };
@@ -94,6 +96,8 @@ export const DAEMON_METHOD_NAMES = [
   "listWorkflows",
   "saveWorkflow",
   "deleteWorkflow",
+  "getTeamFile",
+  "setTeamFile",
   "listIssueSources",
   "saveIssueSource",
   "deleteIssueSource",

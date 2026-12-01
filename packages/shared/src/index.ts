@@ -13,6 +13,7 @@ export type {
   TaskGoal,
   TaskSource,
   TaskStage,
+  TeamFileStatus,
   Workflow,
   WorkflowStep,
   Workspace,

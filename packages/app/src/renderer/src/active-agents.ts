@@ -2,6 +2,7 @@ import type { AgentProfile, DaemonInfo, Project, Run, RunRole, Task } from "@age
 
 export interface ActiveAgent {
   runId: string;
+  projectId: string;
   taskId: string | null;
   agentName: string;
   role: RunRole;
@@ -35,6 +36,7 @@ export function listActiveAgents(runs: readonly Run[], agents: readonly AgentPro
       const agent = run.agentId ? agentById.get(run.agentId) : undefined;
       return {
         runId: run.id,
+        projectId: run.projectId,
         taskId: run.taskId,
         agentName: agent?.name ?? RUN_ROLE_LABELS[run.role],
         role: run.role,

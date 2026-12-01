@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import type { Run } from "@agent-fleet/shared";
 import type { BoardFilter } from "../app-state";
 import { countRunsByStatus, type WorkspaceGroup } from "../console-model";
+import { RUN_ROLE_LABELS, type ActiveAgent } from "../active-agents";
 import { ClaudeMark } from "./ActiveAgents";
 import { Logo } from "./Logo";
 
@@ -12,6 +13,36 @@ interface WorkspaceRailProps {
   onFilterChange: (filter: BoardFilter) => void;
   onAddProject: (repoPath: string) => Promise<void>;
   onCreateWorkspace: (name: string, rootPath: string) => Promise<void>;
+  activeAgents: readonly ActiveAgent[];
+  now: Date;
+  onSelectRun: (runId: string) => void;
+}
+
+const MS_PER_MINUTE = 60_000;
+
+function minutesSince(startedAt: string | null, now: Date): string {
+  if (!startedAt) return "waiting";
+  const minutes = Math.max(0, Math.floor((now.getTime() - Date.parse(startedAt)) / MS_PER_MINUTE));
+  return minutes < 1 ? "<1m" : `${minutes}m`;
+}
+
+function RepoAgents({ agents, now, onSelectRun }: { agents: readonly ActiveAgent[]; now: Date; onSelectRun: (runId: string) => void }) {
+  if (agents.length === 0) return null;
+  return (
+    <div className="rail-agents">
+      {agents.map((agent) => (
+        <button type="button" key={agent.runId} className={`rail-agent role-${agent.role}`} data-testid="rail-agent" title={agent.taskTitle ?? "Quick run"} onClick={() => onSelectRun(agent.runId)}>
+          <span className="rail-agent-line">
+            <ClaudeMark size={11} />
+            <strong>{agent.agentName}</strong>
+            <span className="muted">{RUN_ROLE_LABELS[agent.role]}</span>
+            <span className="rail-agent-time muted">{minutesSince(agent.startedAt, now)}</span>
+          </span>
+          <span className="rail-agent-task muted">{agent.taskTitle ?? "Quick run"}</span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 const MAX_AGENT_MARKS = 3;
@@ -59,7 +90,7 @@ function isSameFilter(left: BoardFilter, right: BoardFilter): boolean {
   return left.kind === right.kind && left.id === right.id;
 }
 
-export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProject, onCreateWorkspace }: WorkspaceRailProps) {
+export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProject, onCreateWorkspace, activeAgents, now, onSelectRun }: WorkspaceRailProps) {
   const [repoPath, setRepoPath] = useState("");
   const [workspaceName, setWorkspaceName] = useState("");
   const [workspaceFolder, setWorkspaceFolder] = useState("");
@@ -145,9 +176,9 @@ export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProje
               <div className="rail-group-head static">Not in a workspace</div>
             )}
             {!isCollapsed && members.map(({ project, role }) => (
+              <div key={project.id} className="rail-repo">
               <button
                 type="button"
-                key={project.id}
                 data-testid="project-item"
                 title={project.repoPath}
                 className={itemClass({ kind: "project", id: project.id }, "rail-item nested")}
@@ -159,6 +190,8 @@ export function WorkspaceRail({ groups, runs, filter, onFilterChange, onAddProje
                 </span>
                 <RunPips runs={runsOf([project.id])} />
               </button>
+              <RepoAgents agents={activeAgents.filter((agent) => agent.projectId === project.id)} now={now} onSelectRun={onSelectRun} />
+              </div>
             ))}
           </div>
         );

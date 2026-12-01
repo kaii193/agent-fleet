@@ -141,6 +141,7 @@ body.is-resizing {
   padding: 20px 14px;
   background: var(--panel);
   border-right: 1px solid var(--line);
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -728,9 +729,13 @@ body.is-resizing {
   display: flex;
   align-items: baseline;
   gap: 6px;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rail-item .pips {
+  flex: none;
 }
 
 .role-tag {
@@ -2063,10 +2068,56 @@ button.skill-option:hover {
 
 .rail-toggle {
   flex: none;
-  width: 22px;
+  width: 24px;
   padding: 2px 0;
   border: none;
   background: none;
   color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.role-tag {
+  flex: none;
+}
+
+.rail-agents {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 6px 30px;
+}
+
+.rail-agent {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  padding: 5px 8px;
+  text-align: left;
+  border: 0;
+  border-left: 2px solid var(--role-accent, var(--line));
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--soft) 60%, transparent);
   font-size: 12px;
+}
+
+.rail-agent:hover {
+  background: var(--soft);
+}
+
+.rail-agent-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.rail-agent-time {
+  margin-left: auto;
+}
+
+.rail-agent-task {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }

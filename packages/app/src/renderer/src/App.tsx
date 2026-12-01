@@ -287,6 +287,9 @@ export function App() {
         onFilterChange={(filter) => dispatch({ type: "filter-changed", filter })}
         onAddProject={addProject}
         onCreateWorkspace={createWorkspace}
+        activeAgents={activeAgents}
+        now={now}
+        onSelectRun={selectRun}
       />
       <section className="main">
         <header className="top">

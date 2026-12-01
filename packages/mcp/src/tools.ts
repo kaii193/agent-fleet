@@ -363,6 +363,37 @@ export const TOOLS: readonly McpTool[] = [
     },
   }),
   defineTool({
+    name: "delete_tasks",
+    title: "Delete Agent Fleet tasks",
+    description:
+      "Delete tasks with their run logs, plans, reviews, proofs and leftover worktrees. Pull requests and issues on GitHub are not touched. Use it only when the user asks to delete specific tasks (for example duplicates or finished ones), and name what you delete. Running tasks, and tasks that unfinished tasks still depend on, are refused; dependents in the same call are deleted first.",
+    input: z.object({
+      task_ids: z.array(z.string().min(1)).min(1).max(100).describe(`Task ids, or unique prefixes of at least ${MIN_TASK_ID_PREFIX} characters.`),
+    }),
+    async run(args, daemon) {
+      const tasks = await daemon("listTasks", {});
+      let remaining = args.task_ids.map((reference) => findTask(tasks, reference));
+      const deleted: string[] = [];
+      let refused = new Map<string, string>();
+      const maxPasses = remaining.length;
+      for (let pass = 0; pass < maxPasses && remaining.length > 0; pass++) {
+        refused = new Map();
+        for (const task of remaining) {
+          try {
+            await daemon("deleteTask", { taskId: task.id });
+            deleted.push(task.title);
+          } catch (error) {
+            refused.set(task.id, error instanceof Error ? error.message : String(error));
+          }
+        }
+        const isStuck = refused.size === remaining.length;
+        remaining = remaining.filter((task) => refused.has(task.id));
+        if (isStuck) break;
+      }
+      return { deleted, kept: remaining.map((task) => ({ title: task.title, reason: refused.get(task.id) ?? "" })) };
+    },
+  }),
+  defineTool({
     name: "get_sweep_report",
     title: "Get the latest Agent Fleet sweep",
     description:

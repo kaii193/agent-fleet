@@ -1168,43 +1168,211 @@ tbody tr.selected {
 }
 
 .task-board {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  display: flex;
   gap: 12px;
-  align-items: start;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+
+.task-board > .task-column {
+  flex: 1 1 240px;
+  min-width: 230px;
+}
+
+.task-board > .task-column.is-empty {
+  flex: 0 1 150px;
+  min-width: 130px;
 }
 
 .task-column {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  background: color-mix(in srgb, var(--panel) 55%, var(--bg));
+  gap: 6px;
+  padding: 12px 10px 10px;
+  background: color-mix(in srgb, var(--panel) 45%, var(--bg));
   border: 1px solid var(--line);
+  border-top: 3px solid var(--lane-accent, var(--line));
   border-radius: 12px;
-  min-height: 120px;
+  max-height: calc(100vh - 260px);
+  transition: border-color 120ms ease;
 }
 
-.task-column h2 {
-  margin: 0 0 4px;
-  font-size: 14px;
+.task-column.lane-on-hold {
+  --lane-accent: var(--queued);
+}
+
+.task-column.lane-queued {
+  --lane-accent: var(--running);
+}
+
+.task-column.lane-needs-you {
+  --lane-accent: var(--attention);
+}
+
+.task-column.lane-in-progress {
+  --lane-accent: var(--running);
+}
+
+.task-column.lane-done {
+  --lane-accent: var(--done);
+}
+
+.task-column.lane-stopped {
+  --lane-accent: var(--failed);
+}
+
+.task-column.is-empty {
+  opacity: 0.75;
+}
+
+.task-column-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.task-column-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.task-column-head .count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--ink);
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.task-column-hint {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.task-column-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.task-column-empty {
+  margin: 0;
+  padding: 18px 0;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .task-card {
   display: grid;
   gap: 6px;
+  width: 100%;
   text-align: left;
   padding: 10px 12px;
   border-radius: 10px;
+  background: var(--panel);
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+
+.task-card:hover:not(:disabled) {
+  transform: translateY(-1px);
 }
 
 .task-card.selected {
-  border-color: var(--ink);
-  box-shadow: 0 0 0 1px var(--ink);
+  border-color: var(--running);
+  box-shadow: 0 0 0 1px var(--running);
 }
 
-.task-card .badge {
-  justify-self: start;
+.task-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.task-card-chips .badge {
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.task-card-title {
+  font-size: 13.5px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.task-card-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.task-card-note.attention {
+  color: var(--attention);
+}
+
+.task-card-repo {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--soft);
+}
+
+.chip.priority-P0 {
+  color: var(--failed);
+  background: color-mix(in srgb, var(--failed) 16%, transparent);
+}
+
+.chip.priority-P1 {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 16%, transparent);
+}
+
+.chip.priority-P2 {
+  color: var(--running);
+  background: color-mix(in srgb, var(--running) 14%, transparent);
+}
+
+.chip.reference {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.chip.risk-high {
+  color: var(--failed);
+}
+
+.chip.risk-medium {
+  color: var(--attention);
 }
 
 .task-stage-planning,
@@ -1707,10 +1875,14 @@ button.skill-option:hover {
 }
 
 .task-column.drop-target {
-  outline: 2px dashed var(--running);
-  outline-offset: -2px;
+  border-color: var(--running);
+  background: color-mix(in srgb, var(--running) 8%, var(--bg));
 }
 
 .task-card[draggable="true"] {
   cursor: grab;
+}
+
+.task-card[draggable="true"]:active {
+  cursor: grabbing;
 }

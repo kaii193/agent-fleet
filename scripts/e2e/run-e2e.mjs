@@ -519,7 +519,7 @@ async function phaseHoldAndStart() {
   check("H1 new tasks land On hold and show in the On hold column", [first, second, third].every((task) => task.stage === "on-hold") && onHoldCards === 3, `${onHoldCards} hold-check cards on hold`);
 
   await uiStubConfirm([false]);
-  const firstDrop = await uiDrag("Hold check C", "Backlog");
+  const firstDrop = await uiDrag("Hold check C", "queued");
   await sleep(1000);
   const declined = (await uiRecordedConfirms())[0] ?? "";
   check("H2 dragging C to Backlog asks to start A, B and C together, and cancelling moves nothing", firstDrop === "dropped" && ["Hold check A", "Hold check B", "Hold check C"].every((title) => declined.includes(title)) && (await stages()) === "A=on-hold B=on-hold C=on-hold", `${await stages()} · asked: ${declined.replaceAll("\n", " / ")}`);
@@ -528,7 +528,7 @@ async function phaseHoldAndStart() {
   check("H3 the daemon refuses to start C without the on-hold task it depends on", partialStart.includes("Hold check B") && (await stageOf(third.id)) === "on-hold", partialStart);
 
   await uiStubConfirm([true]);
-  await uiDrag("Hold check C", "Backlog");
+  await uiDrag("Hold check C", "queued");
   const startedGroup = await waitUntil("B and C queued", async () => ((await stageOf(second.id)) === "backlog" && (await stageOf(third.id)) === "backlog" && (await stageOf(first.id)) !== "on-hold" ? await stages() : null), 10_000, 300);
   check("H4 confirming starts the whole group: B and C wait in the backlog, A is picked up", Boolean(startedGroup), startedGroup);
   const runOfFirst = await waitUntil("A's run", async () => (await daemon("listRuns")).find((run) => run.taskId === first.id && ["queued", "running"].includes(run.status)) ?? null, 30_000, 300);
@@ -539,7 +539,7 @@ async function phaseHoldAndStart() {
   check("H5 the daemon refuses to hold B while C, queued behind it, stays in the backlog", partialHold.includes("Hold check C") && (await stageOf(second.id)) === "backlog", partialHold);
 
   await uiStubConfirm([true]);
-  await uiDrag("Hold check B", "On hold");
+  await uiDrag("Hold check B", "on-hold");
   const heldGroup = await waitUntil("B and C held", async () => ((await stageOf(second.id)) === "on-hold" && (await stageOf(third.id)) === "on-hold" ? await stages() : null), 10_000, 300);
   const heldQuestion = (await uiRecordedConfirms())[0] ?? "";
   check("H6 dragging B back to On hold takes C with it after one confirmation", Boolean(heldGroup) && heldQuestion.includes("Hold check C"), heldGroup);

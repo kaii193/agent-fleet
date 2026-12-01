@@ -1,5 +1,5 @@
 import { useState, type DragEvent } from "react";
-import type { Project, Task, TaskStage } from "@agent-fleet/shared";
+import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 
 interface TasksViewProps {
   tasks: readonly Task[];
@@ -10,19 +10,53 @@ interface TasksViewProps {
   onHoldTask: (taskId: string) => void;
 }
 
+type LaneKey = "on-hold" | "queued" | "needs-you" | "in-progress" | "done" | "stopped";
+
+interface Lane {
+  key: LaneKey;
+  title: string;
+  stages: readonly TaskStage[];
+  hint: string | null;
+  order: "priority" | "recent";
+}
+
+const LANES: readonly Lane[] = [
+  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Drag to Queued to start", order: "priority" },
+  { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Runs when a slot is free", order: "priority" },
+  { key: "needs-you", title: "Needs you", stages: ["needs-input", "awaiting-approval"], hint: null, order: "recent" },
+  { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
+  { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
+  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], hint: null, order: "recent" },
+];
+
 const DRAG_TYPE = "application/x-agent-fleet-task";
-const DROP_TARGETS: Partial<Record<TaskStage, { column: string; move: "start" | "hold" }>> = {
-  "on-hold": { column: "Backlog", move: "start" },
-  backlog: { column: "On hold", move: "hold" },
+const DROP_TARGETS: Partial<Record<TaskStage, { lane: LaneKey; move: "start" | "hold" }>> = {
+  "on-hold": { lane: "queued", move: "start" },
+  backlog: { lane: "on-hold", move: "hold" },
 };
+const PRIORITY_RANK: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
+const TRAILING_REFERENCE_PATTERN = /\s*\(([^()]*#\d+)\)\s*$/;
+const SHORT_TITLE_LENGTH = 28;
+
+function splitTitle(title: string): { text: string; reference: string | null } {
+  const match = TRAILING_REFERENCE_PATTERN.exec(title);
+  if (!match?.[1]) return { text: title, reference: null };
+  return { text: title.slice(0, match.index), reference: match[1] };
+}
+
+function shortName(title: string): string {
+  const { text, reference } = splitTitle(title);
+  if (reference) return reference.slice(reference.indexOf("#"));
+  return text.length <= SHORT_TITLE_LENGTH ? text : `${text.slice(0, SHORT_TITLE_LENGTH)}…`;
+}
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
   "on-hold": "On hold",
-  backlog: "Backlog",
+  backlog: "Queued",
   checking: "Being checked",
   "needs-input": "Needs input",
   planning: "Planning",
-  "awaiting-approval": "Needs your approval",
+  "awaiting-approval": "Approve plan",
   developing: "Developing",
   reviewing: "Reviewing",
   landing: "Landing",
@@ -31,38 +65,79 @@ export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
   rejected: "Rejected",
 };
 
-const COLUMNS: ReadonlyArray<[string, readonly TaskStage[]]> = [
-  ["On hold", ["on-hold"]],
-  ["Backlog", ["backlog", "checking"]],
-  ["Needs input", ["needs-input"]],
-  ["Planning", ["planning"]],
-  ["Needs your approval", ["awaiting-approval"]],
-  ["Developing", ["developing"]],
-  ["Reviewing", ["reviewing"]],
-  ["Landing", ["landing"]],
-  ["Done", ["done"]],
-  ["Stopped", ["failed", "rejected"]],
-];
-
-function describeProgress(task: Task): string {
-  if (task.stage === "on-hold") return `${task.priority} · press Start to queue it`;
-  if (task.stage === "backlog") return `${task.priority}${task.risk ? ` · ${task.risk} risk` : ""}${task.dependsOn.length > 0 ? ` · waits for ${task.dependsOn.length} task(s)` : ""}`;
+function describeProgress(task: Task): string | null {
   if (task.stage === "needs-input") return task.readinessNote ?? "Needs input";
   if (task.stage === "checking") return "Supervisor is checking it";
-  if (task.stage === "developing") return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
+  if (task.stage === "developing" && task.repoOrder.length > 1) return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
   if (task.stage === "failed") return task.failureReason ?? "Failed";
-  if (task.planRunIds.length > 1 && task.stage === "planning") return `Re-planning (round ${task.planRunIds.length})`;
-  return "";
+  if (task.stage === "planning" && task.planRunIds.length > 1) return `Re-planning (round ${task.planRunIds.length})`;
+  const openPullRequest = task.landings.find((landing) => landing.state === "open");
+  if (task.stage === "done" && openPullRequest) return "PR open, waiting for a merge";
+  return null;
+}
+
+function sortForLane(tasks: readonly Task[], order: Lane["order"]): Task[] {
+  if (order === "recent") return [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  return [...tasks].sort((left, right) => PRIORITY_RANK[left.priority] - PRIORITY_RANK[right.priority] || left.createdAt.localeCompare(right.createdAt));
 }
 
 export function TaskStageBadge({ stage }: { stage: TaskStage }) {
   return <span className={`badge task-stage-${stage}`}>{TASK_STAGE_LABELS[stage]}</span>;
 }
 
+interface TaskCardProps {
+  task: Task;
+  repositoryName: string;
+  waitsFor: readonly string[];
+  showsStage: boolean;
+  isSelected: boolean;
+  isDraggable: boolean;
+  onSelect: () => void;
+  onDragStart: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragEnd: () => void;
+}
+
+function TaskCard({ task, repositoryName, waitsFor, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
+  const progress = describeProgress(task);
+  const { text, reference } = splitTitle(task.title);
+  return (
+    <button
+      type="button"
+      data-testid="task-item"
+      data-stage={task.stage}
+      draggable={isDraggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      className={isSelected ? "task-card selected" : "task-card"}
+      onClick={onSelect}
+    >
+      <span className="task-card-chips">
+        <span className={`chip priority-${task.priority}`}>{task.priority}</span>
+        {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
+        {showsStage && <TaskStageBadge stage={task.stage} />}
+        {reference && <span className="chip reference">{reference}</span>}
+      </span>
+      <strong className="task-card-title" title={task.title}>
+        {text}
+      </strong>
+      {progress && <span className={task.stage === "failed" || task.stage === "needs-input" ? "task-card-note attention clamp-2" : "task-card-note clamp-2"}>{progress}</span>}
+      {waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
+      <span className="task-card-repo">{repositoryName}</span>
+    </button>
+  );
+}
+
 export function TasksView({ tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask }: TasksViewProps) {
   const [dragged, setDragged] = useState<Task | null>(null);
   const dropTargetFor = (task: Task | null) => (task ? DROP_TARGETS[task.stage] : undefined);
-  const acceptsDrop = (column: string) => dropTargetFor(dragged)?.column === column;
+  const acceptsDrop = (lane: LaneKey) => dropTargetFor(dragged)?.lane === lane;
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
+  const unfinishedDependencies = (task: Task) =>
+    task.dependsOn
+      .map((dependencyId) => byId.get(dependencyId))
+      .filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done")
+      .map((dependency) => shortName(dependency.title));
 
   const beginDrag = (event: DragEvent<HTMLButtonElement>, task: Task) => {
     event.dataTransfer.setData(DRAG_TYPE, task.id);
@@ -70,60 +145,60 @@ export function TasksView({ tasks, projects, selectedTaskId, onSelectTask, onSta
     setDragged(task);
   };
 
-  const dropOn = (event: DragEvent<HTMLElement>, column: string) => {
+  const dropOn = (event: DragEvent<HTMLElement>, lane: LaneKey) => {
     event.preventDefault();
-    const taskId = event.dataTransfer.getData(DRAG_TYPE);
-    const task = tasks.find((candidate) => candidate.id === taskId) ?? null;
+    const task = byId.get(event.dataTransfer.getData(DRAG_TYPE)) ?? null;
     setDragged(null);
     const target = dropTargetFor(task);
-    if (!task || target?.column !== column) return;
+    if (!task || target?.lane !== lane) return;
     if (target.move === "start") onStartTask(task.id);
     else onHoldTask(task.id);
   };
 
-  const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
-  const newestFirst = [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-
   if (tasks.length === 0) {
-    return <p className="muted empty">No tasks yet. Use “+ New task” to give the team its first one.</p>;
+    return <p className="muted empty">No tasks yet. Use “+ New task”, or ask Claude to hand work to Agent Fleet.</p>;
   }
 
   return (
     <div className="task-board">
-      {COLUMNS.map(([title, stages]) => {
-        const columnTasks = newestFirst.filter((task) => stages.includes(task.stage));
+      {LANES.map((lane) => {
+        const laneTasks = sortForLane(
+          tasks.filter((task) => lane.stages.includes(task.stage)),
+          lane.order,
+        );
+        const classes = ["task-column", `lane-${lane.key}`, acceptsDrop(lane.key) ? "drop-target" : "", laneTasks.length === 0 ? "is-empty" : ""].filter(Boolean).join(" ");
         return (
           <section
-            className={acceptsDrop(title) ? "task-column drop-target" : "task-column"}
-            key={title}
-            data-testid={`task-column-${title}`}
+            className={classes}
+            key={lane.key}
+            data-testid={`task-column-${lane.key}`}
             onDragOver={(event) => {
-              if (acceptsDrop(title)) event.preventDefault();
+              if (acceptsDrop(lane.key)) event.preventDefault();
             }}
-            onDrop={(event) => dropOn(event, title)}
+            onDrop={(event) => dropOn(event, lane.key)}
           >
-            <h2>
-              {title} <span className="muted">{columnTasks.length}</span>
-            </h2>
-            {columnTasks.map((task) => (
-              <button
-                type="button"
-                key={task.id}
-                data-testid="task-item"
-                data-stage={task.stage}
-                draggable={Boolean(DROP_TARGETS[task.stage])}
-                onDragStart={(event) => beginDrag(event, task)}
-                onDragEnd={() => setDragged(null)}
-                className={task.id === selectedTaskId ? "task-card selected" : "task-card"}
-                onClick={() => onSelectTask(task.id)}
-              >
-                <TaskStageBadge stage={task.stage} />
-                <strong className="clamp-2">{task.title}</strong>
-                <span className="muted">{projectName(task.homeProjectId)}</span>
-                {describeProgress(task) && <span className="muted clamp-2">{describeProgress(task)}</span>}
-              </button>
-            ))}
-            {columnTasks.length === 0 && <p className="muted idle">Nothing here</p>}
+            <header className="task-column-head">
+              <h2>{lane.title}</h2>
+              <span className="count">{laneTasks.length}</span>
+            </header>
+            {lane.hint && laneTasks.length > 0 && <p className="task-column-hint">{lane.hint}</p>}
+            <div className="task-column-body">
+              {laneTasks.map((task) => (
+                <TaskCard
+                  key={task.id}
+                  task={task}
+                  repositoryName={projectName(task.homeProjectId)}
+                  waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
+                  showsStage={lane.stages.length > 1}
+                  isSelected={task.id === selectedTaskId}
+                  isDraggable={Boolean(DROP_TARGETS[task.stage])}
+                  onSelect={() => onSelectTask(task.id)}
+                  onDragStart={(event) => beginDrag(event, task)}
+                  onDragEnd={() => setDragged(null)}
+                />
+              ))}
+              {laneTasks.length === 0 && <p className="task-column-empty">{acceptsDrop(lane.key) ? "Drop here" : "Empty"}</p>}
+            </div>
           </section>
         );
       })}

@@ -1,0 +1,246 @@
+# Agent Fleet
+
+Agent Fleet chạy một đội agent Claude Code trên máy bạn để làm task. Đội gồm supervisor, planner, developer theo từng repo và reviewer. Bạn đưa yêu cầu. Claude giúp viết thành task đúng chuẩn và đưa vào hàng đợi. Agent tự kéo task về làm cho tới khi đạt goal, có bằng chứng, rồi mở pull request. **Bạn chỉ duyệt và merge.**
+
+Tài liệu này có hai phần: [hiểu hệ thống](#hiểu-hệ-thống) và [dùng hằng ngày](#dùng-hằng-ngày).
+
+---
+
+## Hiểu hệ thống
+
+### Các thành phần
+
+```mermaid
+flowchart LR
+  you([Bạn]) -->|yêu cầu| desktop[Claude Desktop / Claude Code]
+  desktop -->|MCP: create_task, get_task...| daemon
+  app[App Agent Fleet] <-->|named pipe| daemon[(Daemon)]
+  daemon -->|chạy claude -p trong worktree| agents[Agent: supervisor, plan, dev, review]
+  agents -->|push nhánh + gh pr create| github[(GitHub PR)]
+  github -->|bạn merge| you
+  team[gofind-method/agent-fleet/team.json] -->|đội, workflow, repo| daemon
+```
+
+| Thành phần | Ở đâu | Vai trò |
+|---|---|---|
+| **Daemon** | `packages/daemon` | Bộ não: giữ hàng đợi task, chạy agent, kéo task, mở PR, quét định kỳ. Chạy nền, không cần mở app. |
+| **App** | `packages/app` (Electron) | Xem bảng task, duyệt plan, xem log run, cấu hình đội. Đóng app thì daemon vẫn chạy. |
+| **MCP server** | `packages/mcp` | Cho Claude Desktop và Claude Code tạo, theo dõi task. Chỉ tạo và đọc, **không duyệt được**. |
+| **Cấu hình đội** | `gofind-method/agent-fleet/team.json` | Agent, skill, workflow, repo và cách đưa code vào repo. Sửa qua PR như code. |
+| **Skill** | `~/.claude/skills`, cài từ gofind-method | Cách agent làm việc, và cách Claude viết task (`gf-write-requirement`, `gf-fleet-task`). |
+
+Dữ liệu (trạng thái, log, báo cáo) nằm ở `%LOCALAPPDATA%\agent-fleet\`.
+
+### Vòng đời một task
+
+```mermaid
+flowchart LR
+  backlog[Backlog] --> checking[Supervisor kiểm tra]
+  checking -->|chưa rõ| needs[Needs input]
+  needs -->|bạn bổ sung| backlog
+  checking -->|rõ| plan[Planning]
+  plan -->|rủi ro cao| approve[Chờ bạn duyệt plan]
+  approve --> dev
+  plan --> dev[Developing: lặp tới khi đạt goal]
+  checking -->|rủi ro thấp| dev
+  dev --> review[Reviewing]
+  review -->|chặn| dev
+  review -->|ổn| pr[Mở PR → Done]
+  pr -->|bạn merge| merged((Task phụ thuộc được chạy))
+```
+
+1. **Backlog.** Task chờ đến lượt. Ưu tiên cao chạy trước (P0 → P3). Task có `depends_on` chỉ chạy khi PR của task trước **đã merge**.
+2. **Supervisor kiểm tra.** Task phải có kết quả rõ ràng và kiểm được bằng lệnh agent được chạy. Repo bắt buộc liên kết issue (mvp) thì task phải có `#số`. Thiếu thì task vào **Needs input**, kèm lý do. Đủ thì supervisor chấm rủi ro và đặt sẵn tiêu đề commit theo chuẩn của repo.
+3. **Workflow theo rủi ro:**
+
+   | Rủi ro | Workflow | Các bước |
+   |---|---|---|
+   | Thấp (docs, sửa nhỏ, test) | Quick | dev → review |
+   | Vừa (logic thường, cache, config) | Standard | plan → dev → review |
+   | Cao (auth, thanh toán, migration, contract, CI) | High risk | plan (architect) → **bạn duyệt** → dev → review sâu |
+
+4. **Dev lặp theo goal.** Agent làm, tự chạy lệnh kiểm, và chỉ dừng khi một bộ kiểm riêng xác nhận goal đã đạt. Mỗi task có tối đa 9 vòng, chỉnh được.
+5. **Review.** Nếu review chặn, dev sửa tiếp trong cùng worktree, tối đa 3 vòng. Mỗi task có file `proof.md` ghi goal, lệnh đã chạy kèm kết quả, và kết luận review.
+6. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. **Không tự merge**, bạn merge.
+
+### Repo và nhánh đích
+
+Cấu hình trong `team.json`, mục `repositories`:
+
+| Repo | Đưa code vào | Nhánh đích mặc định | Nhánh khác được chọn |
+|---|---|---|---|
+| mvp | PR | `main` | `dev` |
+| gf-assistant-server | PR | `dev` | — |
+| gofind-brd | PR | `main` | — |
+| gofind-method | PR | `main` | — |
+
+### Agent được chạy lệnh gì
+
+Agent dev chỉ chạy được các lệnh trong `allowedCommands` của nó. **Goal của task phải kiểm được bằng những lệnh này**, nếu không agent sẽ lặp mãi mà không chứng minh được.
+
+| Repo | Agent dev | Lệnh được chạy |
+|---|---|---|
+| mvp | `mvp-dev` | `pnpm lint`, `pnpm check`, `pnpm nx test`, `pnpm test:scripts` |
+| gf-assistant-server | `assistant-dev` | `.venv/Scripts/python -m pytest` |
+| gofind-method | `method-dev` | `node tools/validate-skills.js` |
+| gofind-brd | `brd-writer` | (không có, goal phải kiểm được bằng cách đọc file) |
+
+### Sweep: đợt quét mỗi 30 phút
+
+Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn tiền:
+
+- **Run treo:** không có hoạt động 20 phút thì bị dừng, slot được nhả ra.
+- **Task lỗi tạm thời** (crash, hết lượt, treo, daemon khởi động lại) được đưa về Backlog **một lần**. Task do người dừng, goal không đạt, review chặn hay PR bị đóng thì không làm lại.
+- **Task bị chặn:** task chờ một task đã fail.
+- **Task chờ bạn quá 2 giờ:** Needs input, hoặc chờ duyệt plan.
+- **PR cần xem:** mở quá 24 giờ, hoặc CI đỏ. Sweep **chỉ báo**, không sửa và không merge.
+
+Xem báo cáo ở tab **Tasks** của app (nút **Sweep now** để quét ngay), hỏi Claude *"fleet đang thế nào"*, hoặc đọc file trong `%LOCALAPPDATA%\agent-fleet\sweeps\`.
+
+---
+
+## Cài đặt (một lần)
+
+Cần Node 24+, pnpm, Claude Code CLI (`claude`) đã đăng nhập, và `gh` đã đăng nhập (để mở PR).
+
+1. **Cài thư viện:**
+   ```
+   cd C:\Users\DRT-PD3\projects\agent-fleet
+   pnpm install
+   ```
+2. **Cài skill gofind-method** vào `~/.claude/skills` bằng installer của gofind-method. Agent và hướng dẫn viết task đều dùng bản cài này.
+3. **Mở app:** `pnpm dev`. App tự khởi động daemon nếu daemon chưa chạy.
+4. **Thêm repo:** tab **Fleet** → **+ Repository**, thêm từng repo cần dùng (mvp, gf-assistant-server, gofind-method, gofind-brd). Tên thư mục repo phải khớp với tên trong `team.json`.
+5. **Gắn file cấu hình đội:** tab **Team** → **Store in a file** (hoặc **Change**) → nhập `C:\GoFind\Projects\gofind-method\agent-fleet\team.json` → **Use this file**. Daemon tự nạp lại mỗi khi file đổi.
+6. **(Nên làm) Cho daemon tự chạy khi đăng nhập Windows**, để hàng đợi chạy cả khi bạn không mở app:
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\register-autostart.ps1
+   ```
+   Gỡ: `scripts\unregister-autostart.ps1`.
+
+### Kết nối Claude Desktop
+
+1. Thêm vào `claude_desktop_config.json`. Bản Store nằm ở `%LOCALAPPDATA%\Claude-Data\claude_<id>\`; hoặc mở **Settings → Desktop app → Edit config**:
+   ```json
+   "agent-fleet": {
+     "command": "C:/Program Files/nodejs/node.exe",
+     "args": ["C:/Users/DRT-PD3/projects/agent-fleet/packages/mcp/src/main.ts"]
+   }
+   ```
+2. Thoát hẳn Claude Desktop rồi mở lại. Kiểm ở **Settings → Desktop app**: `agent-fleet` phải ở trạng thái **Running**.
+3. **Không cần tải skill.** Tool `get_task_writing_guide` đọc thẳng `gf-write-requirement` và `gf-fleet-task` từ `~/.claude/skills`.
+4. Tạo một **Project** (ví dụ "Agent Fleet – giao task") và dán vào Instructions:
+   ```
+   Bạn giúp tôi biến yêu cầu + kiến trúc thành task cho Agent Fleet (MCP server "agent-fleet").
+   1. Trước khi viết task, gọi get_task_writing_guide và làm đúng theo hướng dẫn đó.
+   2. Gọi list_repositories, list_agents để biết repo và lệnh agent dev được chạy; goal chỉ dùng các lệnh đó.
+   3. Chốt GOAL và cách kiểm "đã đạt"; chỗ nào mơ hồ thì hỏi tôi, không đoán.
+   4. Đưa bảng nháp (tiêu đề, repo, nhánh đích, rủi ro, goal, phụ thuộc); chỉ gọi create_task khi tôi đồng ý.
+   5. mvp cần số issue (#123); nhánh đích mặc định của repo trừ khi tôi nói khác.
+   Khi tôi hỏi tình hình: gọi get_sweep_report trước, rồi list_tasks; báo việc cần tôi trước.
+   Trả lời bằng tiếng Việt.
+   ```
+   Chat trong Desktop không đọc được code, nên hãy tải tài liệu kiến trúc lên **Knowledge** của Project: `AGENTS.md`, `ERD.md`, `openapi.yaml`, cấu trúc thư mục.
+
+Claude Code dùng cùng MCP server, đăng ký ở phạm vi user:
+`claude mcp add --scope user agent-fleet -- node C:/Users/DRT-PD3/projects/agent-fleet/packages/mcp/src/main.ts`
+
+---
+
+## Dùng hằng ngày
+
+### Giao task
+
+**Cách nên dùng: chat trong Project của Claude Desktop.**
+
+> Yêu cầu: form đăng ký mvp phải báo lỗi khi email sai định dạng, trước khi gọi API.
+> Repo mvp, nhánh dev, issue #123.
+
+Claude đọc hướng dẫn, hỏi lại chỗ còn mơ hồ, rồi đưa bảng nháp. Bạn trả lời **"ok tạo"** thì task vào Backlog, và daemon kéo về trong vòng 30 giây.
+
+**Plan nhiều ngày:** dán cả plan vào chat. Claude gom thành task, xếp ưu tiên và `depends_on`, rồi hỏi bạn mọi điểm còn thiếu trong một lần.
+
+**Cách khác:**
+
+| Cách | Khi nào dùng | Giới hạn |
+|---|---|---|
+| App → Tasks → **+ New task** | Một task nhỏ, bạn đã biết rõ phải làm gì | Tự viết goal; **chưa chọn được phụ thuộc** |
+| Gắn label cho GitHub issue | Repo đã cài issue source (tab Team) | Daemon kiểm issue 5 phút một lần |
+| Claude Code (`gf-fleet-task`) | Đang làm việc trong terminal hoặc IDE | Giống Desktop |
+
+### Một goal tốt
+
+Goal là **bằng chứng**, không phải mô tả công việc:
+
+- Không nên: *"Thêm validate email."*
+- Nên: *"`pnpm nx test go-find-web --testPathPatterns=signup` pass, có test cho email sai định dạng, và `pnpm lint` không lỗi; cả hai chạy trong phiên này."*
+
+Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví dụ bộ test hiện có vẫn xanh.
+
+### Việc của bạn mỗi ngày
+
+1. Hỏi Claude *"fleet đang thế nào"*, hoặc mở tab **Tasks**.
+2. Xử lý theo thứ tự:
+   - **Chờ duyệt plan:** chỉ duyệt được trong app (Approve / Request changes / Reject).
+   - **Needs input:** trả lời trong chat. Claude gọi `update_task` và task tự quay lại Backlog. Hoặc sửa task trong app rồi bấm **Resubmit**.
+   - **Failed:** đọc lý do. Sweep đã làm lại một lần rồi mà vẫn fail thì cần bạn xem.
+   - **PR đang mở:** review và **merge**. Task phụ thuộc chỉ chạy sau khi merge.
+3. CI của PR đỏ: bạn hoặc người phụ trách sửa. Fleet không tự sửa PR.
+
+### Mẹo
+
+- Nhiều nhánh việc song song thì xong nhanh hơn một chuỗi dài nối nhau, vì mỗi mắt xích phải chờ bạn merge.
+- Mỗi lúc chỉ chạy 2 task, và mỗi run tối đa 2 USD. Xem phần cấu hình để đổi.
+- Task đầu tiên trên một repo mới nên nhỏ, để xem PR có đúng chuẩn của repo không.
+
+---
+
+## Cấu hình
+
+### Biến môi trường của daemon
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `AGENT_FLEET_MAX_CONCURRENT` | 2 | Số run chạy cùng lúc (1–16) |
+| `AGENT_FLEET_MAX_BUDGET_USD` | 2 | Trần chi phí mỗi run |
+| `AGENT_FLEET_MAX_TURNS` | 30 | Số lượt tối đa mỗi run |
+| `AGENT_FLEET_MODEL` | (model của agent) | Model mặc định khi agent không chỉ định |
+| `AGENT_FLEET_SWEEP_MINUTES` | 30 | Chu kỳ sweep; 0 để tắt |
+| `AGENT_FLEET_STUCK_MINUTES` | 20 | Không có hoạt động bao lâu thì coi là treo |
+| `AGENT_FLEET_ISSUE_POLL_MINUTES` | 5 | Chu kỳ đọc GitHub issue; 0 để tắt |
+| `AGENT_FLEET_DATA_DIR` | `%LOCALAPPDATA%\agent-fleet` | Nơi lưu trạng thái, log, báo cáo |
+| `AGENT_FLEET_SKILLS_DIR` | `~/.claude/skills` | Nơi đọc skill |
+| `AGENT_FLEET_CLAUDE` / `AGENT_FLEET_GH` | `claude` / `gh` | Đường dẫn CLI |
+
+Đổi biến xong phải khởi động lại daemon: `pnpm daemon:stop`, rồi mở lại app.
+
+### Đội agent, workflow, repo
+
+Sửa `gofind-method/agent-fleet/team.json` qua PR, hoặc trong tab **Team** của app (app ghi ngược vào file). Quy tắc chi tiết ở `gofind-method/agent-fleet/README.md`.
+
+---
+
+## Xử lý sự cố
+
+| Hiện tượng | Nguyên nhân thường gặp | Cách xử lý |
+|---|---|---|
+| App báo `Unknown daemon method …` | Cửa sổ app cũ còn chạy với code cũ | Đóng hết cửa sổ Agent Fleet và các tiến trình `electron.exe` của nó, rồi `pnpm dev` |
+| Claude báo không kết nối được daemon | Daemon không chạy | Mở app, hoặc đăng ký autostart |
+| Tool `agent-fleet` không có trong Desktop | Desktop chưa nạp lại MCP | Settings → Desktop app → restart `agent-fleet`, hoặc mở lại Desktop |
+| `get_task_writing_guide` báo chưa cài | Chưa cài skill gofind-method | Cài gofind-method vào `~/.claude/skills` |
+| Task vào **Needs input** | Thiếu goal kiểm được, thiếu số issue, yêu cầu mơ hồ | Đọc lý do, bổ sung, Resubmit |
+| Goal "not met" | Goal dùng lệnh agent không được chạy, hoặc goal không đạt được | Viết lại goal bằng lệnh trong bảng ở trên |
+| Task đứng yên ở Backlog | Đang chờ task phụ thuộc merge PR, hoặc hết slot | Xem báo cáo sweep (task bị chặn), merge PR đang chờ |
+
+---
+
+## Phát triển
+
+```
+pnpm typecheck   # kiểm kiểu toàn bộ package
+pnpm lint        # oxlint
+pnpm test        # vitest
+pnpm e2e         # build app + chạy e2e giao diện với agent thật
+```
+
+Các bài kiểm từ đầu đến cuối nằm trong `scripts/e2e/`, ví dụ `landing-check.mjs`, `sweep-check.ts`, `issue-link-rule-check.mjs`. Nhật ký từng thay đổi kèm bằng chứng kiểm nằm trong `docs/worklogs/`.

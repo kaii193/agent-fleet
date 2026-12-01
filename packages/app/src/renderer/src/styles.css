@@ -2135,8 +2135,30 @@ button.skill-option:hover {
 }
 
 .task-modal {
+  display: flex;
+  flex-direction: column;
   width: min(980px, 96vw);
   max-height: 92vh;
+  padding: 0;
+  overflow: hidden;
+}
+
+.task-modal-head {
+  flex: none;
+  padding: 16px 20px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.task-modal-head .task-title {
+  margin: 8px 0 0;
+}
+
+.task-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 20px 20px;
 }
 
 .markdown {
@@ -2233,4 +2255,114 @@ button.skill-option:hover {
   margin-top: 22px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+
+.layout-switch {
+  display: inline-flex;
+  gap: 2px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.layout-switch button {
+  border: 0;
+  padding: 4px 12px;
+  background: none;
+  color: var(--muted);
+}
+
+.layout-switch button.on {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.task-list {
+  display: grid;
+  gap: 10px;
+}
+
+.task-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-list-toolbar input {
+  min-width: 240px;
+}
+
+.task-list-toolbar .danger {
+  margin-left: auto;
+  color: var(--failed);
+  border-color: color-mix(in srgb, var(--failed) 50%, var(--line));
+}
+
+.task-list-scroll {
+  overflow: auto;
+  max-height: calc(100vh - 330px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.task-list table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.task-list th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.task-list td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.task-list tr.selected td {
+  background: color-mix(in srgb, var(--running) 8%, transparent);
+}
+
+.task-list td.check,
+.task-list th.check {
+  width: 32px;
+}
+
+.task-list td.title {
+  display: grid;
+  gap: 4px;
+  min-width: 280px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.empty-row {
+  padding: 18px;
+  text-align: center;
 }

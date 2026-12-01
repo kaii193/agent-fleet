@@ -16,6 +16,7 @@ import { holdGroupFor, startGroupFor } from "./task-groups";
 import { readSavedView, saveView } from "./view-memory";
 import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
+import { TaskList } from "./components/TaskList";
 import { groupByTask, listActiveAgents } from "./active-agents";
 import { ActiveAgents } from "./components/ActiveAgents";
 import { TeamView } from "./components/TeamView";
@@ -26,6 +27,7 @@ import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type W
 import { callDaemon } from "./daemon-api";
 
 const CLOCK_TICK_MS = 15_000;
+const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Fleet"],
   ["tasks", "Tasks"],
@@ -71,6 +73,21 @@ export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view) }));
   const [refreshCount, setRefreshCount] = useState(0);
   const [railWidth, setRailWidth] = useState(readSavedRailWidth);
+  const [taskLayout, setTaskLayout] = useState<"board" | "list">(() => {
+    try {
+      return window.localStorage.getItem(TASK_LAYOUT_KEY) === "list" ? "list" : "board";
+    } catch {
+      return "board";
+    }
+  });
+  const chooseTaskLayout = (layout: "board" | "list") => {
+    setTaskLayout(layout);
+    try {
+      window.localStorage.setItem(TASK_LAYOUT_KEY, layout);
+    } catch {
+      // Remembering the layout is a convenience: without storage the board shows by default.
+    }
+  };
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
 
   useEffect(() => saveView(state.view), [state.view]);
@@ -227,6 +244,17 @@ export function App() {
       await callDaemon("deleteTask", { taskId });
       dispatch({ type: "task-deselected" });
       reloadSnapshot();
+    });
+  const deleteTasks = (taskIds: readonly string[]) =>
+    runSafely(async () => {
+      const question = `Delete ${taskIds.length} task(s) with their run logs, plans, reviews, proofs and leftover worktrees? Pull requests and issues on GitHub are not touched.`;
+      if (!window.confirm(question)) return;
+      const refused: string[] = [];
+      for (const taskId of taskIds) {
+        await callDaemon("deleteTask", { taskId }).catch((error: unknown) => refused.push(error instanceof Error ? error.message : String(error)));
+      }
+      reloadSnapshot();
+      if (refused.length > 0) dispatch({ type: "notice-raised", message: `Deleted ${taskIds.length - refused.length}; kept ${refused.length}: ${refused.join(" · ")}` });
     });
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
@@ -385,6 +413,22 @@ export function App() {
               <>
                 <SweepPanel key={refreshCount} onError={reportError} />
                 <ActiveAgents agents={activeAgents} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} />
+                <div className="layout-switch" role="tablist">
+                  {(["board", "list"] as const).map((layout) => (
+                    <button key={layout} type="button" role="tab" data-testid={`task-layout-${layout}`} aria-selected={taskLayout === layout} className={taskLayout === layout ? "on" : undefined} onClick={() => chooseTaskLayout(layout)}>
+                      {layout === "board" ? "Board" : "List"}
+                    </button>
+                  ))}
+                </div>
+                {taskLayout === "list" ? (
+                  <TaskList
+                    tasks={visibleTasks}
+                    projects={state.projects}
+                    activeAgentsByTask={groupByTask(activeAgents)}
+                    onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
+                    onDeleteTasks={deleteTasks}
+                  />
+                ) : (
                 <TasksView
                   activeAgentsByTask={groupByTask(activeAgents)}
                   tasks={visibleTasks}
@@ -394,6 +438,7 @@ export function App() {
                   onStartTask={startTask}
                   onHoldTask={holdTask}
                 />
+                )}
               </>
             ) : state.view === "team" ? (
               <TeamView key={refreshCount} onError={reportError} />

@@ -21,8 +21,10 @@ const UNKNOWN_REQUEST_ID = -1;
 const requestSchema = z.object({ id: z.number().int(), method: z.string(), params: z.unknown() });
 
 function sendMessage(socket: Socket, message: DaemonMessage): void {
-  if (!socket.writable) return;
-  socket.write(`${JSON.stringify(message)}\n`);
+  if (!socket.writable || socket.destroyed) return;
+  socket.write(`${JSON.stringify(message)}\n`, (error) => {
+    if (error) socket.destroy();
+  });
 }
 
 function parseJson(line: string): unknown {

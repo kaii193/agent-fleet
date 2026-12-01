@@ -48,14 +48,25 @@ function createDeferredHandlers(orchestratorReady: Promise<RunOrchestrator>, req
   );
 }
 
+function isBrokenPipe(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EPIPE";
+}
+
 async function startDaemon(): Promise<void> {
   const config = loadDaemonConfig(process.env);
   await mkdir(config.dataDir, { recursive: true });
   const logger = createDaemonLogger(join(config.dataDir, "daemon.log"));
   const exitAfterCrash = (kind: string) => (error: unknown) => {
+    if (isBrokenPipe(error)) {
+      logger.error(`${kind} ignored: a client or output closed while the daemon was writing to it`, error);
+      return;
+    }
     logger.error(`${kind}; the daemon is exiting`, error);
     process.exit(EXIT_CODE_CRASH);
   };
+  process.stderr.on("error", (error) => {
+    if (!isBrokenPipe(error)) throw error;
+  });
   process.on("uncaughtException", exitAfterCrash("Uncaught exception"));
   process.on("unhandledRejection", exitAfterCrash("Unhandled promise rejection"));
 

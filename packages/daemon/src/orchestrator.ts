@@ -1089,6 +1089,12 @@ export class RunOrchestrator {
     return this.requireRun(id);
   }
 
+  async stopAgentsForShutdown(): Promise<number> {
+    const running = [...this.activeRuns.values()].filter((active) => active.handle);
+    await Promise.allSettled(running.map((active) => active.handle?.stop()));
+    return running.length;
+  }
+
   async stopRun(runId: string): Promise<Run> {
     const run = this.requireRun(runId);
 

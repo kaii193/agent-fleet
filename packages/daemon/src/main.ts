@@ -78,10 +78,19 @@ async function startDaemon(): Promise<void> {
     resolveOrchestrator = resolve;
   });
 
+  let orchestratorForShutdown: RunOrchestrator | null = null;
   const shutdown = (reason: string) => {
     logger.info(`Shutting down: ${reason}`);
-    const closing = server?.close() ?? Promise.resolve();
-    closing.finally(() => process.exit(0));
+    const stopping = orchestratorForShutdown?.stopAgentsForShutdown() ?? Promise.resolve(0);
+    stopping
+      .then((count) => {
+        if (count > 0) logger.info(`Stopped ${count} running agent(s); their tasks are retried after the restart`);
+      })
+      .catch((error: unknown) => logger.error("Stopping the running agents failed", error))
+      .finally(() => {
+        const closing = server?.close() ?? Promise.resolve();
+        closing.finally(() => process.exit(0));
+      });
   };
   const shutdownAfterResponding = () => setTimeout(() => shutdown("shutdown requested over IPC"), SHUTDOWN_RESPONSE_GRACE_MS);
 
@@ -122,6 +131,7 @@ async function startDaemon(): Promise<void> {
     now: () => new Date(),
     createId: randomUUID,
   });
+  orchestratorForShutdown = orchestrator;
   resolveOrchestrator(orchestrator);
 
   logger.info(`agent-fleet daemon ${process.pid} listening on ${config.pipePath}, data in ${config.dataDir}`);

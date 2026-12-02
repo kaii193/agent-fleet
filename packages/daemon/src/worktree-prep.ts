@@ -9,6 +9,21 @@ export class WorktreePrepError extends Error {
 
 const LINK_MANIFEST_NAME = "agent-fleet-links.json";
 const ENV_FILE = ".env";
+const ENV_ASSIGNMENT_PATTERN = /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.*)$/;
+const QUOTES_PATTERN = /^(["'])(.*)\1$/;
+const LINE_BREAK_PATTERN = /\r?\n/;
+
+export function dropMissingAbsolutePaths(envText: string, pathExists: (path: string) => boolean): string {
+  return envText
+    .split(LINE_BREAK_PATTERN)
+    .filter((line) => {
+      const value = ENV_ASSIGNMENT_PATTERN.exec(line)?.[1]?.trim();
+      if (!value) return true;
+      const unquoted = QUOTES_PATTERN.exec(value)?.[2] ?? value;
+      return !unquoted.startsWith("/") || pathExists(unquoted);
+    })
+    .join("\n");
+}
 
 export function runWorktreePath(repoPath: string, worktreeName: string): string {
   return join(repoPath, ".claude", "worktrees", worktreeName);
@@ -53,7 +68,8 @@ export async function prepareRunWorktree(repoPath: string, worktreeName: string,
       throw new WorktreePrepError(`Refusing to link ${linkPath}: git does not ignore it, so its contents would be committed`);
     }
     await mkdir(dirname(target), { recursive: true });
-    if ((await stat(source)).isFile()) await copyFile(source, target);
+    if (linkPath === ENV_FILE) await writeFile(target, dropMissingAbsolutePaths(await readFile(source, "utf8"), existsSync), "utf8");
+    else if ((await stat(source)).isFile()) await copyFile(source, target);
     else await symlink(source, target, "junction");
     linked.push(linkPath);
   }

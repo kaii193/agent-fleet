@@ -255,3 +255,27 @@ Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, restart-resume-ch
   The dark and light screenshots show the strip above the lanes with "4/10 merged", and no feature card inside the lanes.
 
 **Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## Fix: the copied .env broke the test suite in worktrees
+
+**Symptom.** Task 9b2b5913 stopped: "Goal not met after 11 check rounds". The full suite reported `26 failed, 227 passed` with `FileNotFoundError` on `\data\domain\openapi.yaml`.
+
+**Cause (my change in `a90bab0`).** gf-assistant-server's `.env` is written for docker. `BUSINESS_DIR`, `AGENTS_DIR` and `RENDER_TYPES_PATH` point at container paths (`/data/...`), which do not exist on this machine. In the same worktree:
+
+```
+with the copied .env:  26 failed, 227 passed in 3.45s
+without .env:          253 passed in 2.73s
+```
+
+The task's code was fine. It was parked because of the environment I put there.
+
+**Fix.** When `.env` is copied into a worktree, `dropMissingAbsolutePaths` removes the variables whose value is an absolute path that does not exist on this machine. Every other variable is kept: database, Redis, LLM endpoints and keys.
+
+**Check** (the real `.env`; only key names are printed):
+
+```
+kept 68 of 71 | removed: BUSINESS_DIR, AGENTS_DIR, RENDER_TYPES_PATH
+253 passed in 3.14s   (the same worktree, with the filtered .env)
+```
+
+**Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 22/22.

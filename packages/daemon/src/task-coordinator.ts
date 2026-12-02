@@ -222,8 +222,10 @@ export class TaskCoordinator {
         continue;
       }
       const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
-      if (task.recovery) this.update(task.id, { recovery: null });
-      const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
+      const recoveryRunId = task.recovery?.runId ?? "";
+      const isRecoveryWaiting = recoveryRunId.length > 0 && ["queued", "running"].includes(this.host.requireRun(recoveryRunId).status);
+      if (task.recovery && !isRecoveryWaiting) this.update(task.id, { recovery: null });
+      const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? "", recoveryRunId]
         .filter((runId) => runId.length > 0)
         .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
       if (isWaitingOnAgent && !hasActiveRun) this.requeueAtCurrentStep(task.id);

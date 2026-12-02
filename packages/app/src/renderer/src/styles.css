@@ -1093,6 +1093,7 @@ tbody tr.selected {
 .new-run {
   display: flex;
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
   gap: 6px;
   padding: 0;

@@ -1,7 +1,7 @@
-import { useState, type DragEvent } from "react";
+import { useState, type CSSProperties, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { featureProgress } from "../feature-tasks";
+import { featureColor, featureIdOf, featureProgress } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -113,6 +113,8 @@ interface TaskCardProps {
 function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
   const progress = describeProgress(task);
   const { text, reference } = splitTitle(task.title);
+  const featureId = featureIdOf(task);
+  const featureStyle = featureId ? ({ "--feature-color": featureColor(featureId) } as CSSProperties) : undefined;
   return (
     <button
       type="button"
@@ -121,11 +123,17 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
       draggable={isDraggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      className={isSelected ? "task-card selected" : "task-card"}
+      className={["task-card", isSelected ? "selected" : "", featureId ? "in-feature" : ""].filter(Boolean).join(" ")}
+      style={featureStyle}
       onClick={onSelect}
     >
       <span className="task-card-chips">
         {task.integrationBranch && <span className="chip feature">Feature</span>}
+        {partOf && (
+          <span className="chip feature-tag" data-testid="feature-tag" title={`Part of ${partOf}`}>
+            {partOf}
+          </span>
+        )}
         <span className={`chip priority-${task.priority}`}>{task.priority}</span>
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
         {showsStage && task.stage !== "backlog" && <TaskStageBadge stage={task.stage} />}
@@ -143,7 +151,6 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
           <code>{task.integrationBranch}</code> · {feature}
         </span>
       )}
-      {partOf && <span className="task-card-note part-of">Part of {partOf}</span>}
       {!feature && waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
       {workingAgents.length > 0 && (
         <span className="task-card-agents">

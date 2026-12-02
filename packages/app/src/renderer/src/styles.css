@@ -2418,20 +2418,45 @@ button.skill-option:hover {
   margin-top: 10px;
 }
 
-.chip.feature {
-  color: var(--accent, #6b8cff);
-  border-color: currentColor;
+.chip.feature,
+.chip.feature-tag {
+  color: var(--feature-color, var(--muted));
+  border-color: var(--feature-color, var(--line));
   font-weight: 700;
+}
+
+.chip.feature-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.task-card.in-feature {
+  border-left: 4px solid var(--feature-color);
+}
+
+.task-view-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.task-view-tools .layout-switch {
+  margin-bottom: 0;
+}
+
+.feature-filter {
+  max-width: min(420px, 100%);
 }
 
 .task-card-branch {
   font-size: 12px;
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-
-.task-card-note.part-of {
-  font-style: italic;
 }
 
 .feature-link {

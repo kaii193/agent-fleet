@@ -25,9 +25,12 @@ import { WorkspaceBoard } from "./components/WorkspaceBoard";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
 import { callDaemon } from "./daemon-api";
+import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
+const ALL_FEATURES = "all";
+const STANDALONE_TASKS = "standalone";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
@@ -90,6 +93,7 @@ export function App() {
     }
   };
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
+  const [featureFilterValue, setFeatureFilterValue] = useState(ALL_FEATURES);
 
   useEffect(() => saveView(state.view), [state.view]);
   const [isNewRunOpen, setIsNewRunOpen] = useState(false);
@@ -327,6 +331,13 @@ export function App() {
   const title = describeBoardTitle(state.filter, visibleGroups);
   const selectedTask = state.tasks.find((task) => task.id === state.selectedTaskId);
   const visibleTasks = state.tasks.filter((task) => visibleProjectIds.has(task.homeProjectId));
+  const featureFilter: FeatureFilter =
+    featureFilterValue === STANDALONE_TASKS
+      ? { kind: "standalone" }
+      : visibleTasks.some((task) => task.id === featureFilterValue && task.integrationBranch)
+        ? { kind: "feature", id: featureFilterValue }
+        : { kind: "all" };
+  const filteredTasks = filterByFeature(visibleTasks, featureFilter);
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
@@ -433,6 +444,7 @@ export function App() {
               <>
                 <SweepPanel key={refreshCount} onError={reportError} />
                 <ActiveAgents agents={activeAgents} pausedUntil={state.daemonInfo?.pausedUntil ?? null} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} />
+                <div className="task-view-tools">
                 <div className="layout-switch" role="tablist">
                   {(["board", "list"] as const).map((layout) => (
                     <button key={layout} type="button" role="tab" data-testid={`task-layout-${layout}`} aria-selected={taskLayout === layout} className={taskLayout === layout ? "on" : undefined} onClick={() => chooseTaskLayout(layout)}>
@@ -440,9 +452,23 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                {taskLayout === "list" ? (
+                <select className="feature-filter" data-testid="feature-filter" aria-label="Show tasks of" value={featureFilterValue} onChange={(event) => setFeatureFilterValue(event.target.value)}>
+                  <option value={ALL_FEATURES}>All tasks</option>
+                  <option value={STANDALONE_TASKS}>Standalone tasks</option>
+                  {listFeatures(visibleTasks).map((feature) => (
+                    <option key={feature.id} value={feature.id}>
+                      Feature: {feature.title}
+                    </option>
+                  ))}
+                </select>
+                </div>
+                {filteredTasks.length === 0 && visibleTasks.length > 0 ? (
+                  <p className="muted empty" data-testid="feature-filter-empty">
+                    No tasks match this filter.
+                  </p>
+                ) : taskLayout === "list" ? (
                   <TaskList
-                    tasks={visibleTasks}
+                    tasks={filteredTasks}
                     projects={state.projects}
                     activeAgentsByTask={groupByTask(activeAgents)}
                     onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
@@ -451,7 +477,7 @@ export function App() {
                 ) : (
                 <TasksView
                   activeAgentsByTask={groupByTask(activeAgents)}
-                  tasks={visibleTasks}
+                  tasks={filteredTasks}
                   projects={state.projects}
                   selectedTaskId={state.selectedTaskId}
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}

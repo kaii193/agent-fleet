@@ -1,8 +1,21 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import type { Project, Task } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
+import { featureColor, featureIdOf } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 import { LANES, TaskStageBadge, type LaneKey } from "./TasksView";
+
+function FeatureCell({ task, tasks }: { task: Task; tasks: readonly Task[] }) {
+  const featureId = featureIdOf(task);
+  if (!featureId) return <span className="muted">Standalone</span>;
+  const feature = tasks.find((candidate) => candidate.id === featureId);
+  const style = { "--feature-color": featureColor(featureId) } as CSSProperties;
+  return (
+    <span className={task.integrationBranch ? "chip feature" : "chip feature-tag"} style={style} title={feature?.integrationBranch ?? undefined}>
+      {task.integrationBranch ? "Feature" : (feature?.title ?? "Feature")}
+    </span>
+  );
+}
 
 interface TaskListProps {
   tasks: readonly Task[];
@@ -80,6 +93,7 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
                 <input type="checkbox" aria-label="Select every deletable task shown" data-testid="task-list-select-all" checked={isAllSelected} disabled={selectable.length === 0} onChange={toggleAll} />
               </th>
               <th>Task</th>
+              <th>Feature</th>
               <th>Stage</th>
               <th>Repository</th>
               <th>Agents</th>
@@ -112,6 +126,9 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
                       <span className={`chip priority-${task.priority}`}>{task.priority}</span>
                       {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk}</span>}
                     </span>
+                  </td>
+                  <td>
+                    <FeatureCell task={task} tasks={tasks} />
                   </td>
                   <td>
                     <TaskStageBadge stage={task.stage} />

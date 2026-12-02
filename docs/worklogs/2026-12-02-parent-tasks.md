@@ -136,3 +136,24 @@ Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
 - Full suite in that worktree: `170 passed in 5.44s`.
 
 **Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 15/15, restart-resume-check PASS.
+
+## UI: tell features apart from standalone tasks
+
+**Criteria:**
+1. Every card of a feature (the parent and its parts) has a left border in that feature's colour. Standalone tasks have none.
+2. A part shows a chip with the feature's name, in the same colour.
+3. A filter on the Tasks tab offers All tasks, Standalone tasks, and one option per feature. It applies to both Board and List.
+4. The List view has a Feature column.
+5. When a filter matches nothing, the tab says "No tasks match this filter", not "No tasks yet".
+
+**Result** (a read-only check against the real daemon after `pnpm -s build`):
+
+```
+{"tags":9,"bordered":10,"cards":10,"options":["All tasks","Standalone tasks","Feature: Findy nhớ khách: bộ nhớ dài hạn qua các cuộc chat"]}
+standalone filter cards: 0 | No tasks match this filter.
+feature filter list rows: 10
+```
+
+The screenshots of the board and the filtered list match criteria 1–4.
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.

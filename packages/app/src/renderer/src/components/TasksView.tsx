@@ -2,6 +2,7 @@ import { useState, type CSSProperties, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
 import { featureHue, featureIdOf } from "../feature-tasks";
+import { summarizeFailure } from "../failure-text";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -103,6 +104,22 @@ export function TaskStageBadge({ stage }: { stage: TaskStage }) {
   return <span className={`badge task-stage-${stage}`}>{TASK_STAGE_LABELS[stage]}</span>;
 }
 
+function FailureBox({ task }: { task: Task }) {
+  const failure = summarizeFailure(task);
+  if (!failure) return null;
+  return (
+    <span className="failure-box" data-testid="failure-box" title={task.failureReason ?? undefined}>
+      {failure.kind && <span className={`failure-kind kind-${failure.kind}`}>{failure.kind}</span>}
+      {failure.needed && (
+        <span className="failure-needed clamp-3">
+          <strong>Needed:</strong> {failure.needed}
+        </span>
+      )}
+      <span className="failure-cause clamp-2">{failure.cause}</span>
+    </span>
+  );
+}
+
 interface TaskCardProps {
   task: Task;
   repositoryName: string;
@@ -152,7 +169,11 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
       <strong className="task-card-title" title={task.title}>
         {text}
       </strong>
-      {progress && <span className={task.stage === "failed" || task.stage === "needs-input" || isParked(task) ? "task-card-note attention clamp-3" : "task-card-note clamp-2"}>{progress}</span>}
+      {task.stage === "failed" ? (
+        <FailureBox task={task} />
+      ) : (
+        progress && <span className={task.stage === "needs-input" || isParked(task) ? "task-card-note attention clamp-3" : "task-card-note clamp-2"}>{progress}</span>
+      )}
       {waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
       {workingAgents.length > 0 && (
         <span className="task-card-agents">

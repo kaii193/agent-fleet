@@ -141,9 +141,9 @@ const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checke
 const GOAL_NO_VERDICT_FEEDBACK = "The developer stopped without reporting whether the goal was met";
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   supervise: [...READ_TOOLS, "Skill"],
-  plan: [...READ_TOOLS, "Write", "Skill"],
+  plan: [...READ_TOOLS, "Edit", "Write", "Skill"],
   dev: [...READ_TOOLS, "Edit", "Write", "Skill"],
-  review: [...READ_TOOLS, "Write", "Skill"],
+  review: [...READ_TOOLS, "Edit", "Write", "Skill"],
 };
 
 function summarizeForCommit(prompt: string): string {

@@ -104,7 +104,7 @@ export function TaskStageBadge({ stage }: { stage: TaskStage }) {
   return <span className={`badge task-stage-${stage}`}>{TASK_STAGE_LABELS[stage]}</span>;
 }
 
-function FailureBox({ task }: { task: Task }) {
+export function FailureBox({ task }: { task: Task }) {
   const failure = summarizeFailure(task);
   if (!failure) return null;
   return (

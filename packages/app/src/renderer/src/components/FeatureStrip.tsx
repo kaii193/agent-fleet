@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import type { Task } from "@agent-fleet/shared";
 import { describeFeatureStatus, featureHue, featureParts, featureProgress, type FeatureStatus } from "../feature-tasks";
+import { FailureBox } from "./TasksView";
 
 interface FeatureStripProps {
   features: readonly Task[];
@@ -39,9 +40,13 @@ function FeatureRow({ feature, tasks, onOpen, onStart, onHold }: Omit<FeatureStr
           </span>
         </span>
         <span className="feature-row-meta">
-          <span className={STATUS_TONE[status.tone]} data-testid="feature-status">
-            {status.text}
-          </span>
+          {feature.stage === "failed" ? (
+            <FailureBox task={feature} />
+          ) : (
+            <span className={STATUS_TONE[status.tone]} data-testid="feature-status">
+              {status.text}
+            </span>
+          )}
           <span className="muted">
             {parts.running} running · {parts.waiting} waiting{parts.held > 0 ? ` · ${parts.held} on hold` : ""}
             {parts.stopped > 0 ? ` · ${parts.stopped} stopped` : ""} · <code>{feature.integrationBranch}</code>

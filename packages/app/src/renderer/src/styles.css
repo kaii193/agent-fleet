@@ -2703,3 +2703,7 @@ button.skill-option:hover {
 .failure-cause {
   color: var(--muted);
 }
+
+.feature-row-meta .failure-box {
+  flex: 1 1 100%;
+}

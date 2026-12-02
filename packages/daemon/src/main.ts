@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DAEMON_METHOD_NAMES, type DaemonNotification } from "@agent-fleet/shared";
 import { loadDaemonConfig } from "./config.ts";
+import { preferGitBash } from "./git-bash-path.ts";
 import { systemGit } from "./git.ts";
 import { DaemonAlreadyRunningError, startIpcServer, type IpcServer, type RequestHandlers } from "./ipc-server.ts";
 import { RunOrchestrator } from "./orchestrator.ts";
@@ -20,6 +21,8 @@ import { prepareRunWorktree } from "./worktree-prep.ts";
 import { systemLandingGit } from "./task-landing.ts";
 import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
+
+process.env.PATH = preferGitBash(process.env.PATH, process.platform);
 
 const EXIT_CODE_ALREADY_RUNNING = 2;
 const EXIT_CODE_STARTUP_FAILURE = 1;

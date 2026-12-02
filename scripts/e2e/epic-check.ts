@@ -45,6 +45,7 @@ git(WORK, "clone", "-q", BARE, REPO);
 writeFileSync(join(REPO, ".env"), "DATABASE_URL=postgresql://fake-for-the-check\n");
 
 const agents: AgentProfile[] = [
+  { id: "supervisor", name: "Supervisor", role: "supervise", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "planner", name: "Planner", role: "plan", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "deep", name: "Deep reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
@@ -84,8 +85,10 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     }
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(input.prompt)?.[1];
     if (role === "review" && reviewPath) writeFileSync(reviewPath, "# Review\n\nVerdict: clear\n");
+    const isFeature = ["Calc operations", "Held feature", "Paused feature", "Shared feature"].includes(title);
+    const resultText = role === "supervise" ? (isFeature ? "Readiness: needs-input\nReasons: a feature summary is too vague to run on its own" : "Readiness: ready\nRisk: low\nReasons: clear\nCommit: feat(calc): add it") : "done";
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
-    input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText: "done" });
+    input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText });
     finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
   }, 50);
   return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }) };
@@ -145,6 +148,7 @@ const byId = (id: string): Task => {
   if (!task) throw new Error(`task ${id} vanished`);
   return task;
 };
+check("a feature needs no readiness check of its own", byId(parent.id).isChecked && byId(parent.id).checkRunId === null, `isChecked=${byId(parent.id).isChecked}`);
 check("parent depends on all three sub-tasks", [multiply.id, square.id, negate.id].every((id) => byId(parent.id).dependsOn.includes(id)), JSON.stringify(byId(parent.id).dependsOn));
 
 try {
@@ -167,9 +171,10 @@ await orchestrator.startTasks([heldPart.id]);
 await orchestrator.startTasks([pausedFeature.id, pausedPart.id]);
 await orchestrator.holdTasks([pausedFeature.id]);
 await orchestrator.startTasks([sharedFeature.id, pausedAlone.id, keepsGoing.id]);
+for (let attempt = 0; attempt < 100 && [pausedPart.id, pausedAlone.id, keepsGoing.id].some((id) => byId(id).stage === "checking"); attempt++) await sleep(100);
 await orchestrator.holdTasks([pausedAlone.id]);
 check("holding one part leaves its feature and the other parts queued", byId(pausedAlone.id).stage === "on-hold" && byId(sharedFeature.id).stage === "backlog" && !byId(sharedFeature.id).isHeld && byId(keepsGoing.id).stage === "backlog", `part=${byId(pausedAlone.id).stage} feature=${byId(sharedFeature.id).stage} other=${byId(keepsGoing.id).stage}`);
-check("holding a feature also holds its queued parts", byId(pausedPart.id).stage === "on-hold" && byId(pausedPart.id).isHeld, `${byId(pausedPart.id).stage} held=${byId(pausedPart.id).isHeld}`);
+check("holding a feature also holds its parts, even one still being checked", byId(pausedPart.id).stage === "on-hold" && byId(pausedPart.id).isHeld, `${byId(pausedPart.id).stage} held=${byId(pausedPart.id).isHeld}`);
 orchestrator.pumpTasks();
 
 const names: Record<string, string> = { [parent.id]: "parent", [multiply.id]: "multiply", [square.id]: "square", [negate.id]: "negate", [standalone.id]: "standalone" };
@@ -218,7 +223,7 @@ check("the parent waits for a person to merge", byId(parent.id).stage === "done"
 const standalonePrs = ledger.filter((pr) => pr.head !== INTEGRATION_BRANCH);
 check("a task without a parent still opens its own pull request into dev", standalonePrs.length === 1 && standalonePrs[0]?.base === "dev", JSON.stringify(standalonePrs.map((pr) => `${pr.head} -> ${pr.base}`)));
 
-check("a part whose feature is On hold never starts", byId(heldPart.id).stage === "backlog" && !runsSeen.some((run) => run.title === "Part of a held feature"), byId(heldPart.id).stage);
+check("a part whose feature is On hold never starts", byId(heldPart.id).stage === "backlog" && !runsSeen.some((run) => run.title === "Part of a held feature" && run.role === "dev"), byId(heldPart.id).stage);
 check("every agent worktree has the repository's .env", runsSeen.length > 0 && runsSeen.every((run) => run.hasEnv), `${runsSeen.filter((run) => run.hasEnv).length}/${runsSeen.length}`);
 check(".env is never committed to a pushed branch", !git(REPO, "log", "--all", "--name-only", "--format=").split("\n").includes(".env"));
 

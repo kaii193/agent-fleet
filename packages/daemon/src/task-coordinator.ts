@@ -259,11 +259,13 @@ export class TaskCoordinator {
   }
 
   private async check(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
     const supervisor = this.host.supervisorAgent();
-    const restingStage = this.requireTask(taskId).isHeld ? "on-hold" : "backlog";
-    this.update(taskId, { stage: restingStage, isChecked: !supervisor, checkRunId: null });
+    const restingStage = task.isHeld ? "on-hold" : "backlog";
+    const isFeature = task.integrationBranch !== null;
+    this.update(taskId, { stage: restingStage, isChecked: !supervisor || isFeature, checkRunId: null });
     await this.host.persist();
-    if (!supervisor) return;
+    if (!supervisor || isFeature) return;
     try {
       await this.startReadinessCheck(taskId, supervisor);
     } catch (error) {
@@ -343,7 +345,10 @@ export class TaskCoordinator {
     const group = new Set(taskIds);
     for (const taskId of taskIds) {
       if (!this.requireTask(taskId).integrationBranch) continue;
-      for (const part of this.listTasks()) if (part.parentId === taskId && part.stage === "backlog") group.add(part.id);
+      for (const part of this.listTasks().filter((candidate) => candidate.parentId === taskId)) {
+        if (part.stage === "backlog") group.add(part.id);
+        if (part.stage === "checking") this.update(part.id, { isHeld: true });
+      }
     }
     const members = [...group].map((taskId) => this.requireStage(taskId, "backlog"));
     const missing = this.listTasks()

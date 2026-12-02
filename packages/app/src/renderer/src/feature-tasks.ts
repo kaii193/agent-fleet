@@ -61,7 +61,9 @@ export function describeFeatureStatus(parent: Task, tasks: readonly Task[]): Fea
   if (parent.stage === "done") return { ...base, text: "Merged", tone: "done" };
   if (STOPPED_STAGES.has(parent.stage)) return { ...base, text: parent.failureReason ?? "The final check stopped", tone: "attention", startLabel: "Restart feature" };
   if (ACTIVE_STAGES.has(parent.stage)) return { ...base, text: "Checking the whole branch before the pull request", tone: "active" };
-  if (parts.stopped > 0) return { ...base, text: `${parts.stopped} part(s) stopped and need a restart`, tone: "attention" };
+  const needsPerson = subTasksOf(parent, tasks).some((part) => STOPPED_STAGES.has(part.stage) && !part.isRetryable);
+  if (parts.stopped > 0 && needsPerson) return { ...base, text: `${parts.stopped} part(s) stopped; at least one needs you`, tone: "attention" };
+  if (parts.stopped > 0) return { ...base, text: `${parts.stopped} part(s) hit a problem and will fix themselves`, tone: "active" };
   if (parent.stage === "on-hold") return { ...base, text: parts.running > 0 ? "On hold after the running parts finish" : "On hold", tone: "waiting" };
   if (parts.running > 0) return { ...base, text: "Parts in progress", tone: "active" };
   if (parts.held > 0 && parts.waiting === 0) return { ...base, text: "Parts on hold", tone: "waiting" };

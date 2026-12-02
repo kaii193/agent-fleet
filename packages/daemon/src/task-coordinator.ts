@@ -109,6 +109,7 @@ const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|spec)\
 const FIXABLE_DIAGNOSES: ReadonlySet<string> = new Set(["code", "conflict"]);
 const DEFAULT_GOAL_ROUNDS = 4;
 const MAX_AUTOMATIC_RETRIES = 3;
+const RETRY_DELAY_MS = 15 * 60 * 1000;
 const FRESH_PROGRESS = {
   workflowName: "",
   steps: [],
@@ -689,7 +690,7 @@ export class TaskCoordinator {
     }
     const unknownNames = parsed.data.order.flat().filter((name) => !allowed.has(name.toLowerCase()));
     if (unknownNames.length > 0) {
-      this.parkAtCurrentStep(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
+      this.stopForAutomaticFix(taskId, `The repository order names repositories outside the workspace: ${unknownNames.join(", ")}`);
       return null;
     }
     const seen = new Set<string>();
@@ -864,14 +865,14 @@ export class TaskCoordinator {
   private async recoverOrPark(taskId: string, kind: TaskRecovery["kind"], reason: string): Promise<void> {
     const task = this.requireTask(taskId);
     if (task.diagnosisCount >= MAX_DIAGNOSES || task.devRunIds.length === 0) {
-      this.parkAtCurrentStep(taskId, task.diagnosisNote ? `${reason}\nLast diagnosis: ${task.diagnosisNote}` : reason);
+      this.stopForAutomaticFix(taskId, task.diagnosisNote ? `${reason}\nLast diagnosis: ${task.diagnosisNote}` : reason);
       return;
     }
     try {
       await this.startDiagnosis(taskId, kind, reason);
     } catch (error) {
       this.host.reportError(`Could not diagnose task ${taskId}`, error);
-      this.parkAtCurrentStep(taskId, `${reason}\nThe diagnosis could not start: ${error instanceof Error ? error.message : String(error)}`);
+      this.stopForAutomaticFix(taskId, `${reason}\nThe diagnosis could not start: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -917,7 +918,7 @@ export class TaskCoordinator {
     this.update(taskId, { diagnosisNote: summary || null });
     if (run.status !== "succeeded" || !diagnosis || !FIXABLE_DIAGNOSES.has(diagnosis)) {
       this.update(taskId, { recovery: null });
-      this.parkAtCurrentStep(taskId, `${recovery.reason}\nDiagnosis: ${diagnosis ?? "none"}${summary ? ` — ${summary}` : ""} (report: ${diagnosisPath})`);
+      this.stopForAutomaticFix(taskId, `${recovery.reason}\nDiagnosis: ${diagnosis ?? "none"}${summary ? ` — ${summary}` : ""} (report: ${diagnosisPath})`);
       return;
     }
     await this.startRecoveryRound(taskId, recovery, diagnosisPath);
@@ -1106,9 +1107,10 @@ export class TaskCoordinator {
     this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false });
   }
 
-  private parkAtCurrentStep(taskId: string, reason: string): void {
-    this.update(taskId, { stage: "on-hold", isHeld: true, checkRunId: null, readinessNote: reason, failureReason: null, isRetryable: false });
-    this.holdQueuedDependents(taskId);
+  private stopForAutomaticFix(taskId: string, reason: string): void {
+    const canRetry = this.requireTask(taskId).retryCount < MAX_AUTOMATIC_RETRIES;
+    const failureReason = canRetry ? reason : `${reason}\nGave up after ${MAX_AUTOMATIC_RETRIES} automatic retries; it needs a person.`;
+    this.update(taskId, { stage: "failed", checkRunId: null, failureReason, isRetryable: canRetry, recovery: null });
   }
 
   private async resumeCurrentStep(taskId: string): Promise<void> {
@@ -1154,20 +1156,17 @@ export class TaskCoordinator {
   }
 
   private failRetryably(taskId: string, reason: string): void {
-    if (this.requireTask(taskId).retryCount >= MAX_AUTOMATIC_RETRIES) {
-      this.parkAtCurrentStep(taskId, `${reason} (already retried automatically)`);
-      return;
-    }
-    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: true });
+    this.stopForAutomaticFix(taskId, reason);
   }
 
   async retryFailedTasks(): Promise<SweepTaskNote[]> {
     const retried = this.listTasks()
       .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && task.stage === "failed")
+      .filter((task) => this.host.now().getTime() - Date.parse(task.updatedAt) >= RETRY_DELAY_MS)
       .map((task) => {
         const attempt = task.retryCount + 1;
         const restingStage = task.isHeld ? "on-hold" : "backlog";
-        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, isRetryable: false });
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, isRetryable: false, diagnosisCount: 0, recovery: null });
         else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });

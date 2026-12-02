@@ -29,7 +29,7 @@ export const LANES: readonly Lane[] = [
   { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
   { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
   { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
-  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], hint: null, order: "recent" },
+  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], hint: "Ran into a problem. \"Fixes itself\" starts again on its own; \"Needs you\" waits for you.", order: "recent" },
 ];
 
 const DRAG_TYPE = "application/x-agent-fleet-task";
@@ -133,6 +133,12 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
         {task.stage === "backlog" && !task.isChecked && <span className="chip">Not checked</span>}
         {task.stage === "on-hold" && task.isChecked && <span className="chip ready">Ready</span>}
         {isParked(task) && <span className="chip blocked">Blocked</span>}
+        {task.stage === "failed" && task.isRetryable && (
+          <span className="chip" data-testid="auto-retry" title="Agent Fleet starts it again by itself, about 15 minutes after it stopped">
+            Fixes itself · retry {task.retryCount + 1}/3
+          </span>
+        )}
+        {task.stage === "failed" && !task.isRetryable && <span className="chip blocked">Needs you</span>}
         {reference && <span className="chip reference">{reference}</span>}
       </span>
       <strong className="task-card-title" title={task.title}>

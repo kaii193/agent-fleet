@@ -56,3 +56,42 @@ Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
 Creating `Agent Fleet.lnk` in the Startup folder was refused by the classifier. The person runs the PowerShell one-liner from the hand-over once; deleting the shortcut undoes it.
 
 Not verified end to end: no login has happened since. The next login, or a manual run of the shortcut while Agent Fleet is stopped, proves it.
+
+## Failed work goes to Stopped and fixes itself; On hold means "not started"
+
+**User rule.** "hold on là chưa làm còn làm mà bị lỗi review chưa đạt thì cần sửa lại chứ" — On hold is only for work a person has not started. Work that ran and failed must be picked up and fixed again, not parked on hold.
+
+**Change.**
+- `parkAtCurrentStep` is now `stopForAutomaticFix`:
+  - the task goes to `failed` (the Stopped lane) with its progress kept and `isRetryable` set while `retryCount < 3`;
+  - no hold, and no cascade: dependents stay Queued and wait;
+  - after 3 automatic retries the reason ends with "Gave up after 3 automatic retries; it needs a person."
+- `failRetryably` uses the same path.
+- `retryFailedTasks` (every sweep) restarts a retryable Stopped task once it has been stopped for at least 15 minutes, so causes like docker being down or a missing permission can be fixed in the meantime. It resumes at the failed step, with fresh diagnoses.
+- App:
+  - Stopped cards show "Fixes itself · retry n/3" or "Needs you";
+  - the lane hint explains both;
+  - the Features strip says parts "will fix themselves" unless one needs a person;
+  - a Windows notification fires only when a task gives up.
+
+**Checks.**
+- `node scripts/e2e/recovery-check.ts`:
+
+  ```
+  PASS an environment failure goes to Stopped for an automatic retry, with the diagnosis and no extra dev round — failed devRuns=1 retryable=true
+  PASS no task was moved to On hold by the system
+  7/7 checks passed
+  ```
+
+- `node scripts/e2e/sweep-check.ts` (the clock is driven by the script):
+
+  ```
+  [08:25] sweep 2: hung: failed retryable=true (stopped by the sweep)
+  [08:25] sweep 3 (same minute: too soon to retry): retried=[]
+  [08:40] sweep 4 (+15 min): retried=["Hangs every time"]; hung: planning retryCount=1; run active again=true
+  [09:05] sweep 5: hung: failed retryCount=1 retryable=true
+  ```
+
+  Throughout, the dependent task stays in backlog, and the task a person stopped stays failed and not retryable.
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 24/24, restart-resume-check PASS.

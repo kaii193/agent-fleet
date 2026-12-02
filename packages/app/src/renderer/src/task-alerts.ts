@@ -5,10 +5,10 @@ export interface TaskAlert {
   body: string;
 }
 
-const WORKING_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing", "landing", "failed"]);
+const WORKING_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing", "landing"]);
 
 function wasStoppedWhileWorking(previous: Task, next: Task): boolean {
-  return next.stage === "on-hold" && WORKING_STAGES.has(previous.stage);
+  return next.stage === "failed" && !next.isRetryable && WORKING_STAGES.has(previous.stage);
 }
 
 function hasPullRequestToMerge(task: Task): boolean {

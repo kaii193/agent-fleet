@@ -202,11 +202,12 @@ const evidence = readFileSync(join(WORK, "tasks", codeBug.id, "check-evidence.md
 check("the evidence compares the worktree with the base commit", /task's worktree[\s\S]*failed \(exit 1\)[\s\S]*base commit[\s\S]*passed/.test(evidence));
 check("a code failure is diagnosed, fixed with a new approach and lands", byId(codeBug.id).stage === "done" && byId(codeBug.id).diagnosisCount === 1 && runsSeen.some((run) => run.title === "Code bug" && run.isRecovery), `${byId(codeBug.id).stage} diag=${byId(codeBug.id).diagnosisCount}`);
 const environmentTask = byId(environment.id);
-check("an environment failure stops with the diagnosis and no extra dev round", environmentTask.stage === "on-hold" && (environmentTask.readinessNote ?? "").includes("Diagnosis: environment") && runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length === 1, `${environmentTask.stage} devRuns=${runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length} note=${JSON.stringify(environmentTask.readinessNote)}`);
+check("an environment failure goes to Stopped for an automatic retry, with the diagnosis and no extra dev round", environmentTask.stage === "failed" && environmentTask.isRetryable && (environmentTask.failureReason ?? "").includes("Diagnosis: environment") && runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length === 1, `${environmentTask.stage} devRuns=${runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length} retryable=${environmentTask.isRetryable} note=${JSON.stringify(environmentTask.failureReason?.slice(0, 120))}`);
 const conflicted = [partOne.id, partTwo.id].map(byId).find((part) => part.diagnosisCount > 0);
 check("a merge conflict into the feature branch is diagnosed and resolved", Boolean(conflicted) && [partOne.id, partTwo.id].every((id) => byId(id).stage === "done"), conflicted ? names[conflicted.id] : "no part needed a diagnosis");
 const shared = git(REPO, "show", "origin/feat/conflicting:shared.txt");
 check("the feature branch keeps both sides of the conflict", shared.includes("one") && shared.includes("two"), JSON.stringify(shared));
+check("no task was moved to On hold by the system", orchestrator.listTasks().every((task) => task.stage !== "on-hold" || task.isHeld === false), orchestrator.listTasks().filter((task) => task.stage === "on-hold").map((task) => task.title).join(", "));
 check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
 
 const failed = results.filter((result) => !result.passed);

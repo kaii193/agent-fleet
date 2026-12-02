@@ -157,11 +157,12 @@ nowMs += 5 * MS_PER_MINUTE;
 await sweep("sweep 1 (+5 min, nothing idle long enough)");
 nowMs += 20 * MS_PER_MINUTE;
 await sweep("sweep 2 (+25 min, hung run idle 25 min)");
-await sweep("sweep 3 (retry the hung task once)");
+await sweep("sweep 3 (same minute: too soon to retry)");
+nowMs += 15 * MS_PER_MINUTE;
+await sweep("sweep 4 (+15 min: retry the hung task)");
 log(`after retry: hung run active again=${Boolean(activeRunOf(hung.id))}`);
 nowMs += 25 * MS_PER_MINUTE;
-await sweep("sweep 4 (+25 min, hung again)");
-await sweep("sweep 5 (no second retry)");
+await sweep("sweep 5 (+25 min, hung again)");
 
 const files = readdirSync(reportsDir);
 log(`report files: ${files.length}`);

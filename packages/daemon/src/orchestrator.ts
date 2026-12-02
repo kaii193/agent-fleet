@@ -1254,7 +1254,7 @@ export class RunOrchestrator {
     const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const linkPaths = settings?.linkPaths ?? [];
-    if ((linkPaths.length > 0 || usesPullRequests) && !run.resolvesRunId) {
+    if (!run.resolvesRunId) {
       try {
         const baseRef = usesPullRequests ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
         await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef);

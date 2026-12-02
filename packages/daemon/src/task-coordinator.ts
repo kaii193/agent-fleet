@@ -681,6 +681,8 @@ export class TaskCoordinator {
         describeAgent(agent, this.host.sharedSkillsOf(projectId)),
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
+        "Verify with the repository's existing tests and commands. Do not build fake services, mocks of real infrastructure or simulated environments just to make a check pass. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
+        "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
       const goal = this.goalFor(task, project, agent);

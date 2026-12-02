@@ -1,5 +1,5 @@
 import { existsSync, lstatSync } from "node:fs";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { GitCommandError, runGit } from "./git.ts";
 
@@ -8,6 +8,7 @@ export class WorktreePrepError extends Error {
 }
 
 const LINK_MANIFEST_NAME = "agent-fleet-links.json";
+const ENV_FILE = ".env";
 
 export function runWorktreePath(repoPath: string, worktreeName: string): string {
   return join(repoPath, ".claude", "worktrees", worktreeName);
@@ -41,14 +42,19 @@ export async function prepareRunWorktree(repoPath: string, worktreeName: string,
   if (!existsSync(worktreePath)) await runGit(["worktree", "add", "-q", "-b", branchName, worktreePath, baseRef], repoPath);
 
   const linked: string[] = [];
-  for (const raw of linkPaths) {
+  const candidates = linkPaths.includes(ENV_FILE) ? linkPaths : [...linkPaths, ENV_FILE];
+  for (const raw of candidates) {
     const linkPath = validateLinkPath(raw);
     const source = join(repoPath, linkPath);
     const target = join(worktreePath, linkPath);
     if (!existsSync(source) || existsSync(target)) continue;
-    if (!(await isIgnored(repoPath, linkPath))) throw new WorktreePrepError(`Refusing to link ${linkPath}: git does not ignore it, so its contents would be committed`);
+    if (!(await isIgnored(repoPath, linkPath))) {
+      if (linkPath === ENV_FILE && !linkPaths.includes(ENV_FILE)) continue;
+      throw new WorktreePrepError(`Refusing to link ${linkPath}: git does not ignore it, so its contents would be committed`);
+    }
     await mkdir(dirname(target), { recursive: true });
-    await symlink(source, target, "junction");
+    if ((await stat(source)).isFile()) await copyFile(source, target);
+    else await symlink(source, target, "junction");
     linked.push(linkPath);
   }
   if (linked.length > 0) await writeFile(await linkManifestPath(worktreePath), JSON.stringify(linked), "utf8");
@@ -69,6 +75,6 @@ export async function removeWorktreeLinks(worktreePath: string): Promise<void> {
   for (const linkPath of linked) {
     if (typeof linkPath !== "string") continue;
     const target = normalize(join(worktreePath, validateLinkPath(linkPath)));
-    if (existsSync(target) && lstatSync(target).isSymbolicLink()) await rm(target);
+    if (existsSync(target) && (lstatSync(target).isSymbolicLink() || lstatSync(target).isFile())) await rm(target);
   }
 }

@@ -35,13 +35,14 @@ git(WORK, "init", "-q", "--bare", "-b", "main", BARE);
 const seed = join(WORK, "seed");
 mkdirSync(seed);
 git(seed, "init", "-q", "-b", "main");
-writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
+writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n.env\n");
 writeFileSync(join(seed, "README.md"), "calc\n");
 git(seed, "add", "-A");
 git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
 git(seed, "remote", "add", "origin", BARE);
 git(seed, "push", "-q", "origin", "main", "main:dev");
 git(WORK, "clone", "-q", BARE, REPO);
+writeFileSync(join(REPO, ".env"), "DATABASE_URL=postgresql://fake-for-the-check\n");
 
 const agents: AgentProfile[] = [
   { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
@@ -56,7 +57,7 @@ const workflows: Workflow[] = [
 ];
 
 const events = new Map<string, RunEvent[]>();
-const runsSeen: Array<{ role: string; title: string; files: string[] }> = [];
+const runsSeen: Array<{ role: string; title: string; files: string[]; hasEnv: boolean }> = [];
 let idCounter = 0;
 
 function fileNameFor(prompt: string): string | null {
@@ -76,7 +77,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const role = worktreeName.split("-")[0] ?? "";
     const files = existsSync(worktree) ? readdirSync(worktree).filter((name) => name.endsWith(".txt")).sort() : [];
     const title = /agent-fleet task "([^"]+)"/.exec(input.prompt)?.[1] ?? "";
-    runsSeen.push({ role, title, files });
+    runsSeen.push({ role, title, files, hasEnv: existsSync(join(worktree, ".env")) });
     if (role === "dev") {
       const fileName = fileNameFor(input.prompt);
       if (fileName) writeFileSync(join(worktree, fileName), `${title}\n`);
@@ -153,8 +154,16 @@ try {
   check("a task without an integration branch refuses sub-tasks", true, error instanceof Error ? error.message : String(error));
 }
 
+const heldFeature = await orchestrator.createTask({ ...draft, title: "Held feature", description: "x", risk: "high", dependsOn: [], integrationBranch: "feat/held-feature" });
+const heldPart = await orchestrator.createTask({ ...draft, title: "Part of a held feature", description: "x", risk: "low", dependsOn: [], parentId: heldFeature.id });
+const pausedFeature = await orchestrator.createTask({ ...draft, title: "Paused feature", description: "x", risk: "high", dependsOn: [], integrationBranch: "feat/paused-feature" });
+const pausedPart = await orchestrator.createTask({ ...draft, title: "Part waiting on multiply", description: "x", risk: "low", dependsOn: [multiply.id], parentId: pausedFeature.id });
 const standalone = await orchestrator.createTask({ ...draft, title: "Standalone fix", description: "x", risk: "low", dependsOn: [] });
 await orchestrator.startTasks([parent.id, multiply.id, square.id, negate.id, standalone.id]);
+await orchestrator.startTasks([heldPart.id]);
+await orchestrator.startTasks([pausedFeature.id, pausedPart.id]);
+await orchestrator.holdTasks([pausedFeature.id]);
+check("holding a feature also holds its queued parts", byId(pausedPart.id).stage === "on-hold" && byId(pausedPart.id).isHeld, `${byId(pausedPart.id).stage} held=${byId(pausedPart.id).isHeld}`);
 orchestrator.pumpTasks();
 
 const names: Record<string, string> = { [parent.id]: "parent", [multiply.id]: "multiply", [square.id]: "square", [negate.id]: "negate", [standalone.id]: "standalone" };
@@ -202,6 +211,10 @@ check("the feature pull request lists its sub-tasks", ["Add multiply", "Add squa
 check("the parent waits for a person to merge", byId(parent.id).stage === "done" && byId(parent.id).landings[0]?.state === "open");
 const standalonePrs = ledger.filter((pr) => pr.head !== INTEGRATION_BRANCH);
 check("a task without a parent still opens its own pull request into dev", standalonePrs.length === 1 && standalonePrs[0]?.base === "dev", JSON.stringify(standalonePrs.map((pr) => `${pr.head} -> ${pr.base}`)));
+
+check("a part whose feature is On hold never starts", byId(heldPart.id).stage === "backlog" && !runsSeen.some((run) => run.title === "Part of a held feature"), byId(heldPart.id).stage);
+check("every agent worktree has the repository's .env", runsSeen.length > 0 && runsSeen.every((run) => run.hasEnv), `${runsSeen.filter((run) => run.hasEnv).length}/${runsSeen.length}`);
+check(".env is never committed to a pushed branch", !git(REPO, "log", "--all", "--name-only", "--format=").split("\n").includes(".env"));
 
 await orchestrator.shutdown?.();
 const failed = results.filter((result) => !result.passed);

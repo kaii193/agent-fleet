@@ -20,6 +20,7 @@ const ENFORCED_SETTINGS = {
   permissions: {
     blockReadsOutsideWorkingDirectories: true,
     blockWritesOutsideWorkingDirectories: true,
+    deny: ["Read(**/.env)", "Edit(**/.env)"],
   },
   worktree: { baseRef: "head" },
 };

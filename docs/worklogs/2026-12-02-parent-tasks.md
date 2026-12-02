@@ -174,3 +174,43 @@ PASS the parent keeps the deep reviewer — [{"role":"dev",…},{"role":"review"
 ```
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, restart-resume-check PASS.
+
+## Follow-up: holding a feature, real .env in every worktree, no simulated environments
+
+**What the user asked for.**
+- A feature On hold must not have parts running.
+- Tests run against the real environment, for every repository.
+- No simulated environments: use each project's existing tests. When the real environment is not there, the check does not fail the task.
+
+**Changes.**
+- Hold (commit `c5c0c76`):
+  - holding a parent also holds its queued parts;
+  - the scheduler never starts a part whose feature is held;
+  - the board puts a feature card in In progress while any of its parts runs, with the label "parts in progress", or "holds after the running parts" when it is held.
+- `.env`:
+  - every worktree gets a copy of the repository's `.env` when the repository has one and git ignores it. It is copied, not linked, because a file cannot be a junction and a copy cannot write back.
+  - each `claude` run gets the permission rules `deny: ["Read(**/.env)", "Edit(**/.env)"]`;
+  - the developer prompt says to let the code load `.env` and never read, print or copy it.
+- Developer prompt: verify with the repository's existing tests and commands; never build fake services or simulated environments; real services that are not reachable are reported, not counted as failure.
+
+**Checks.**
+- A real `claude -p --model haiku` run in a scratch folder with a fake `.env`, using the same deny rules:
+
+  ```
+  TOOL_RESULT error  <tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>
+  TOOL_RESULT error  Permission to read C:\Users\DRT-PD3\AppData\Local\Temp\af-deny-check\.env has been denied.
+  TOOL_RESULT  1	hello
+  ```
+
+  Read and Grep on `.env` were refused. The other file read normally, and the fake secret was not in the reply.
+- `node scripts/e2e/epic-check.ts`:
+
+  ```
+  PASS holding a feature also holds its queued parts — on-hold held=true
+  PASS a part whose feature is On hold never starts — backlog
+  PASS every agent worktree has the repository's .env — 9/9
+  PASS .env is never committed to a pushed branch
+  21/21 checks passed
+  ```
+
+**Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`, restart-resume-check PASS.

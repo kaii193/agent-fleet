@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 
 export interface CheckResult {
   command: string;
@@ -15,7 +16,8 @@ export interface CheckComparison {
 
 const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const OUTPUT_TAIL_CHARS = 2500;
-const SHELL = process.platform === "win32" ? "bash" : "sh";
+const GIT_BASH_CANDIDATES = [process.env.CLAUDE_CODE_GIT_BASH_PATH, "C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"];
+const SHELL = process.platform === "win32" ? (GIT_BASH_CANDIDATES.find((candidate) => candidate && existsSync(candidate)) ?? "bash") : "sh";
 const CHECK_COMMAND_PATTERN = /\b(test|tests|pytest|vitest|jest|lint|check|typecheck|validate)\b/i;
 const NO_TESTS_PATTERN = /no tests ran|collected 0 items|no test files found|no tests found/i;
 

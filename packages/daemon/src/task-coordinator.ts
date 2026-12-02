@@ -910,6 +910,7 @@ export class TaskCoordinator {
       `The allowed checks were just run twice in the same environment, in the task's worktree and at the base commit without the task's changes: ${evidencePath}`,
       task.reviewPath ? `The last review report is ${task.reviewPath}.` : "",
       `The task's worktrees, with its changes, are among the extra directories you can read: ${devWorktrees.join(", ")}`,
+      describeFeatureWorktree(task),
       conflicted.length > 0 ? `agent-fleet merged the feature's integration branch into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
       task.diagnosisNote ? `An earlier diagnosis said: ${task.diagnosisNote}. Its approach did not work; find a different one.` : "",
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",

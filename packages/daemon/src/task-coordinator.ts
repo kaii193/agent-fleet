@@ -1105,7 +1105,7 @@ export class TaskCoordinator {
   }
 
   private parkAtCurrentStep(taskId: string, reason: string): void {
-    this.update(taskId, { stage: "on-hold", isHeld: true, isChecked: false, checkRunId: null, readinessNote: reason, failureReason: null, isRetryable: false });
+    this.update(taskId, { stage: "on-hold", isHeld: true, checkRunId: null, readinessNote: reason, failureReason: null, isRetryable: false });
     this.holdQueuedDependents(taskId);
   }
 

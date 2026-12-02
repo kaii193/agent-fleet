@@ -5,8 +5,10 @@ export interface TaskAlert {
   body: string;
 }
 
-function isStoppedForThePerson(task: Task): boolean {
-  return task.stage === "on-hold" && task.isHeld && !task.isChecked;
+const WORKING_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing", "landing", "failed"]);
+
+function wasStoppedWhileWorking(previous: Task, next: Task): boolean {
+  return next.stage === "on-hold" && WORKING_STAGES.has(previous.stage);
 }
 
 function hasPullRequestToMerge(task: Task): boolean {
@@ -15,7 +17,7 @@ function hasPullRequestToMerge(task: Task): boolean {
 
 export function alertFor(previous: Task | undefined, next: Task): TaskAlert | null {
   if (!previous) return null;
-  if (isStoppedForThePerson(next) && !isStoppedForThePerson(previous)) {
+  if (wasStoppedWhileWorking(previous, next)) {
     return { title: `Task stopped and needs you: ${next.title}`, body: next.readinessNote ?? next.failureReason ?? "Open Agent Fleet to see why." };
   }
   if (hasPullRequestToMerge(next) && !hasPullRequestToMerge(previous)) {

@@ -94,6 +94,8 @@ const deps: OrchestratorDependencies = {
     createPullRequest: async () => "https://fake.invalid/pr/9",
     enableAutoMerge: async () => undefined,
     pullRequestState: async () => "OPEN",
+    ensureRemoteBranch: async () => undefined,
+    mergeIntoBranch: async () => undefined,
     pullRequestDetails: async (_repoPath, prUrl) => {
       const details = pullRequests[prUrl];
       if (!details) throw new Error(`unknown PR ${prUrl}`);

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
+import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
 import { Markdown } from "./Markdown";
 import { StatusBadge } from "./StatusBadge";
 import { TaskStageBadge } from "./TasksView";
@@ -7,8 +8,10 @@ import { ROLE_LABELS } from "./TeamView";
 
 interface TaskDetailProps {
   task: Task;
+  tasks: readonly Task[];
   projects: readonly Project[];
   runs: readonly Run[];
+  onSelectTask: (taskId: string) => void;
   onLoadDocuments: (taskId: string) => Promise<TaskDocuments | null>;
   onApprove: (taskId: string) => Promise<void>;
   onReject: (taskId: string) => Promise<void>;
@@ -21,6 +24,49 @@ interface TaskDetailProps {
   onClose: () => void;
 }
 
+interface FeatureLinksProps {
+  task: Task;
+  tasks: readonly Task[];
+  onSelectTask: (taskId: string) => void;
+}
+
+function FeatureLinks({ task, tasks, onSelectTask }: FeatureLinksProps) {
+  const parent = parentOf(task, tasks);
+  if (parent) {
+    return (
+      <p className="feature-link" data-testid="task-parent">
+        Part of{" "}
+        <button type="button" className="link" onClick={() => onSelectTask(parent.id)}>
+          {parent.title}
+        </button>{" "}
+        · merges into <code>{parent.integrationBranch}</code>, no pull request of its own
+      </p>
+    );
+  }
+  if (!task.integrationBranch) return null;
+  const children = subTasksOf(task, tasks);
+  const { merged, total } = featureProgress(task, tasks);
+  return (
+    <section className="feature-parts" data-testid="task-subtasks">
+      <h3 className="section-title">
+        Feature parts · {merged}/{total} merged into <code>{task.integrationBranch}</code>
+      </h3>
+      <p className="muted">Each part merges into this branch when its review is clear. When all are merged, this task checks and deep-reviews the whole branch, then opens one pull request.</p>
+      <ul className="feature-part-list">
+        {children.map((child) => (
+          <li key={child.id}>
+            <button type="button" className="feature-part" onClick={() => onSelectTask(child.id)}>
+              <TaskStageBadge stage={child.stage} />
+              <span className="clamp-1">{child.title}</span>
+              {child.landings[0] && <code className="muted clamp-1">{child.landings[0].branch}</code>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 
 function describeGoal(run: Run): string {
@@ -30,7 +76,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, projects, runs, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onHold, onDelete, onRequestChanges, onSelectRun, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onHold, onDelete, onRequestChanges, onSelectRun, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -84,6 +130,7 @@ export function TaskDetail(props: TaskDetailProps) {
           </a>
         </p>
       )}
+      <FeatureLinks task={task} tasks={tasks} onSelectTask={onSelectTask} />
       {task.description && <Markdown text={task.description} testId="task-description" />}
       {task.failureReason && <p className="failure">{task.failureReason}</p>}
       <p className="muted" data-testid="task-meta">

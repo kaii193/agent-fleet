@@ -481,8 +481,10 @@ export function App() {
           {selectedTask && (
             <TaskDetail
               task={selectedTask}
+              tasks={state.tasks}
               projects={state.projects}
               runs={state.runs}
+              onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
               onLoadDocuments={loadTaskDocuments}
               onApprove={approveTask}
               onReject={rejectTask}

@@ -1,6 +1,7 @@
 import { useState, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
+import { featureProgress } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -79,6 +80,7 @@ function describeProgress(task: Task): string | null {
   if (task.stage === "developing" && task.repoOrder.length > 1) return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
   if (task.stage === "failed") return task.failureReason ?? "Failed";
   if (task.stage === "planning" && task.planRunIds.length > 1) return `Re-planning (round ${task.planRunIds.length})`;
+  if (task.stage === "done" && task.parentId) return "Merged into the feature branch";
   const openPullRequest = task.landings.find((landing) => landing.state === "open");
   if (task.stage === "done" && openPullRequest) return "PR open, waiting for a merge";
   return null;
@@ -96,6 +98,8 @@ export function TaskStageBadge({ stage }: { stage: TaskStage }) {
 interface TaskCardProps {
   task: Task;
   repositoryName: string;
+  feature: string | null;
+  partOf: string | null;
   waitsFor: readonly string[];
   workingAgents: readonly ActiveAgent[];
   showsStage: boolean;
@@ -106,7 +110,7 @@ interface TaskCardProps {
   onDragEnd: () => void;
 }
 
-function TaskCard({ task, repositoryName, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
+function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
   const progress = describeProgress(task);
   const { text, reference } = splitTitle(task.title);
   return (
@@ -121,6 +125,7 @@ function TaskCard({ task, repositoryName, waitsFor, workingAgents, showsStage, i
       onClick={onSelect}
     >
       <span className="task-card-chips">
+        {task.integrationBranch && <span className="chip feature">Feature</span>}
         <span className={`chip priority-${task.priority}`}>{task.priority}</span>
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
         {showsStage && task.stage !== "backlog" && <TaskStageBadge stage={task.stage} />}
@@ -133,7 +138,13 @@ function TaskCard({ task, repositoryName, waitsFor, workingAgents, showsStage, i
         {text}
       </strong>
       {progress && <span className={task.stage === "failed" || task.stage === "needs-input" || isParked(task) ? "task-card-note attention clamp-3" : "task-card-note clamp-2"}>{progress}</span>}
-      {waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
+      {feature && (
+        <span className="task-card-branch" data-testid="feature-progress">
+          <code>{task.integrationBranch}</code> · {feature}
+        </span>
+      )}
+      {partOf && <span className="task-card-note part-of">Part of {partOf}</span>}
+      {!feature && waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
       {workingAgents.length > 0 && (
         <span className="task-card-agents">
           {workingAgents.map((agent) => (
@@ -157,6 +168,11 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
       .map((dependencyId) => byId.get(dependencyId))
       .filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done")
       .map((dependency) => shortName(dependency.title));
+
+  const describeFeature = (parent: Task) => {
+    const { merged, total } = featureProgress(parent, tasks);
+    return `${merged}/${total} parts merged`;
+  };
 
   const beginDrag = (event: DragEvent<HTMLButtonElement>, task: Task) => {
     event.dataTransfer.setData(DRAG_TYPE, task.id);
@@ -207,6 +223,8 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
                   key={task.id}
                   task={task}
                   repositoryName={projectName(task.homeProjectId)}
+                  feature={task.integrationBranch ? describeFeature(task) : null}
+                  partOf={task.parentId ? shortName(byId.get(task.parentId)?.title ?? "a feature") : null}
                   waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
                   workingAgents={activeAgentsByTask.get(task.id) ?? []}
                   showsStage={lane.stages.length > 1}

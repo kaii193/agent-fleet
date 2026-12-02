@@ -99,3 +99,25 @@ FAIL
 ```
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## UI: parent tasks on the board and in the task modal
+
+**Criteria:**
+1. A parent card shows a `Feature` chip, its integration branch and "x/y parts merged". It does not show a long "After …" list.
+2. A sub-task card shows "Part of <feature>". When done, it reads "Merged into the feature branch", never "PR open".
+3. The parent's modal lists every part with its stage and branch, and each part opens on click.
+4. A sub-task's modal links back to its parent and names the branch it merges into.
+
+**Result** (a read-only check against the real daemon after `pnpm -s build`):
+
+```
+{"features":["feat/findy-memory · 2/9 parts merged"],"partOf":9}
+Feature parts · 2/9 merged into feat/findy-memory
+Done    Worker bộ nhớ có mốc còn sống… feat/worker-bo-nho-co-moc-con-song-log-giam-s-0772fef2
+On hold Khách hỏi Findy nhớ gì và bảo Findy quên ngay trong chat
+…
+```
+
+The screenshots match all four criteria. The sub-task modal shows "Part of Findy nhớ khách… · merges into feat/findy-memory, no pull request of its own".
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.

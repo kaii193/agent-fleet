@@ -94,6 +94,7 @@ const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const PROOF_FILE = "proof.md";
 const PR_BODY_FILE = "pr-body.md";
+const SUB_TASK_WORKFLOW_RISK: TaskRisk = "medium";
 const BRANCH_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const PARENT_OPEN_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "checking"]);
 const ISSUE_REFERENCE_PATTERN = /(?:^|[^\w&])#(\d+)\b|github\.com\/[\w.-]+\/[\w.-]+\/issues\/(\d+)/g;
@@ -444,9 +445,12 @@ export class TaskCoordinator {
 
   private async begin(taskId: string, risk: TaskRisk): Promise<void> {
     const task = this.requireTask(taskId);
-    const workflow = this.host.workflowFor(task, risk);
-    const steps = task.integrationBranch ? workflow.steps.filter((step) => step.role !== "plan") : workflow.steps;
-    this.update(taskId, { risk, workflowName: workflow.name, steps: steps.map((step) => ({ ...step })), stepIndex: 0 });
+    const isSubTask = task.parentId !== null && task.mode.kind === "auto";
+    const workflow = this.host.workflowFor(task, isSubTask ? SUB_TASK_WORKFLOW_RISK : risk);
+    const skipsPlanning = task.integrationBranch !== null || task.parentId !== null;
+    const steps = skipsPlanning ? workflow.steps.filter((step) => step.role !== "plan") : workflow.steps;
+    const workflowName = isSubTask ? `${workflow.name}, no plan (feature part)` : workflow.name;
+    this.update(taskId, { risk, workflowName, steps: steps.map((step) => ({ ...step })), stepIndex: 0 });
     await this.startStep(taskId);
   }
 

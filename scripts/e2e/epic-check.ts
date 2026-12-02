@@ -47,9 +47,11 @@ const agents: AgentProfile[] = [
   { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "planner", name: "Planner", role: "plan", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "deep", name: "Deep reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "reviewer", name: "Reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
 ];
 const workflows: Workflow[] = [
   { id: "quick", name: "Quick", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }] },
+  { id: "standard", name: "Standard", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
   { id: "high-risk", name: "High risk", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "deep", waitForApproval: false }] },
 ];
 
@@ -135,7 +137,7 @@ const draft = { homeProjectId: "p1", goal: null, mode: { kind: "auto" as const }
 const parent = await orchestrator.createTask({ ...draft, title: "Calc operations", description: "Integrate the calc operations and check them together.", risk: "high", dependsOn: [], integrationBranch: INTEGRATION_BRANCH });
 const multiply = await orchestrator.createTask({ ...draft, title: "Add multiply", description: "x", risk: "low", dependsOn: [], parentId: parent.id });
 const square = await orchestrator.createTask({ ...draft, title: "Add square", description: "x", risk: "low", dependsOn: [multiply.id], parentId: parent.id });
-const negate = await orchestrator.createTask({ ...draft, title: "Add negate", description: "x", risk: "low", dependsOn: [], parentId: parent.id });
+const negate = await orchestrator.createTask({ ...draft, title: "Add negate", description: "x", risk: "high", dependsOn: [], parentId: parent.id });
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
@@ -188,7 +190,9 @@ check("each sub-task appears as its own merge commit on the integration branch",
 check("integration branch holds all three sub-tasks' files", ["add-multiply.txt", "add-square.txt", "add-negate.txt"].every((name) => integrationFiles.includes(name)), integrationFiles.join(","));
 const squareRun = runsSeen.find((run) => run.role === "dev" && run.title === "Add square");
 check("a dependent sub-task starts from the integration branch with the earlier sub-task's work", Boolean(squareRun?.files.includes("add-multiply.txt")), JSON.stringify(squareRun?.files));
-check("the parent skipped the plan step", !runsSeen.some((run) => run.role === "plan"), JSON.stringify(byId(parent.id).steps.map((step) => step.role)));
+check("nobody planned: neither the parent nor any part", !runsSeen.some((run) => run.role === "plan"), JSON.stringify(byId(parent.id).steps.map((step) => step.role)));
+check("a high-risk part runs develop then the regular reviewer, without planning", JSON.stringify(byId(negate.id).steps.map((step) => `${step.role}:${step.agentId}`)) === JSON.stringify(["dev:dev", "review:reviewer"]), JSON.stringify(byId(negate.id).steps));
+check("the parent keeps the deep reviewer", byId(parent.id).steps.some((step) => step.role === "review" && step.agentId === "deep"), JSON.stringify(byId(parent.id).steps));
 const parentDev = runsSeen.find((run) => run.role === "dev" && run.title === "Calc operations");
 check("the parent's dev run sees every sub-task's work", ["add-multiply.txt", "add-negate.txt", "add-square.txt"].every((name) => parentDev?.files.includes(name)), JSON.stringify(parentDev?.files));
 check("the parent was deep-reviewed before landing", runsSeen.some((run) => run.role === "review" && run.title === "Calc operations"));

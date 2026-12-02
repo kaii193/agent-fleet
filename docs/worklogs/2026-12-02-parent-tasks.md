@@ -157,3 +157,20 @@ feature filter list rows: 10
 The screenshots of the board and the filtered list match criteria 1–4.
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## Follow-up: feature parts skip planning and use the regular reviewer
+
+**Why.** Every part of a feature was planned on its own, by the Architect for high risk or the Planner for medium, both on Opus. The description Desktop writes is already plan-shaped: end state, constraints, "Done when", and a pytest goal. The parent deep-reviews the whole branch before the single pull request.
+
+**Change.** A part whose mode is `auto` runs the medium-risk workflow (Standard) with the plan step removed. That means develop with its goal loop, then the regular Reviewer. Its own risk label is kept for display, and the workflow name says "no plan (feature part)". The parent is unchanged: develop on the whole branch, then the Deep reviewer.
+
+**Check.** `node scripts/e2e/epic-check.ts`. One part is now high risk, and the fake team has a regular Reviewer:
+
+```
+PASS nobody planned: neither the parent nor any part — ["dev","review"]
+PASS a high-risk part runs develop then the regular reviewer, without planning — [{"role":"dev","agentId":"dev",…},{"role":"review","agentId":"reviewer",…}]
+PASS the parent keeps the deep reviewer — [{"role":"dev",…},{"role":"review","agentId":"deep",…}]
+17/17 checks passed
+```
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, restart-resume-check PASS.

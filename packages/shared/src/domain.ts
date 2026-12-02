@@ -96,6 +96,7 @@ export interface Task {
   diagnosisCount: number;
   diagnosisNote: string | null;
   isUnclear: boolean;
+  failureKind: FailureKind | null;
   recovery: TaskRecovery | null;
   mode: TaskMode;
   checkRunId: string | null;
@@ -156,6 +157,8 @@ export interface RepositorySettings {
   allowedTargetBranches: string[];
   mergeMethod: MergeMethod;
 }
+
+export type FailureKind = "code" | "conflict" | "environment" | "permission" | "spec";
 
 export interface TaskRecovery {
   kind: "goal" | "review" | "landing";

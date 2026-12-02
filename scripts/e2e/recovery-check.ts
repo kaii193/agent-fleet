@@ -70,8 +70,9 @@ function act(role: string, title: string, text: string, worktree: string): strin
   if (role === "diagnose") {
     const diagnosisPath = /Write your report to exactly (.+?\.md):/.exec(text)?.[1] ?? "";
     const evidence = /without the task's changes: (\S+)/.exec(text)?.[1] ?? "";
-    const verdict = text.includes("left conflict markers in:") ? "conflict" : title.includes("environment") ? "environment" : "code";
-    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\nDiagnosis: ${verdict}\n`);
+    const verdict = text.includes("left conflict markers in:") ? "conflict" : title.includes("environment") ? "environment" : title.includes("permission") ? "permission" : "code";
+    const needed = verdict === "environment" ? "start the local database" : verdict === "permission" ? "allow the command `make migrate`" : "nothing";
+    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\nNeeded: ${needed}\nDiagnosis: ${verdict}\n`);
     return "done";
   }
   if (role === "review") {
@@ -88,6 +89,10 @@ function act(role: string, title: string, text: string, worktree: string): strin
     writeFileSync(join(worktree, "feature.txt"), "feature\n");
     writeFileSync(join(worktree, "broken.flag"), "x\n");
     return "Goal: not met — the check exits 1";
+  }
+  if (title === "Needs permission") {
+    writeFileSync(join(worktree, "migration.sql"), "select 1;" + "\n");
+    return "Goal: not met — the migration command is not allowed";
   }
   if (title === "Needs environment") {
     writeFileSync(join(worktree, "env-feature.txt"), "feature\n");
@@ -172,17 +177,18 @@ const draft = { homeProjectId: "p1", mode: { kind: "auto" as const }, targetBran
 const goal = { condition: "the check passes", rounds: 2 };
 const codeBug = await orchestrator.createTask({ ...draft, title: "Code bug", description: "x", risk: "low", goal });
 const environment = await orchestrator.createTask({ ...draft, title: "Needs environment", description: "x", risk: "low", goal });
+const permission = await orchestrator.createTask({ ...draft, title: "Needs permission", description: "x", risk: "low", goal });
 const feature = await orchestrator.createTask({ ...draft, title: "Conflicting feature", description: "x", risk: "high", goal: null, integrationBranch: "feat/conflicting" });
 const partOne = await orchestrator.createTask({ ...draft, title: "Part one", description: "x", risk: "low", goal: null, parentId: feature.id });
 const partTwo = await orchestrator.createTask({ ...draft, title: "Part two", description: "x", risk: "low", goal: null, parentId: feature.id });
-await orchestrator.startTasks([codeBug.id, environment.id, feature.id, partOne.id, partTwo.id]);
+await orchestrator.startTasks([codeBug.id, environment.id, permission.id, feature.id, partOne.id, partTwo.id]);
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
   if (!task) throw new Error(`task ${id} vanished`);
   return task;
 };
-const names: Record<string, string> = { [codeBug.id]: "code", [environment.id]: "environment", [feature.id]: "feature", [partOne.id]: "part one", [partTwo.id]: "part two" };
+const names: Record<string, string> = { [codeBug.id]: "code", [environment.id]: "environment", [permission.id]: "permission", [feature.id]: "feature", [partOne.id]: "part one", [partTwo.id]: "part two" };
 const lastSeen: Record<string, string> = {};
 const deadline = Date.now() + DEADLINE_MS;
 while (Date.now() < deadline) {
@@ -194,7 +200,7 @@ while (Date.now() < deadline) {
     lastSeen[id] = marker;
   }
   const isSettled = (id: string) => ["done", "on-hold", "failed"].includes(byId(id).stage) && !byId(id).recovery;
-  if ([codeBug.id, environment.id, feature.id].every(isSettled) && byId(feature.id).landings.length > 0) break;
+  if ([codeBug.id, environment.id, permission.id, feature.id].every(isSettled) && byId(feature.id).landings.length > 0) break;
   await sleep(300);
 }
 
@@ -202,11 +208,13 @@ const evidence = readFileSync(join(WORK, "tasks", codeBug.id, "check-evidence.md
 check("the evidence compares the worktree with the base commit", /task's worktree[\s\S]*failed \(exit 1\)[\s\S]*base commit[\s\S]*passed/.test(evidence));
 check("a code failure is diagnosed, fixed with a new approach and lands", byId(codeBug.id).stage === "done" && byId(codeBug.id).diagnosisCount === 1 && runsSeen.some((run) => run.title === "Code bug" && run.isRecovery), `${byId(codeBug.id).stage} diag=${byId(codeBug.id).diagnosisCount}`);
 const environmentTask = byId(environment.id);
-check("an environment failure goes to Stopped for an automatic retry, with the diagnosis and no extra dev round", environmentTask.stage === "failed" && environmentTask.isRetryable && (environmentTask.failureReason ?? "").includes("Diagnosis: environment") && runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length === 1, `${environmentTask.stage} devRuns=${runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length} retryable=${environmentTask.isRetryable} note=${JSON.stringify(environmentTask.failureReason?.slice(0, 120))}`);
+check("an environment failure goes to Stopped for an automatic retry, with the diagnosis and no extra dev round", environmentTask.stage === "failed" && environmentTask.isRetryable && environmentTask.failureKind === "environment" && (environmentTask.failureReason ?? "").includes("Needed: start the local database") && runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length === 1, `${environmentTask.stage} devRuns=${runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length} retryable=${environmentTask.isRetryable} note=${JSON.stringify(environmentTask.failureReason?.slice(0, 120))}`);
 const conflicted = [partOne.id, partTwo.id].map(byId).find((part) => part.diagnosisCount > 0);
 check("a merge conflict into the feature branch is diagnosed and resolved", Boolean(conflicted) && [partOne.id, partTwo.id].every((id) => byId(id).stage === "done"), conflicted ? names[conflicted.id] : "no part needed a diagnosis");
 const shared = git(REPO, "show", "origin/feat/conflicting:shared.txt");
 check("the feature branch keeps both sides of the conflict", shared.includes("one") && shared.includes("two"), JSON.stringify(shared));
+const permissionTask = byId(permission.id);
+check("a missing permission stops for a person, names the command and is not retried", permissionTask.stage === "failed" && !permissionTask.isRetryable && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Only a person can fix this"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
 check("no task was moved to On hold by the system", orchestrator.listTasks().every((task) => task.stage !== "on-hold" || task.isHeld === false), orchestrator.listTasks().filter((task) => task.stage === "on-hold").map((task) => task.title).join(", "));
 check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
 

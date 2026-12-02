@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -105,8 +105,18 @@ const DIAGNOSIS_FILE = "diagnosis.md";
 const CHECK_EVIDENCE_FILE = "check-evidence.md";
 const MAX_DIAGNOSES = 2;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
-const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|spec)\b/im;
-const FIXABLE_DIAGNOSES: ReadonlySet<string> = new Set(["code", "conflict"]);
+const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|permission|spec)\b/im;
+const NEEDED_PATTERN = /^\s*\**Needed:\**\s*(.+)$/im;
+const FIXABLE_DIAGNOSES: ReadonlySet<FailureKind> = new Set(["code", "conflict"]);
+const PERSON_ONLY_KINDS: ReadonlySet<FailureKind> = new Set(["permission", "spec"]);
+const FAILURE_RULES = [
+  "Classify with exactly these rules:",
+  "- code: the task's own code or tests are wrong, and a developer with the tools listed for this repository can fix them.",
+  "- conflict: merge conflict markers are left to resolve.",
+  "- environment: a real service, data or setting the checks need is missing or unreachable on this machine (database, Redis, LLM gateway, docker, network, files outside the repository). A check that passes only against fake services, mocks of real infrastructure or a simulated environment does not count as done; when only a simulation passes, the verdict is environment.",
+  "- permission: the work needs a command or tool the developer is not allowed to run. Name the exact command.",
+  "- spec: the task asks for something contradictory, impossible or undecidable from the code. Name the conflicting requirements.",
+].join("\n");
 const DEFAULT_GOAL_ROUNDS = 4;
 const MAX_AUTOMATIC_RETRIES = 3;
 const RETRY_DELAY_MS = 15 * 60 * 1000;
@@ -136,6 +146,7 @@ const FRESH_PROGRESS = {
   diagnosisNote: null,
   recovery: null,
   isUnclear: false,
+  failureKind: null,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
@@ -183,7 +194,7 @@ function summarizeDiagnosis(report: string): string {
   const lines = report
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line));
+    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line) && !NEEDED_PATTERN.test(line));
   const text = lines.join(" ");
   return text.length <= DIAGNOSIS_SUMMARY_LENGTH ? text : `${text.slice(0, DIAGNOSIS_SUMMARY_LENGTH)}…`;
 }
@@ -332,7 +343,7 @@ export class TaskCoordinator {
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
-      if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null });
+      if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, isRetryable: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
@@ -897,7 +908,8 @@ export class TaskCoordinator {
       task.diagnosisNote ? `An earlier diagnosis said: ${task.diagnosisNote}. Its approach did not work; find a different one.` : "",
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
       `Write your report to exactly ${diagnosisPath}: the root cause with evidence (file and line, output lines), then a "## Next approach" section with a concrete plan the developer has not tried. Never include secret values.`,
-      "The last line must be exactly one of: `Diagnosis: code` (the task's code or tests are wrong and a developer can fix them), `Diagnosis: conflict` (conflict markers to resolve), `Diagnosis: environment` (setup, data, services or failures that exist without this task), `Diagnosis: spec` (the task asks for something contradictory or impossible).",
+      FAILURE_RULES,
+      "End the report with exactly two lines: `Needed: <exactly what a person must do, or nothing for code and conflict>` and then `Diagnosis: code|conflict|environment|permission|spec`.",
       "Do not change any code. You run unattended: never ask questions.",
     ]
       .filter(Boolean)
@@ -913,12 +925,14 @@ export class TaskCoordinator {
     await this.host.removeRunWorktree(run.id);
     const diagnosisPath = join(this.taskDirectory(taskId), DIAGNOSIS_FILE);
     const report = (await readOptional(diagnosisPath)) ?? "";
-    const diagnosis = DIAGNOSIS_PATTERN.exec(report)?.[1]?.toLowerCase() ?? null;
+    const diagnosis = (DIAGNOSIS_PATTERN.exec(report)?.[1]?.toLowerCase() ?? null) as FailureKind | null;
+    const needed = NEEDED_PATTERN.exec(report)?.[1]?.trim() ?? "";
     const summary = summarizeDiagnosis(report);
-    this.update(taskId, { diagnosisNote: summary || null });
+    this.update(taskId, { diagnosisNote: summary || null, failureKind: diagnosis });
     if (run.status !== "succeeded" || !diagnosis || !FIXABLE_DIAGNOSES.has(diagnosis)) {
       this.update(taskId, { recovery: null });
-      this.stopForAutomaticFix(taskId, `${recovery.reason}\nDiagnosis: ${diagnosis ?? "none"}${summary ? ` — ${summary}` : ""} (report: ${diagnosisPath})`);
+      const neededLine = needed && !/^nothing\b/i.test(needed) ? `\nNeeded: ${needed}` : "";
+      this.stopForAutomaticFix(taskId, `${diagnosis ?? "undiagnosed"}: ${summary || recovery.reason}${neededLine}\n(report: ${diagnosisPath})`, diagnosis);
       return;
     }
     await this.startRecoveryRound(taskId, recovery, diagnosisPath);
@@ -1107,10 +1121,11 @@ export class TaskCoordinator {
     this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false });
   }
 
-  private stopForAutomaticFix(taskId: string, reason: string): void {
-    const canRetry = this.requireTask(taskId).retryCount < MAX_AUTOMATIC_RETRIES;
-    const failureReason = canRetry ? reason : `${reason}\nGave up after ${MAX_AUTOMATIC_RETRIES} automatic retries; it needs a person.`;
-    this.update(taskId, { stage: "failed", checkRunId: null, failureReason, isRetryable: canRetry, recovery: null });
+  private stopForAutomaticFix(taskId: string, reason: string, kind: FailureKind | null = null): void {
+    const isPersonOnly = kind !== null && PERSON_ONLY_KINDS.has(kind);
+    const canRetry = !isPersonOnly && this.requireTask(taskId).retryCount < MAX_AUTOMATIC_RETRIES;
+    const ending = isPersonOnly ? "\nOnly a person can fix this; start the task again once it is done." : canRetry ? "" : `\nGave up after ${MAX_AUTOMATIC_RETRIES} automatic retries; it needs a person.`;
+    this.update(taskId, { stage: "failed", checkRunId: null, failureReason: `${reason}${ending}`, isRetryable: canRetry, recovery: null, failureKind: kind });
   }
 
   private async resumeCurrentStep(taskId: string): Promise<void> {
@@ -1166,7 +1181,7 @@ export class TaskCoordinator {
       .map((task) => {
         const attempt = task.retryCount + 1;
         const restingStage = task.isHeld ? "on-hold" : "backlog";
-        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, isRetryable: false, diagnosisCount: 0, recovery: null });
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null });
         else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });

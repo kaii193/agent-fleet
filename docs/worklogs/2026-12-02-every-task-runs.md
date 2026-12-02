@@ -95,3 +95,27 @@ Not verified end to end: no login has happened since. The next login, or a manua
   Throughout, the dependent task stays in backlog, and the task a person stopped stays failed and not retryable.
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 24/24, restart-resume-check PASS.
+
+## Clear rules for why a task could not fix itself
+
+**User rule.** "phải đặt rule rõ ràng giống như lúc chạy môi trường test xong ko được vì giả lập thì ko tính" — the reason a task stops must come from a fixed list, with explicit rules, the same way "a simulated environment does not count".
+
+| Kind | Rule given to the diagnosis | What the system does |
+|---|---|---|
+| code | the task's own code or tests are wrong, and the developer can fix them with its tools | recovery round with a new approach |
+| conflict | merge conflict markers to resolve | recovery round resolves them |
+| environment | a real service, data or setting is missing or unreachable. **A check that passes only against fakes, mocks or a simulated environment does not count as done: it is environment.** | Stopped, retried automatically after 15 minutes (3 times at most) |
+| permission | the work needs a command the developer may not run; the exact command must be named | Stopped, **not retried**, "Only a person can fix this" |
+| spec | the task is contradictory, impossible or undecidable from the code; the conflicting requirements must be named | Stopped, **not retried** |
+
+The diagnosis must end with `Needed: <what a person must do, or nothing>` and `Diagnosis: <kind>`. The task stores `failureKind`. Its failure reason reads `<kind>: <root cause>` plus `Needed: …`, and the Stopped card shows "Needs you · <kind>".
+
+**Check.** `node scripts/e2e/recovery-check.ts`, with a new "Needs permission" task:
+
+```
+PASS an environment failure goes to Stopped for an automatic retry … retryable=true note="environment: … Needed: start the local database"
+PASS a missing permission stops for a person, names the command and is not retried — "permission: … Needed: allow the command `make migrate` …"
+8/8 checks passed
+```
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 24/24, restart-resume-check PASS.

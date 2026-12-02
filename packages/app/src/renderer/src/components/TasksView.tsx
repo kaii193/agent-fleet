@@ -32,6 +32,14 @@ export const LANES: readonly Lane[] = [
   { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], hint: "Ran into a problem. \"Fixes itself\" starts again on its own; \"Needs you\" waits for you.", order: "recent" },
 ];
 
+const FAILURE_KIND_LABELS: Record<NonNullable<Task["failureKind"]>, string> = {
+  code: "code still failing",
+  conflict: "merge conflict",
+  environment: "environment",
+  permission: "needs a permission",
+  spec: "task needs a decision",
+};
+
 const DRAG_TYPE = "application/x-agent-fleet-task";
 const DROP_TARGETS: Partial<Record<TaskStage, { lane: LaneKey; move: "start" | "hold" }>> = {
   "on-hold": { lane: "queued", move: "start" },
@@ -138,7 +146,7 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
             Fixes itself · retry {task.retryCount + 1}/3
           </span>
         )}
-        {task.stage === "failed" && !task.isRetryable && <span className="chip blocked">Needs you</span>}
+        {task.stage === "failed" && !task.isRetryable && <span className="chip blocked">Needs you{task.failureKind ? ` · ${FAILURE_KIND_LABELS[task.failureKind]}` : ""}</span>}
         {reference && <span className="chip reference">{reference}</span>}
       </span>
       <strong className="task-card-title" title={task.title}>

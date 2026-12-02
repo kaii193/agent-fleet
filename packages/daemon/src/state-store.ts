@@ -108,6 +108,7 @@ const taskSchema = z.object({
   integrationBranch: z.string().nullable().default(null),
   diagnosisCount: z.number().int().min(0).default(0),
   isUnclear: z.boolean().default(false),
+  failureKind: z.enum(["code", "conflict", "environment", "permission", "spec"]).nullable().default(null),
   diagnosisNote: z.string().nullable().default(null),
   recovery: z.object({ kind: z.enum(["goal", "review", "landing"]), reason: z.string(), runId: z.string().nullable() }).nullable().default(null),
   landings: z

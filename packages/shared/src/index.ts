@@ -25,6 +25,7 @@ export type {
   TaskGoal,
   TaskLanding,
   TaskRecovery,
+  FailureKind,
   TaskMode,
   TaskPriority,
   TaskRisk,

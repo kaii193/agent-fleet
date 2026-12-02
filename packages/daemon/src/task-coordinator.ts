@@ -326,7 +326,7 @@ export class TaskCoordinator {
     }
     const members = [...group].map((taskId) => this.requireStage(taskId, "backlog"));
     const missing = this.listTasks()
-      .filter((candidate) => candidate.stage === "backlog" && !group.has(candidate.id) && candidate.dependsOn.some((dependencyId) => group.has(dependencyId)))
+      .filter((candidate) => candidate.stage === "backlog" && !candidate.integrationBranch && !group.has(candidate.id) && candidate.dependsOn.some((dependencyId) => group.has(dependencyId)))
       .map((candidate) => candidate.id);
     if (missing.length > 0) throw new TaskError(`Put these on hold too, because they depend on the tasks: ${this.titlesOf(missing)}`);
     const held = members.map((task) => this.update(task.id, { stage: "on-hold", isHeld: true }));
@@ -984,7 +984,7 @@ export class TaskCoordinator {
   }
 
   private holdQueuedDependents(taskId: string): void {
-    const dependents = this.listTasks().filter((task) => task.dependsOn.includes(taskId) && (task.stage === "backlog" || task.stage === "checking") && !task.isHeld);
+    const dependents = this.listTasks().filter((task) => !task.integrationBranch && task.dependsOn.includes(taskId) && (task.stage === "backlog" || task.stage === "checking") && !task.isHeld);
     for (const dependent of dependents) {
       this.update(dependent.id, dependent.stage === "backlog" ? { stage: "on-hold", isHeld: true } : { isHeld: true });
       this.holdQueuedDependents(dependent.id);

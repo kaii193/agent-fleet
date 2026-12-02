@@ -23,5 +23,5 @@ export function startGroupFor(tasks: readonly Task[], taskId: string): Task[] {
 }
 
 export function holdGroupFor(tasks: readonly Task[], taskId: string): Task[] {
-  return collect(tasks, taskId, (task) => tasks.filter((candidate) => candidate.stage === "backlog" && candidate.dependsOn.includes(task.id)));
+  return collect(tasks, taskId, (task) => tasks.filter((candidate) => candidate.stage === "backlog" && !candidate.integrationBranch && candidate.dependsOn.includes(task.id)));
 }

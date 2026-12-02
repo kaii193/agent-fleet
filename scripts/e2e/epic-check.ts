@@ -158,11 +158,17 @@ const heldFeature = await orchestrator.createTask({ ...draft, title: "Held featu
 const heldPart = await orchestrator.createTask({ ...draft, title: "Part of a held feature", description: "x", risk: "low", dependsOn: [], parentId: heldFeature.id });
 const pausedFeature = await orchestrator.createTask({ ...draft, title: "Paused feature", description: "x", risk: "high", dependsOn: [], integrationBranch: "feat/paused-feature" });
 const pausedPart = await orchestrator.createTask({ ...draft, title: "Part waiting on multiply", description: "x", risk: "low", dependsOn: [multiply.id], parentId: pausedFeature.id });
+const sharedFeature = await orchestrator.createTask({ ...draft, title: "Shared feature", description: "x", risk: "high", dependsOn: [], integrationBranch: "feat/shared-feature" });
+const pausedAlone = await orchestrator.createTask({ ...draft, title: "Part paused on its own", description: "x", risk: "low", dependsOn: [multiply.id], parentId: sharedFeature.id });
+const keepsGoing = await orchestrator.createTask({ ...draft, title: "Part that keeps going", description: "x", risk: "low", dependsOn: [multiply.id], parentId: sharedFeature.id });
 const standalone = await orchestrator.createTask({ ...draft, title: "Standalone fix", description: "x", risk: "low", dependsOn: [] });
 await orchestrator.startTasks([parent.id, multiply.id, square.id, negate.id, standalone.id]);
 await orchestrator.startTasks([heldPart.id]);
 await orchestrator.startTasks([pausedFeature.id, pausedPart.id]);
 await orchestrator.holdTasks([pausedFeature.id]);
+await orchestrator.startTasks([sharedFeature.id, pausedAlone.id, keepsGoing.id]);
+await orchestrator.holdTasks([pausedAlone.id]);
+check("holding one part leaves its feature and the other parts queued", byId(pausedAlone.id).stage === "on-hold" && byId(sharedFeature.id).stage === "backlog" && !byId(sharedFeature.id).isHeld && byId(keepsGoing.id).stage === "backlog", `part=${byId(pausedAlone.id).stage} feature=${byId(sharedFeature.id).stage} other=${byId(keepsGoing.id).stage}`);
 check("holding a feature also holds its queued parts", byId(pausedPart.id).stage === "on-hold" && byId(pausedPart.id).isHeld, `${byId(pausedPart.id).stage} held=${byId(pausedPart.id).isHeld}`);
 orchestrator.pumpTasks();
 

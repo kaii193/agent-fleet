@@ -2434,7 +2434,41 @@ button.skill-option:hover {
 }
 
 .task-card.in-feature {
-  border-left: 4px solid var(--feature-color);
+  border-left: 3px solid var(--feature-color);
+}
+
+.task-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-card-footer .task-card-repo {
+  flex: none;
+}
+
+.feature-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--feature-color);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.feature-name::before {
+  content: "";
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--feature-color);
 }
 
 .task-view-tools {

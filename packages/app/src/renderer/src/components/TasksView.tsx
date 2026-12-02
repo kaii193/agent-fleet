@@ -129,15 +129,10 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
     >
       <span className="task-card-chips">
         {task.integrationBranch && <span className="chip feature">Feature</span>}
-        {partOf && (
-          <span className="chip feature-tag" data-testid="feature-tag" title={`Part of ${partOf}`}>
-            {partOf}
-          </span>
-        )}
         <span className={`chip priority-${task.priority}`}>{task.priority}</span>
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
         {showsStage && task.stage !== "backlog" && <TaskStageBadge stage={task.stage} />}
-        {task.stage === "backlog" && <span className={task.isChecked ? "chip ready" : "chip"}>{task.isChecked ? "Ready" : "Not checked"}</span>}
+        {task.stage === "backlog" && !task.isChecked && <span className="chip">Not checked</span>}
         {task.stage === "on-hold" && task.isChecked && <span className="chip ready">Ready</span>}
         {isParked(task) && <span className="chip blocked">Blocked</span>}
         {reference && <span className="chip reference">{reference}</span>}
@@ -159,7 +154,14 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
           ))}
         </span>
       )}
-      <span className="task-card-repo">{repositoryName}</span>
+      <span className="task-card-footer">
+        <span className="task-card-repo">{repositoryName}</span>
+        {partOf && (
+          <span className="feature-name" data-testid="feature-tag" title={`Part of ${partOf}`}>
+            {partOf}
+          </span>
+        )}
+      </span>
     </button>
   );
 }

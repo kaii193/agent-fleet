@@ -78,3 +78,24 @@ pnpm -s test      -> Tests  138 passed (138)
 ```
 
 The first e2e run failed 8 of 15 checks. Two sub-tasks raced to create the integration branch, and the loser failed. That run is what led to the `ensureRemoteBranch` fix and to creating the branch when the parent is created.
+
+## Follow-up: a restart no longer spends a retry
+
+**Problem.** A daemon restart used to count an interrupted task as a failure. Task 9c433910 had already used its one retry during the usage-limit episode, so the restart parked it On hold, and its 7 dependents (the new parent among them) were held with it.
+
+**Fix.** `markInterruptedTasks` now puts the task back at the same step. It goes to Queued, or to On hold if it was held, with `isChecked` set and `retryCount` unchanged. This is the same path the usage-limit pause uses.
+
+**Check.** `node scripts/e2e/restart-resume-check.ts`, run with and without the fix:
+
+```
+with the fix:
+interrupted-dev -> stage=backlog retryCount=1 stepIndex=2 isChecked=true isHeld=false
+interrupted-held -> stage=on-hold retryCount=1 stepIndex=1
+PASS a restart puts interrupted tasks back at their step without spending a retry
+
+without the fix (task-coordinator.ts stashed):
+interrupted-dev -> stage=on-hold retryCount=1 stepIndex=2 isChecked=false isHeld=true
+FAIL
+```
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.

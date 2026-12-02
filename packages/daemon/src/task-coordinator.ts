@@ -203,7 +203,7 @@ export class TaskCoordinator {
       const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
         .filter((runId) => runId.length > 0)
         .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
-      if (isWaitingOnAgent && !hasActiveRun) this.failRetryably(task.id, "The daemon restarted while this task was in progress");
+      if (isWaitingOnAgent && !hasActiveRun) this.requeueAtCurrentStep(task.id);
     }
   }
 
@@ -986,7 +986,11 @@ export class TaskCoordinator {
       this.update(taskId, { stage: restingStage, checkRunId: null, isChecked: false });
       return;
     }
-    this.update(taskId, { stage: restingStage, isChecked: true });
+    this.requeueAtCurrentStep(taskId);
+  }
+
+  private requeueAtCurrentStep(taskId: string): void {
+    this.update(taskId, { stage: this.requireTask(taskId).isHeld ? "on-hold" : "backlog", isChecked: true });
   }
 
   private failRetryably(taskId: string, reason: string): void {

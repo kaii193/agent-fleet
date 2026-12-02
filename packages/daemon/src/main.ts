@@ -84,7 +84,7 @@ async function startDaemon(): Promise<void> {
     const stopping = orchestratorForShutdown?.stopAgentsForShutdown() ?? Promise.resolve(0);
     stopping
       .then((count) => {
-        if (count > 0) logger.info(`Stopped ${count} running agent(s); their tasks are retried after the restart`);
+        if (count > 0) logger.info(`Stopped ${count} running agent(s); their tasks continue from the same step after the restart`);
       })
       .catch((error: unknown) => logger.error("Stopping the running agents failed", error))
       .finally(() => {

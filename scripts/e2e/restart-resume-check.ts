@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Task } from "@agent-fleet/shared";
@@ -6,16 +6,13 @@ import { RunOrchestrator, type OrchestratorDependencies } from "../../packages/d
 import type { ClaudeRunExit, ClaudeRunHandle } from "../../packages/daemon/src/run-executor.ts";
 import type { PullRequestDetails } from "../../packages/daemon/src/task-landing.ts";
 
-const MS_PER_MINUTE = 60_000;
 const MS_PER_HOUR = 3_600_000;
 const START = Date.parse("2026-12-01T08:00:00.000Z");
 const REPO_PATH = "C:/repos/demo";
-const work = mkdtempSync(join(tmpdir(), "agent-fleet-sweep-check-"));
+const work = mkdtempSync(join(tmpdir(), "agent-fleet-restart-resume-check-"));
 const reportsDir = join(work, "sweeps");
 let nowMs = START;
 let idCounter = 0;
-const log = (...parts: unknown[]) => console.log(`[clock ${new Date(nowMs).toISOString().slice(11, 16)}]`, ...parts);
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 const pullRequests: Record<string, PullRequestDetails> = {
   "https://fake.invalid/pr/1": { createdAt: new Date(START - 30 * MS_PER_HOUR).toISOString(), checks: "passing" },
@@ -31,10 +28,6 @@ function seedTask(id: string, title: string, patch: Partial<Task>): Task {
     landings: [], targetBranch: null, planRunIds: [], planPath: null, repoOrder: [], devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0,
     revisionNote: null, failureReason: null, isRetryable: false, retryCount: 0, isChecked: false, isHeld: false, parentId: null, integrationBranch: null, createdAt: at, updatedAt: at, ...patch,
   };
-}
-
-function openLanding(prUrl: string): Task["landings"][number] {
-  return { projectId: "p1", branch: "feat/x", prUrl, autoMerge: false, state: "open", note: "Waiting for a person to merge" };
 }
 
 const seededTasks = [

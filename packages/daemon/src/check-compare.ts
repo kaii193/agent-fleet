@@ -16,6 +16,11 @@ export interface CheckComparison {
 const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const OUTPUT_TAIL_CHARS = 2500;
 const SHELL = process.platform === "win32" ? "bash" : "sh";
+const NO_TESTS_PATTERN = /no tests ran|collected 0 items|no test files found|no tests found/i;
+
+export function hasNoTests(result: CheckResult): boolean {
+  return result.exitCode !== 0 && NO_TESTS_PATTERN.test(result.tail);
+}
 
 function keepTail(text: string): string {
   return text.length <= OUTPUT_TAIL_CHARS ? text : `…${text.slice(-OUTPUT_TAIL_CHARS)}`;
@@ -53,7 +58,7 @@ export async function runChecks(commands: readonly string[], cwd: string): Promi
 }
 
 function describeResult(result: CheckResult): string {
-  const status = result.isTimedOut ? "timed out" : result.exitCode === 0 ? "passed" : `failed (exit ${result.exitCode ?? "none"})`;
+  const status = result.isTimedOut ? "timed out" : result.exitCode === 0 ? "passed" : hasNoTests(result) ? "found no tests to run (not a failure of this code)" : `failed (exit ${result.exitCode ?? "none"})`;
   return [`- \`${result.command}\`: **${status}**`, "", "```", result.tail || "(no output)", "```"].join("\n");
 }
 

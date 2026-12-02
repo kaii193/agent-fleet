@@ -53,3 +53,30 @@ Along the way the e2e failed three times, each time because of my own fake, not 
 3. The fake matched "conflict markers" in the prompt's own instructions.
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 22/22, restart-resume-check PASS.
+
+## Preflight on the real repositories
+
+`scripts/preflight.ts [repo…]` reads the team file from the running daemon. For each repository it creates a worktree exactly as an agent gets it (links plus the filtered `.env`) from `origin/<target>`, runs the developer's allowed commands, and removes the worktree. It does not call Claude. Run it before every daemon restart.
+
+First run on the real repositories:
+
+```
+- gf-assistant-server @ origin/dev: `.venv/Scripts/python -m pytest` FAIL — no tests ran in 0.07s
+```
+
+This was a real finding. `dev` keeps no tests: per the repository's own rules, tests do not stay in the repository. pytest exits 5 with "collected 0 items". That is not a broken environment, but it would also have misled a diagnosis that compares against the base commit. `check-compare` now marks such a result "found no tests to run (not a failure of this code)", and preflight reports it as NO TESTS instead of FAIL:
+
+```
+- gf-assistant-server @ origin/dev: `.venv/Scripts/python -m pytest` NO TESTS (the branch keeps none) — no tests ran in 0.07s
+- gofind-brd: skipped (no allowed check commands)
+- gofind-method @ origin/main: `node tools/validate-skills.js` PASS
+Preflight passed: agents will see a working repository.
+```
+
+mvp was not run: its checks (`pnpm lint`, `pnpm check`, `pnpm nx test`, `pnpm test:scripts`) are long, and no mvp task is waiting.
+
+## Restarting a parked task keeps its review rounds
+
+A person starting a task again now resets only `diagnosisCount` and `recovery`, not `reviewRound`. A task parked after 3 blocking reviews gets one more review, and if that still blocks, it goes straight to a diagnosis. Before, it repeated 3 more blind rounds. A recovery round still gives fresh review rounds.
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, recovery-check 6/6, epic-check 22/22, restart-resume-check PASS.

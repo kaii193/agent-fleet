@@ -326,7 +326,7 @@ export class TaskCoordinator {
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
-      if (task.steps.length > 0) this.update(task.id, { reviewRound: 0, diagnosisCount: 0, recovery: null });
+      if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, isRetryable: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });

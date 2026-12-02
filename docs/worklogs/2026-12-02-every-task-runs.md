@@ -146,3 +146,28 @@ recovery-check (the fake team now also has a tool command):
 ```
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## Fix: the remove tool was allowed but still denied
+
+**Symptom.** d477381b stopped with `permission`. Its dev run called `node C:/Users/DRT-PD3/projects/agent-fleet/scripts/agent-tools/remove-file.mjs docs/customer-kb/GoFind_Customer_Guide.md`, which exactly matches the allowed command, and was denied.
+
+**Cause, found with real `claude -p --model haiku` runs:**
+
+```
+rule form `Bash(<cmd>:*)`, no settings:              OK removed docs\old.md
+the daemon's full settings:                           DENIED
+the same without blockReadsOutsideWorkingDirectories: OK removed docs\old.md
+```
+
+`blockReadsOutsideWorkingDirectories` also blocks a shell command that runs a file outside the working directories, and the tool lives in the agent-fleet repository.
+
+**Fix.** The read block stays. Every run gets `--add-dir <agent-fleet>/scripts/agent-tools`, so the tool can be read and run, plus the deny rule `Edit(//c/…/scripts/agent-tools/**)`, so an agent cannot rewrite the tool to delete outside its worktree.
+
+**Checks** (real runs):
+
+```
+read the tool: OK · run it: OK removed docs\old.md · Edit the tool: DENIED "File is in a directory that is denied by your permission settings." · tool unchanged (git status clean)
+with the exact arguments buildClaudeArgs now produces (spawned without a shell, like the daemon): OK removed docs\old.md
+```
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.

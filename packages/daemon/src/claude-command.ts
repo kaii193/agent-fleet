@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+
 export interface ClaudeRunOptions {
   worktreeName: string;
   allowedTools: readonly string[];
@@ -16,11 +18,19 @@ const WORKTREE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const SHELL_TOOLS = ["Bash", "PowerShell"] as const;
 
+export const AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "..", "..", "scripts", "agent-tools");
+
+function permissionPathOf(directory: string): string {
+  const portable = directory.replaceAll("\\", "/");
+  const drive = /^([A-Za-z]):\/(.*)$/.exec(portable);
+  return drive ? `//${drive[1]?.toLowerCase()}/${drive[2]}` : `/${portable}`;
+}
+
 const ENFORCED_SETTINGS = {
   permissions: {
     blockReadsOutsideWorkingDirectories: true,
     blockWritesOutsideWorkingDirectories: true,
-    deny: ["Read(**/.env)", "Edit(**/.env)"],
+    deny: ["Read(**/.env)", "Edit(**/.env)", `Edit(${permissionPathOf(AGENT_TOOLS_DIR)}/**)`],
   },
   worktree: { baseRef: "head" },
 };
@@ -74,6 +84,6 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
   if (deniedShellTools.length > 0) args.push("--disallowedTools", deniedShellTools.join(","));
   if (options.model) args.push("--model", options.model);
   if (options.appendSystemPromptFile) args.push("--append-system-prompt-file", options.appendSystemPromptFile);
-  for (const directory of options.addDirs ?? []) args.push("--add-dir", directory);
+  for (const directory of [...(options.addDirs ?? []), AGENT_TOOLS_DIR]) args.push("--add-dir", directory);
   return args;
 }

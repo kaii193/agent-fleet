@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { featureColor, featureIdOf, featureProgress } from "../feature-tasks";
+import { featureColor, featureIdOf, featureProgress, type FeatureProgress } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -98,7 +98,7 @@ export function TaskStageBadge({ stage }: { stage: TaskStage }) {
 interface TaskCardProps {
   task: Task;
   repositoryName: string;
-  feature: string | null;
+  feature: FeatureProgress | null;
   partOf: string | null;
   waitsFor: readonly string[];
   workingAgents: readonly ActiveAgent[];
@@ -123,12 +123,21 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
       draggable={isDraggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      className={["task-card", isSelected ? "selected" : "", featureId ? "in-feature" : ""].filter(Boolean).join(" ")}
+      className={["task-card", isSelected ? "selected" : "", featureId ? "in-feature" : "", feature ? "is-feature" : ""].filter(Boolean).join(" ")}
       style={featureStyle}
       onClick={onSelect}
     >
+      {feature && (
+        <span className="feature-head" data-testid="feature-progress">
+          <span className="feature-head-label">
+            Feature · {feature.merged}/{feature.total} parts merged
+          </span>
+          <span className="feature-bar" aria-hidden="true">
+            <span style={{ width: `${feature.total === 0 ? 0 : Math.round((feature.merged / feature.total) * 100)}%` }} />
+          </span>
+        </span>
+      )}
       <span className="task-card-chips">
-        {task.integrationBranch && <span className="chip feature">Feature</span>}
         <span className={`chip priority-${task.priority}`}>{task.priority}</span>
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
         {showsStage && task.stage !== "backlog" && <TaskStageBadge stage={task.stage} />}
@@ -142,8 +151,8 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
       </strong>
       {progress && <span className={task.stage === "failed" || task.stage === "needs-input" || isParked(task) ? "task-card-note attention clamp-3" : "task-card-note clamp-2"}>{progress}</span>}
       {feature && (
-        <span className="task-card-branch" data-testid="feature-progress">
-          <code>{task.integrationBranch}</code> · {feature}
+        <span className="task-card-branch">
+          <code>{task.integrationBranch}</code> → one pull request when every part is merged
         </span>
       )}
       {!feature && waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
@@ -177,11 +186,6 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
       .map((dependencyId) => byId.get(dependencyId))
       .filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done")
       .map((dependency) => shortName(dependency.title));
-
-  const describeFeature = (parent: Task) => {
-    const { merged, total } = featureProgress(parent, tasks);
-    return `${merged}/${total} parts merged`;
-  };
 
   const beginDrag = (event: DragEvent<HTMLButtonElement>, task: Task) => {
     event.dataTransfer.setData(DRAG_TYPE, task.id);
@@ -232,7 +236,7 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
                   key={task.id}
                   task={task}
                   repositoryName={projectName(task.homeProjectId)}
-                  feature={task.integrationBranch ? describeFeature(task) : null}
+                  feature={task.integrationBranch ? featureProgress(task, tasks) : null}
                   partOf={task.parentId ? shortName(byId.get(task.parentId)?.title ?? "a feature") : null}
                   waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
                   workingAgents={activeAgentsByTask.get(task.id) ?? []}

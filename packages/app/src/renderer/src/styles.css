@@ -2437,6 +2437,43 @@ button.skill-option:hover {
   border-left: 3px solid var(--feature-color);
 }
 
+.task-card.is-feature {
+  border: 2px solid var(--feature-color);
+  background: color-mix(in srgb, var(--feature-color) 12%, var(--panel));
+  padding: 12px 14px;
+}
+
+.task-card.is-feature .task-card-title {
+  font-size: 15px;
+}
+
+.feature-head {
+  display: grid;
+  gap: 5px;
+}
+
+.feature-head-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--feature-color);
+}
+
+.feature-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--feature-color) 22%, transparent);
+  overflow: hidden;
+}
+
+.feature-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--feature-color);
+}
+
 .task-card-footer {
   display: flex;
   align-items: center;

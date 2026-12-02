@@ -95,6 +95,7 @@ export interface Task {
   integrationBranch: string | null;
   diagnosisCount: number;
   diagnosisNote: string | null;
+  isUnclear: boolean;
   recovery: TaskRecovery | null;
   mode: TaskMode;
   checkRunId: string | null;

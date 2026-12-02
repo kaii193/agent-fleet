@@ -108,7 +108,7 @@ const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|spec)\b/im;
 const FIXABLE_DIAGNOSES: ReadonlySet<string> = new Set(["code", "conflict"]);
 const DEFAULT_GOAL_ROUNDS = 9;
-const MAX_AUTOMATIC_RETRIES = 1;
+const MAX_AUTOMATIC_RETRIES = 3;
 const FRESH_PROGRESS = {
   workflowName: "",
   steps: [],
@@ -134,6 +134,7 @@ const FRESH_PROGRESS = {
   diagnosisCount: 0,
   diagnosisNote: null,
   recovery: null,
+  isUnclear: false,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
@@ -456,19 +457,17 @@ export class TaskCoordinator {
   private async finishReadinessCheck(taskId: string, runId: string): Promise<void> {
     const verdict = readReadinessVerdict(await this.host.finalMessageOf(runId));
     await this.host.removeRunWorktree(runId);
-    if (!verdict || !verdict.isReady) {
-      this.park(taskId, verdict?.reasons || "The supervisor did not give a readiness verdict");
-      await this.host.persist();
-      return;
-    }
     const task = this.requireTask(taskId);
+    const isReady = verdict?.isReady === true;
+    const reasons = verdict?.reasons || (verdict ? "" : "The supervisor did not give a readiness verdict");
     this.update(taskId, {
       stage: task.isHeld ? "on-hold" : "backlog",
       isChecked: true,
       checkRunId: null,
-      risk: task.risk ?? verdict.risk ?? DEFAULT_RISK,
-      readinessNote: verdict.reasons || null,
-      commitTitle: verdict.commitTitle,
+      risk: task.risk ?? verdict?.risk ?? DEFAULT_RISK,
+      readinessNote: isReady ? reasons || null : `Not clear yet; a planner resolves it before development: ${reasons}`,
+      commitTitle: verdict?.commitTitle ?? null,
+      isUnclear: !isReady,
     });
     await this.host.persist();
   }
@@ -478,7 +477,10 @@ export class TaskCoordinator {
     const isSubTask = task.parentId !== null && task.mode.kind === "auto";
     const workflow = this.host.workflowFor(task, isSubTask ? SUB_TASK_WORKFLOW_RISK : risk);
     const skipsPlanning = task.integrationBranch !== null || task.parentId !== null;
-    const steps = skipsPlanning ? workflow.steps.filter((step) => step.role !== "plan") : workflow.steps;
+    const withoutPlanning = skipsPlanning ? workflow.steps.filter((step) => step.role !== "plan") : workflow.steps;
+    const planner = this.host.workflowFor(task, SUB_TASK_WORKFLOW_RISK).steps.find((step) => step.role === "plan");
+    const needsPlanning = task.isUnclear && !withoutPlanning.some((step) => step.role === "plan") && planner !== undefined;
+    const steps = needsPlanning && planner ? [planner, ...withoutPlanning] : withoutPlanning;
     const workflowName = isSubTask ? `${workflow.name}, no plan (feature part)` : workflow.name;
     this.update(taskId, { risk, workflowName, steps: steps.map((step) => ({ ...step })), stepIndex: 0 });
     await this.startStep(taskId);
@@ -621,6 +623,7 @@ export class TaskCoordinator {
       `You are the planner for agent-fleet task "${task.title}".`,
       task.description ? `\nTask description:\n${task.description}\n` : "",
       previousPlan,
+      task.isUnclear && task.readinessNote ? `Before planning, the supervisor found gaps in this task. Resolve each one from the code and the repositories, choose the option that fits the existing design, and record every decision with its reason under Open Questions: ${task.readinessNote}` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
       "Plan this task. You run unattended: never ask questions; put anything unclear under Open Questions.",
       `Write the plan to exactly ${join(directory, PLAN_FILE)} (this replaces any default location a skill uses).`,
@@ -649,7 +652,7 @@ export class TaskCoordinator {
     const planPath = join(directory, PLAN_FILE);
     const plan = await readOptional(planPath);
     if (!plan?.trim()) {
-      this.parkAtCurrentStep(taskId, `The planner did not write ${planPath}`);
+      this.failRetryably(taskId, `The planner did not write ${planPath}`);
       await this.host.persist();
       return;
     }
@@ -666,7 +669,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const allowed = new Map(this.host.workspaceProjectsOf(task.homeProjectId).map((project) => [project.name.toLowerCase(), project.id]));
     if (!text) {
-      this.parkAtCurrentStep(taskId, "The planner did not write the repository order");
+      this.failRetryably(taskId, "The planner did not write the repository order");
       return null;
     }
     let json: unknown;
@@ -674,12 +677,12 @@ export class TaskCoordinator {
       json = JSON.parse(text);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      this.parkAtCurrentStep(taskId, "The repository order is not valid JSON");
+      this.failRetryably(taskId, "The repository order is not valid JSON");
       return null;
     }
     const parsed = orderSchema.safeParse(json);
     if (!parsed.success) {
-      this.parkAtCurrentStep(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
+      this.failRetryably(taskId, `The repository order has the wrong shape: ${parsed.error.message}`);
       return null;
     }
     const unknownNames = parsed.data.order.flat().filter((name) => !allowed.has(name.toLowerCase()));

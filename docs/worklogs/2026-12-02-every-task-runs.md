@@ -1,6 +1,6 @@
 # A task that enters the system runs to its pull request
 
-**Status:** in progress. Items 1 and 2 are DONE (below); 3 (start with Windows) and 4 (notify the person) follow.
+**Status:** PARTIAL. Items 1, 2 and 4 are DONE. Item 3 is BLOCKED: creating the Startup shortcut was refused by the auto-mode classifier, so the person has to run one command (below).
 
 ## Goal
 
@@ -29,3 +29,30 @@ with the change:    PASS a task the supervisor finds unclear still runs: planned
 ```
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, recovery-check 6/6, restart-resume-check PASS.
+
+## 4: done
+
+`task-alerts.ts` (`alertFor`) decides when to show a Windows notification. App.tsx calls it on every `task-updated` notification, before dispatching:
+
+- **"Task stopped and needs you"**: the system parked the task (`on-hold`, held, not checked). A person's own hold keeps `isChecked` and stays quiet.
+- **"Pull request ready to merge"**: once, when a task without a parent reaches done with an open pull request. A feature part merging into its branch stays quiet.
+
+Throwaway check (the user asked for no test files in the repository):
+
+```
+system stop  -> Task stopped and needs you: Add multiply
+person hold  -> null
+PR ready     -> Pull request ready to merge | repeat: null
+feature part -> null
+first sight  -> null
+```
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## 3: blocked on one command
+
+`scripts/start-fleet.cmd` starts the daemon and app with `pnpm dev`, with 3 slots unless `AGENT_FLEET_MAX_CONCURRENT` is set. From a plain `cmd` session, `pnpm` (11.18.0) and Git's `bash` both resolve.
+
+Creating `Agent Fleet.lnk` in the Startup folder was refused by the classifier. The person runs the PowerShell one-liner from the hand-over once; deleting the shortcut undoes it.
+
+Not verified end to end: no login has happened since. The next login, or a manual run of the shortcut while Agent Fleet is stopped, proves it.

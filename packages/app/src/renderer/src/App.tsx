@@ -4,6 +4,7 @@ import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type B
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
 import { ContextEditor } from "./components/ContextEditor";
+import { FeatureStrip } from "./components/FeatureStrip";
 import { Modal } from "./components/Modal";
 import { NewRunForm } from "./components/NewRunForm";
 import { NewTaskForm, type TaskDraft } from "./components/NewTaskForm";
@@ -252,6 +253,16 @@ export function App() {
     moveTaskGroup(startGroupFor(state.tasks, taskId), "startTasks", "These tasks depend on each other, so they start together:");
   const holdTask = (taskId: string) =>
     moveTaskGroup(holdGroupFor(state.tasks, taskId), "holdTasks", "These queued tasks depend on it, so they go back on hold together:");
+  const startFeature = (taskIds: string[]) =>
+    runSafely(async () => {
+      const moved = await callDaemon("startTasks", { taskIds });
+      for (const task of moved) dispatch({ type: "task-updated", task });
+    });
+  const holdFeature = (featureId: string) =>
+    runSafely(async () => {
+      const moved = await callDaemon("holdTasks", { taskIds: [featureId] });
+      for (const task of moved) dispatch({ type: "task-updated", task });
+    });
   const deleteTask = (taskId: string) =>
     runSafely(async () => {
       const question = "Delete this task with its run logs, plan, review, proof and leftover worktrees? Its pull request and issue on GitHub are not touched.";
@@ -462,6 +473,15 @@ export function App() {
                   ))}
                 </select>
                 </div>
+                {taskLayout === "board" && (
+                  <FeatureStrip
+                    features={listFeatures(filteredTasks)}
+                    tasks={state.tasks}
+                    onOpen={(taskId) => dispatch({ type: "task-selected", taskId })}
+                    onStart={startFeature}
+                    onHold={holdFeature}
+                  />
+                )}
                 {filteredTasks.length === 0 && visibleTasks.length > 0 ? (
                   <p className="muted empty" data-testid="feature-filter-empty">
                     No tasks match this filter.

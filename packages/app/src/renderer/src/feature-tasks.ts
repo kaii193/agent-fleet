@@ -5,10 +5,28 @@ export interface FeatureProgress {
   total: number;
 }
 
+export interface FeatureParts {
+  running: number;
+  waiting: number;
+  held: number;
+  stopped: number;
+}
+
+export interface FeatureStatus {
+  text: string;
+  tone: "attention" | "active" | "waiting" | "done";
+  startIds: string[];
+  startLabel: string;
+  canHold: boolean;
+}
+
 export type FeatureFilter = { kind: "all" } | { kind: "standalone" } | { kind: "feature"; id: string };
 
 const FEATURE_HUES = [265, 178, 40, 330, 295, 190];
 const HASH_MULTIPLIER = 31;
+const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing", "landing"]);
+const STOPPED_STAGES: ReadonlySet<Task["stage"]> = new Set(["failed", "rejected"]);
+const HELD_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "needs-input", "awaiting-approval"]);
 
 export function subTasksOf(parent: Task, tasks: readonly Task[]): Task[] {
   return tasks.filter((task) => task.parentId === parent.id);
@@ -17,6 +35,37 @@ export function subTasksOf(parent: Task, tasks: readonly Task[]): Task[] {
 export function featureProgress(parent: Task, tasks: readonly Task[]): FeatureProgress {
   const children = subTasksOf(parent, tasks);
   return { merged: children.filter((child) => child.stage === "done").length, total: children.length };
+}
+
+export function featureParts(parent: Task, tasks: readonly Task[]): FeatureParts {
+  const children = subTasksOf(parent, tasks);
+  return {
+    running: children.filter((child) => ACTIVE_STAGES.has(child.stage)).length,
+    waiting: children.filter((child) => child.stage === "backlog").length,
+    held: children.filter((child) => HELD_STAGES.has(child.stage)).length,
+    stopped: children.filter((child) => STOPPED_STAGES.has(child.stage)).length,
+  };
+}
+
+function idsToStart(parent: Task, tasks: readonly Task[]): string[] {
+  const parts = subTasksOf(parent, tasks).filter((child) => child.stage === "on-hold" || child.stage === "failed");
+  const parentIds = parent.stage === "on-hold" || parent.stage === "failed" ? [parent.id] : [];
+  return [...parentIds, ...parts.map((part) => part.id)];
+}
+
+export function describeFeatureStatus(parent: Task, tasks: readonly Task[]): FeatureStatus {
+  const parts = featureParts(parent, tasks);
+  const base = { startIds: idsToStart(parent, tasks), startLabel: parts.stopped > 0 ? "Restart stopped parts" : "Start feature", canHold: parent.stage === "backlog" };
+  const openPullRequest = parent.landings.find((landing) => landing.state === "open");
+  if (parent.stage === "done" && openPullRequest) return { ...base, text: "Pull request open, waiting for your merge", tone: "done" };
+  if (parent.stage === "done") return { ...base, text: "Merged", tone: "done" };
+  if (STOPPED_STAGES.has(parent.stage)) return { ...base, text: parent.failureReason ?? "The final check stopped", tone: "attention", startLabel: "Restart feature" };
+  if (ACTIVE_STAGES.has(parent.stage)) return { ...base, text: "Checking the whole branch before the pull request", tone: "active" };
+  if (parts.stopped > 0) return { ...base, text: `${parts.stopped} part(s) stopped and need a restart`, tone: "attention" };
+  if (parent.stage === "on-hold") return { ...base, text: parts.running > 0 ? "On hold after the running parts finish" : "On hold", tone: "waiting" };
+  if (parts.running > 0) return { ...base, text: "Parts in progress", tone: "active" };
+  if (parts.held > 0 && parts.waiting === 0) return { ...base, text: "Parts on hold", tone: "waiting" };
+  return { ...base, text: "Waiting for a free slot", tone: "waiting" };
 }
 
 export function parentOf(task: Task, tasks: readonly Task[]): Task | undefined {
@@ -31,17 +80,6 @@ export function featureHue(featureId: string): number {
   let hash = 0;
   for (const character of featureId) hash = (hash * HASH_MULTIPLIER + character.charCodeAt(0)) >>> 0;
   return FEATURE_HUES[hash % FEATURE_HUES.length] ?? FEATURE_HUES[0] ?? 0;
-}
-
-const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing", "landing"]);
-
-export function hasActiveParts(parent: Task, tasks: readonly Task[]): boolean {
-  return subTasksOf(parent, tasks).some((part) => ACTIVE_STAGES.has(part.stage));
-}
-
-export function boardStageOf(task: Task, tasks: readonly Task[]): Task["stage"] {
-  if (!task.integrationBranch || ACTIVE_STAGES.has(task.stage) || task.stage === "done") return task.stage;
-  return hasActiveParts(task, tasks) ? "developing" : task.stage;
 }
 
 export function listFeatures(tasks: readonly Task[]): Task[] {

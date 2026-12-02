@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { boardStageOf, featureHue, featureIdOf, featureProgress, hasActiveParts, type FeatureProgress } from "../feature-tasks";
+import { featureHue, featureIdOf } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -98,7 +98,6 @@ export function TaskStageBadge({ stage }: { stage: TaskStage }) {
 interface TaskCardProps {
   task: Task;
   repositoryName: string;
-  feature: (FeatureProgress & { isWaitingForParts: boolean; isHeldAfterRunningParts: boolean }) | null;
   partOf: string | null;
   waitsFor: readonly string[];
   workingAgents: readonly ActiveAgent[];
@@ -110,7 +109,7 @@ interface TaskCardProps {
   onDragEnd: () => void;
 }
 
-function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
+function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
   const progress = describeProgress(task);
   const { text, reference } = splitTitle(task.title);
   const featureId = featureIdOf(task);
@@ -123,22 +122,10 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
       draggable={isDraggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      className={["task-card", isSelected ? "selected" : "", featureId ? "in-feature" : "", feature ? "is-feature" : ""].filter(Boolean).join(" ")}
+      className={["task-card", isSelected ? "selected" : "", featureId ? "in-feature" : ""].filter(Boolean).join(" ")}
       style={featureStyle}
       onClick={onSelect}
     >
-      {feature && (
-        <span className="feature-head" data-testid="feature-progress">
-          <span className="feature-head-label">
-            Feature · {feature.merged}/{feature.total} parts merged
-            {feature.isWaitingForParts ? " · parts in progress" : ""}
-            {feature.isHeldAfterRunningParts ? " · holds after the running parts" : ""}
-          </span>
-          <span className="feature-bar" aria-hidden="true">
-            <span style={{ width: `${feature.total === 0 ? 0 : Math.round((feature.merged / feature.total) * 100)}%` }} />
-          </span>
-        </span>
-      )}
       <span className="task-card-chips">
         <span className={`chip priority-${task.priority}`}>{task.priority}</span>
         {task.risk && <span className={`chip risk-${task.risk}`}>{task.risk} risk</span>}
@@ -152,12 +139,7 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
         {text}
       </strong>
       {progress && <span className={task.stage === "failed" || task.stage === "needs-input" || isParked(task) ? "task-card-note attention clamp-3" : "task-card-note clamp-2"}>{progress}</span>}
-      {feature && (
-        <span className="task-card-branch">
-          <code>{task.integrationBranch}</code> → one pull request when every part is merged
-        </span>
-      )}
-      {!feature && waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
+      {waitsFor.length > 0 && <span className="task-card-note">After {waitsFor.join(", ")}</span>}
       {workingAgents.length > 0 && (
         <span className="task-card-agents">
           {workingAgents.map((agent) => (
@@ -189,11 +171,6 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
       .filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done")
       .map((dependency) => shortName(dependency.title));
 
-  const describeFeature = (parent: Task) => {
-    const isPartRunning = hasActiveParts(parent, tasks);
-    return { ...featureProgress(parent, tasks), isWaitingForParts: isPartRunning && !parent.isHeld, isHeldAfterRunningParts: isPartRunning && parent.isHeld };
-  };
-
   const beginDrag = (event: DragEvent<HTMLButtonElement>, task: Task) => {
     event.dataTransfer.setData(DRAG_TYPE, task.id);
     event.dataTransfer.effectAllowed = "move";
@@ -218,7 +195,7 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
     <div className="task-board">
       {LANES.map((lane) => {
         const laneTasks = sortForLane(
-          tasks.filter((task) => lane.stages.includes(boardStageOf(task, tasks))),
+          tasks.filter((task) => !task.integrationBranch && lane.stages.includes(task.stage)),
           lane.order,
         );
         const classes = ["task-column", `lane-${lane.key}`, acceptsDrop(lane.key) ? "drop-target" : "", laneTasks.length === 0 ? "is-empty" : ""].filter(Boolean).join(" ");
@@ -243,7 +220,6 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
                   key={task.id}
                   task={task}
                   repositoryName={projectName(task.homeProjectId)}
-                  feature={task.integrationBranch ? describeFeature(task) : null}
                   partOf={task.parentId ? shortName(byId.get(task.parentId)?.title ?? "a feature") : null}
                   waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
                   workingAgents={activeAgentsByTask.get(task.id) ?? []}

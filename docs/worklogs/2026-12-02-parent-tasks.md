@@ -214,3 +214,44 @@ Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, restart-resume-ch
   ```
 
 **Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`, restart-resume-check PASS.
+
+## Follow-up: a Features strip, and one part no longer holds the whole feature
+
+**User feedback.**
+- The feature card in the lanes was confusing: it does no work itself but sat in In progress.
+- "phải thiết kế dễ dùng" — the design has to be easy to use.
+
+**Bug found while checking drag behaviour.** Holding one part also held the feature, because the feature depends on every part. Holding the feature then held all its other queued parts. The same happened when a part was parked automatically (`holdQueuedDependents`).
+
+**Changes.**
+- Fix:
+  - `holdTogether` no longer requires a feature to be held with its part;
+  - `holdQueuedDependents` skips features;
+  - the app's `holdGroupFor` leaves features out.
+
+  A feature still never starts before all its parts are done, so it does not need to be held.
+- UI:
+  - features leave the lanes and get a strip above the board: title, progress bar "x/y merged", a status sentence, counts of running, waiting, on hold and stopped parts, the integration branch, and buttons;
+  - "Start feature" (or "Restart stopped parts") starts the feature with every part that is On hold or Stopped;
+  - "Hold feature" holds it and its queued parts;
+  - "Open PR" appears once the single pull request exists;
+  - a click on the strip opens the feature with its parts.
+
+**Checks.**
+- `node scripts/e2e/epic-check.ts`:
+
+  ```
+  PASS holding one part leaves its feature and the other parts queued — part=on-hold feature=backlog other=backlog
+  PASS holding a feature also holds its queued parts — on-hold held=true
+  22/22 checks passed
+  ```
+
+- A read-only check against the real app:
+
+  ```
+  {"strip":1,"status":"Parts in progress","buttons":["Hold feature"],"featureCardsInLanes":0,"cards":10}
+  ```
+
+  The dark and light screenshots show the strip above the lanes with "4/10 merged", and no feature card inside the lanes.
+
+**Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`.

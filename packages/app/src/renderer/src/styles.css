@@ -2418,6 +2418,20 @@ button.skill-option:hover {
   margin-top: 10px;
 }
 
+.task-card.in-feature,
+.chip.feature,
+.chip.feature-tag {
+  --feature-color: hsl(var(--feature-hue) 36% 44%);
+}
+
+@media (prefers-color-scheme: dark) {
+  .task-card.in-feature,
+  .chip.feature,
+  .chip.feature-tag {
+    --feature-color: hsl(var(--feature-hue) 40% 70%);
+  }
+}
+
 .chip.feature,
 .chip.feature-tag {
   color: var(--feature-color, var(--muted));
@@ -2438,8 +2452,9 @@ button.skill-option:hover {
 }
 
 .task-card.is-feature {
-  border: 2px solid var(--feature-color);
-  background: color-mix(in srgb, var(--feature-color) 12%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--feature-color) 60%, var(--line));
+  border-left: 3px solid var(--feature-color);
+  background: color-mix(in srgb, var(--feature-color) 7%, var(--panel));
   padding: 12px 14px;
 }
 
@@ -2463,7 +2478,7 @@ button.skill-option:hover {
 .feature-bar {
   height: 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--feature-color) 22%, transparent);
+  background: color-mix(in srgb, var(--feature-color) 18%, transparent);
   overflow: hidden;
 }
 

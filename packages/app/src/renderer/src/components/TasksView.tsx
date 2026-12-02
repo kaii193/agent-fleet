@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type DragEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { featureColor, featureIdOf, featureProgress, type FeatureProgress } from "../feature-tasks";
+import { featureHue, featureIdOf, featureProgress, type FeatureProgress } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -114,7 +114,7 @@ function TaskCard({ task, repositoryName, feature, partOf, waitsFor, workingAgen
   const progress = describeProgress(task);
   const { text, reference } = splitTitle(task.title);
   const featureId = featureIdOf(task);
-  const featureStyle = featureId ? ({ "--feature-color": featureColor(featureId) } as CSSProperties) : undefined;
+  const featureStyle = featureId ? ({ "--feature-hue": featureHue(featureId) } as CSSProperties) : undefined;
   return (
     <button
       type="button"

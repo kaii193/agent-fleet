@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import type { Project, Task } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { featureColor, featureIdOf } from "../feature-tasks";
+import { featureHue, featureIdOf } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 import { LANES, TaskStageBadge, type LaneKey } from "./TasksView";
 
@@ -9,7 +9,7 @@ function FeatureCell({ task, tasks }: { task: Task; tasks: readonly Task[] }) {
   const featureId = featureIdOf(task);
   if (!featureId) return <span className="muted">Standalone</span>;
   const feature = tasks.find((candidate) => candidate.id === featureId);
-  const style = { "--feature-color": featureColor(featureId) } as CSSProperties;
+  const style = { "--feature-hue": featureHue(featureId) } as CSSProperties;
   return (
     <span className={task.integrationBranch ? "chip feature" : "chip feature-tag"} style={style} title={feature?.integrationBranch ?? undefined}>
       {task.integrationBranch ? "Feature" : (feature?.title ?? "Feature")}

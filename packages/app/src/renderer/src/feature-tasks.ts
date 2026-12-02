@@ -7,7 +7,7 @@ export interface FeatureProgress {
 
 export type FeatureFilter = { kind: "all" } | { kind: "standalone" } | { kind: "feature"; id: string };
 
-const FEATURE_HUES = [262, 200, 150, 30, 330, 100, 0, 180];
+const FEATURE_HUES = [265, 178, 40, 330, 295, 190];
 const HASH_MULTIPLIER = 31;
 
 export function subTasksOf(parent: Task, tasks: readonly Task[]): Task[] {
@@ -27,10 +27,10 @@ export function featureIdOf(task: Task): string | null {
   return task.integrationBranch ? task.id : task.parentId;
 }
 
-export function featureColor(featureId: string): string {
+export function featureHue(featureId: string): number {
   let hash = 0;
   for (const character of featureId) hash = (hash * HASH_MULTIPLIER + character.charCodeAt(0)) >>> 0;
-  return `hsl(${FEATURE_HUES[hash % FEATURE_HUES.length]} 65% 58%)`;
+  return FEATURE_HUES[hash % FEATURE_HUES.length] ?? FEATURE_HUES[0] ?? 0;
 }
 
 export function listFeatures(tasks: readonly Task[]): Task[] {

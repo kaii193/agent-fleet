@@ -81,6 +81,7 @@ describe("createRequestHandlers", () => {
       autoGather: false,
       issuePollMinutes: 0,
       sweepMinutes: 0,
+      pausedUntil: null,
       stuckMinutes: 20,
       agent: { model: null, allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1 },
     });

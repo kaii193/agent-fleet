@@ -48,6 +48,7 @@ import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFi
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
+import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
@@ -108,6 +109,7 @@ interface ActiveRun {
   goalVerdict: GoalVerdict | null;
   lastEventAt: number;
   stopReason: string | null;
+  usageLimitResetAt: Date | null;
 }
 
 const MAX_PROMPT_LENGTH = 20_000;
@@ -227,6 +229,7 @@ export class RunOrchestrator {
   private pumping: Promise<void> = Promise.resolve();
   private latestSweep: SweepReport | null = null;
   private maxConcurrentRunsOverride: number | null = null;
+  private pausedUntil: Date | null = null;
   private sweepInFlight: Promise<SweepReport> | null = null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
@@ -239,6 +242,7 @@ export class RunOrchestrator {
     this.teamFile = { path: state.teamFile, loadedAt: null, error: null };
     this.repositorySettings = new Map(state.repositorySettings.map((settings) => [settings.projectId, settings]));
     this.maxConcurrentRunsOverride = state.maxConcurrentRuns ?? null;
+    this.pausedUntil = state.pausedUntil ? new Date(state.pausedUntil) : null;
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
     this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
       repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
@@ -455,7 +459,11 @@ export class RunOrchestrator {
   pumpTasks(): void {
     this.pumping = this.pumping
       .then(() => this.taskCoordinator.checkLandings())
-      .then(() => this.startWaitingTasks())
+      .then(() => {
+        if (this.isPaused()) return;
+        this.startQueuedRuns();
+        return this.startWaitingTasks();
+      })
       .catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
   }
 
@@ -707,6 +715,7 @@ export class RunOrchestrator {
       autoGather,
       issuePollMinutes,
       sweepMinutes: sweep.intervalMinutes,
+      pausedUntil: this.isPaused() ? (this.pausedUntil?.toISOString() ?? null) : null,
       stuckMinutes: sweep.stuckMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
     };
@@ -1156,7 +1165,18 @@ export class RunOrchestrator {
     await this.persist();
   }
 
+  private isPaused(): boolean {
+    return this.pausedUntil !== null && this.pausedUntil.getTime() > this.deps.now().getTime();
+  }
+
+  private pauseForUsageLimit(resetAt: Date): void {
+    if (this.pausedUntil && this.pausedUntil.getTime() >= resetAt.getTime()) return;
+    this.pausedUntil = resetAt;
+    this.deps.reportError(`Claude usage limit reached; agents wait until ${resetAt.toISOString()}`, new Error("usage limit"));
+  }
+
   private startQueuedRuns(): void {
+    if (this.isPaused()) return;
     for (const run of this.runs.values()) {
       if (this.activeRuns.size >= this.maxConcurrentRuns()) return;
       if (run.status !== "queued") continue;
@@ -1165,7 +1185,7 @@ export class RunOrchestrator {
   }
 
   private launchRun(runId: string): void {
-    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), stopReason: null });
+    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), stopReason: null, usageLimitResetAt: null });
     this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
     this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
   }
@@ -1257,6 +1277,7 @@ export class RunOrchestrator {
       const active = this.requireActiveRun(runId);
       active.reportedResult = { isError: event.isError, subtype: event.subtype };
       active.goalVerdict = readGoalVerdict(event.resultText);
+      if (event.isError && isUsageLimitMessage(event.resultText)) active.usageLimitResetAt = usageLimitResetAt(event.resultText, this.deps.now());
       this.updateRun(runId, { ...patch, totalCostUsd: event.totalCostUsd, sessionId: event.sessionId });
       return;
     }
@@ -1268,7 +1289,14 @@ export class RunOrchestrator {
     this.activeRuns.delete(runId);
     await this.deps.runLog.close(runId);
 
-    const outcome = active.stopReason ? { status: "failed" as const, failureReason: active.stopReason } : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
+    const limitResetAt = active.usageLimitResetAt;
+    if (limitResetAt) this.pauseForUsageLimit(limitResetAt);
+    const outcome = limitResetAt
+      ? { status: "failed" as const, failureReason: `Claude usage limit reached; agents wait until ${limitResetAt.toLocaleTimeString()}` }
+      : active.stopReason
+        ? { status: "failed" as const, failureReason: active.stopReason }
+        : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
+    if (limitResetAt) this.updateRun(runId, { usageLimitResetAt: limitResetAt.toISOString() });
     this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), finishedAt: this.deps.now().toISOString() });
     await this.persist();
     this.startQueuedRuns();
@@ -1341,6 +1369,7 @@ export class RunOrchestrator {
       teamFile: this.teamFile.path,
       repositorySettings: [...this.repositorySettings.values()],
       maxConcurrentRuns: this.maxConcurrentRunsOverride,
+      pausedUntil: this.pausedUntil?.toISOString() ?? null,
     });
   }
 

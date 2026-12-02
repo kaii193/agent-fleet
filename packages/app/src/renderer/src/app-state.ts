@@ -37,6 +37,7 @@ export type AppAction =
   | { type: "run-updated"; run: Run }
   | { type: "tasks-loaded"; tasks: Task[] }
   | { type: "task-updated"; task: Task }
+  | { type: "daemon-info-loaded"; daemonInfo: DaemonInfo }
   | { type: "task-deleted"; taskId: string; runIds: string[] }
   | { type: "task-selected"; taskId: string }
   | { type: "task-deselected" }
@@ -96,6 +97,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, runs: upsertById(state.runs, action.run) };
     case "tasks-loaded":
       return { ...state, tasks: action.tasks };
+    case "daemon-info-loaded":
+      return { ...state, daemonInfo: action.daemonInfo };
     case "task-updated":
       return { ...state, tasks: upsertById(state.tasks, action.task) };
     case "task-deleted":

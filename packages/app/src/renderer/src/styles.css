@@ -2362,3 +2362,12 @@ button.skill-option:hover {
   padding: 18px;
   text-align: center;
 }
+
+.paused-banner {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  font-weight: 600;
+}

@@ -14,6 +14,7 @@ export interface DaemonState {
   teamFile: string | null;
   repositorySettings: RepositorySettings[];
   maxConcurrentRuns?: number | null | undefined;
+  pausedUntil?: string | null | undefined;
 }
 
 export class CorruptStateError extends Error {
@@ -50,6 +51,7 @@ const runSchema = z.object({
   goalOutcome: z.enum(["met", "not-met"]).nullable().default(null),
   goalFeedbackCount: z.number().default(0),
   goalFeedback: z.string().nullable().default(null),
+  usageLimitResetAt: z.string().nullable().optional(),
   extraDirs: z.array(z.string()).default([]),
 });
 
@@ -139,6 +141,7 @@ const taskSchema = z.object({
 
 const stateSchema = z.object({
   maxConcurrentRuns: z.number().int().min(1).max(16).nullable().optional(),
+  pausedUntil: z.string().nullable().optional(),
   tasks: z.array(taskSchema).default([]),
   agents: z.array(agentSchema).default([]),
   workflows: z.array(workflowSchema).default([]),

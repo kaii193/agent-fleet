@@ -220,6 +220,7 @@ export interface TeamFileStatus {
 
 export interface Run {
   id: string;
+  usageLimitResetAt?: string | null | undefined;
   projectId: string;
   prompt: string;
   worktreeName: string;

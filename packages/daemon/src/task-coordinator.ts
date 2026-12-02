@@ -444,6 +444,11 @@ export class TaskCoordinator {
       await this.host.removeRunWorktree(run.id);
       return;
     }
+    if (run.usageLimitResetAt) {
+      this.waitForUsageLimit(task.id, run);
+      await this.host.persist();
+      return;
+    }
     const wasStoppedByPerson = run.status === "stopped";
     if (run.role === "supervise" && run.status !== "succeeded") {
       const reason = `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`;
@@ -925,9 +930,19 @@ export class TaskCoordinator {
     }
   }
 
+  private waitForUsageLimit(taskId: string, run: Run): void {
+    const task = this.requireTask(taskId);
+    const restingStage = task.isHeld ? "on-hold" : "backlog";
+    if (run.role === "supervise") {
+      this.update(taskId, { stage: restingStage, checkRunId: null, isChecked: false });
+      return;
+    }
+    this.update(taskId, { stage: restingStage, isChecked: true });
+  }
+
   private failRetryably(taskId: string, reason: string): void {
     if (this.requireTask(taskId).retryCount >= MAX_AUTOMATIC_RETRIES) {
-      this.park(taskId, `${reason} (already retried automatically)`);
+      this.parkAtCurrentStep(taskId, `${reason} (already retried automatically)`);
       return;
     }
     this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: true });

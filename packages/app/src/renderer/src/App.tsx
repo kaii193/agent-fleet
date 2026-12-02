@@ -28,6 +28,7 @@ import { callDaemon } from "./daemon-api";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
+const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Fleet"],
   ["tasks", "Tasks"],
@@ -131,6 +132,16 @@ export function App() {
       await callDaemon("setMaxConcurrentRuns", { count });
       reloadSnapshot();
     });
+
+  useEffect(() => {
+    if (state.connectionStatus !== "connected") return;
+    const timer = setInterval(() => {
+      callDaemon("getDaemonInfo", {})
+        .then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo }))
+        .catch(reportError);
+    }, DAEMON_INFO_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [state.connectionStatus, reportError]);
 
   const refreshAll = () => {
     reloadSnapshot();
@@ -419,7 +430,7 @@ export function App() {
             ) : state.view === "tasks" ? (
               <>
                 <SweepPanel key={refreshCount} onError={reportError} />
-                <ActiveAgents agents={activeAgents} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} />
+                <ActiveAgents agents={activeAgents} pausedUntil={state.daemonInfo?.pausedUntil ?? null} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} />
                 <div className="layout-switch" role="tablist">
                   {(["board", "list"] as const).map((layout) => (
                     <button key={layout} type="button" role="tab" data-testid={`task-layout-${layout}`} aria-selected={taskLayout === layout} className={taskLayout === layout ? "on" : undefined} onClick={() => chooseTaskLayout(layout)}>

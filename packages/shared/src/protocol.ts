@@ -104,6 +104,7 @@ export interface DaemonInfo {
   autoGather: boolean;
   issuePollMinutes: number;
   sweepMinutes: number;
+  pausedUntil: string | null;
   stuckMinutes: number;
   agent: AgentSetup;
 }

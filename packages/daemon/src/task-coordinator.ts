@@ -304,6 +304,7 @@ export class TaskCoordinator {
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
+      if (task.steps.length > 0) this.update(task.id, { reviewRound: 0 });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, isRetryable: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
@@ -738,6 +739,7 @@ export class TaskCoordinator {
       describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
       "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
       `Write your report to exactly ${reviewPath}. Name file and line for every finding.`,
+      "The developer also runs unattended, with no real environment, credentials or person to ask. Block only on problems the developer can fix in code with the tools it has. Checks that need a running environment, real services, credentials or a person go under a `## Manual checks for the person merging` section; they never make the verdict blocking.",
       "The last line of the report must be exactly `Verdict: blocking` if anything must be fixed before this work is gathered, otherwise `Verdict: clear`.",
       "Do not change any code. You run unattended: never ask questions.",
     ].join("\n");

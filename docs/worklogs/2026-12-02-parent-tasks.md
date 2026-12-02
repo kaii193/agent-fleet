@@ -121,3 +121,18 @@ On hold Khách hỏi Findy nhớ gì và bảo Findy quên ngay trong chat
 The screenshots match all four criteria. The sub-task modal shows "Part of Findy nhớ khách… · merges into feat/findy-memory, no pull request of its own".
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## Follow-up: the reviewer no longer blocks on checks only a person can run
+
+**Problem.** The deep review of 9c433910 blocked for 3 rounds. One of its two findings was "no evidence from a real environment": Postgres, a real model, JWTs and a real web client. The developer runs unattended and can never produce that evidence. The task was parked, and the parent and the 6 dependent parts were held with it. That contradicts the rule that the only gate needing a person is merging the pull request.
+
+**Fix.**
+- The review prompt now says that the developer runs unattended. The reviewer blocks only on problems the developer can fix in code. Checks that need a real environment, services, credentials or a person go under `## Manual checks for the person merging` and never block.
+- When a person starts a parked task again, it gets fresh review rounds (`reviewRound: 0`).
+
+**The other finding, fixed by hand.** 9c433910's work was developed on the old `dev`, before the integration branch existed, so it added `tests/conftest.py` again (an add/add conflict).
+- I committed its work in its worktree and merged `origin/feat/findy-memory` into it.
+- I resolved the conflict with the integration branch's version, which already has the same `setdefault` line plus the fixtures.
+- Full suite in that worktree: `170 passed in 5.44s`.
+
+**Gates:** typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 15/15, restart-resume-check PASS.

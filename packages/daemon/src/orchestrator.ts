@@ -44,6 +44,7 @@ import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { describeComparisons, runChecks, type CheckComparison } from "./check-compare.ts";
+import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
@@ -257,7 +258,14 @@ export class RunOrchestrator {
     });
   }
 
-  static async create(deps: OrchestratorDependencies): Promise<RunOrchestrator> {
+  static async create(unlockedDeps: OrchestratorDependencies): Promise<RunOrchestrator> {
+    const lock = new RepoLock();
+    const deps: OrchestratorDependencies = {
+      ...unlockedDeps,
+      prepareWorktree: (repoPath, ...rest) => lock.run(repoPath, () => unlockedDeps.prepareWorktree(repoPath, ...rest)),
+      deleteWorktree: (location, isUnmergedBranchConfirmed) => lock.run(location.repoPath, () => unlockedDeps.deleteWorktree(location, isUnmergedBranchConfirmed)),
+      landingGit: lockLandingGit(unlockedDeps.landingGit, lock),
+    };
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
     await orchestrator.markActiveRunsInterrupted();
     orchestrator.taskCoordinator.markInterruptedTasks();

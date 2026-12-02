@@ -80,3 +80,20 @@ mvp was not run: its checks (`pnpm lint`, `pnpm check`, `pnpm nx test`, `pnpm te
 A person starting a task again now resets only `diagnosisCount` and `recovery`, not `reviewRound`. A task parked after 3 blocking reviews gets one more review, and if that still blocks, it goes straight to a diagnosis. Before, it repeated 3 more blind rounds. A recovery round still gives fresh review rounds.
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, recovery-check 6/6, epic-check 22/22, restart-resume-check PASS.
+
+## Three more problems found once the e2e had a supervisor
+
+The epic e2e had no Supervisor, so every task counted as checked. A check I added ("a feature needs no readiness check") passed even though the edit had not been applied, which made it decorative. A fake Supervisor (it answers needs-input for features and ready for parts) brought out three problems.
+
+1. **A feature was readiness-checked like a task** (live case: `d46eea8d` "Findy trả lời đúng bước tiếp theo trong hành trình"). The Supervisor found the feature's summary too vague and parked it. Its parts, each checked and Ready, were then blocked because their feature was held. Fix: `check()` marks a feature as checked and never starts a readiness run for it, because each part is checked on its own. Without the fix: `FAIL a feature needs no readiness check of its own — isChecked=false`. With it: PASS.
+2. **Holding a feature skipped parts still being checked.** Fix: holding a feature also sets `isHeld` on parts in `checking`, so they rest On hold when their check ends.
+3. **Concurrent git operations on one repository.** Runs created and removed worktrees, fetched and pushed in the same `.git` at the same time. One e2e run in four hit `fatal: failed to read .git/worktrees/supervise-…/commondir` while removing a worktree, and an earlier run hit a failed `git fetch`. Fix: `repo-lock.ts` queues every worktree add/remove and every `landingGit` call per repository; worktree paths map to their repository. Agents and checks still run in parallel.
+
+   ```
+   before: 4 runs → 1 with reportError (worktree remove / fetch race)
+   after:  epic run 1–5: 23/23 checks passed reportErrors=0
+   ```
+
+Two of the failures along the way were my own fake again: it took any title ending in "feature" for a feature, and it counted the Supervisor's run as the part "starting".
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, recovery-check 6/6, restart-resume-check PASS.

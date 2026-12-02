@@ -58,6 +58,7 @@ const teamFileSchema = z.object({
       z.object({
         name: z.string(),
         link: z.array(z.string()).default([]),
+        setup: z.array(z.string().min(1)).default([]),
         reviewRounds: z.number().int().min(1).max(10).default(3),
         landing: z.enum(["local", "pr", "pr-auto-merge"]).default("local"),
         targetBranch: z.string().min(1).nullable().default(null),
@@ -135,6 +136,7 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
       return {
         projectId,
         linkPaths: repository.link.map(validateLinkPath),
+        setupCommands: repository.setup,
         reviewRounds: repository.reviewRounds,
         landing: repository.landing,
         targetBranch: repository.targetBranch,
@@ -184,6 +186,7 @@ export function serializeTeam(
     repositories: team.repositories.map((repository) => ({
       name: projectName(repository.projectId),
       link: repository.linkPaths,
+      setup: repository.setupCommands,
       reviewRounds: repository.reviewRounds,
       landing: repository.landing,
       targetBranch: repository.targetBranch,

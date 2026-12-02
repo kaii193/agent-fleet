@@ -548,7 +548,8 @@ export class RunOrchestrator {
       const baseName = `check-${this.deps.createId()}`;
       const basePath = runWorktreePath(project.repoPath, baseName);
       try {
-        await this.deps.prepareWorktree(project.repoPath, baseName, worktreeBranchName(baseName), this.repositorySettings.get(project.id)?.linkPaths ?? [], run.baseCommit);
+        const repository = this.repositorySettings.get(project.id);
+        await this.deps.prepareWorktree(project.repoPath, baseName, worktreeBranchName(baseName), repository?.linkPaths ?? [], run.baseCommit, repository?.setupCommands ?? []);
         comparisons.push({ repository: project.name, inWorktree, atBase: await runChecks(commands, basePath) });
       } finally {
         await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: basePath, worktreeName: baseName }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the check worktree ${baseName}`, error));
@@ -1306,7 +1307,7 @@ export class RunOrchestrator {
     if (!run.resolvesRunId) {
       try {
         const baseRef = usesPullRequests ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
-        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef);
+        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef, settings?.setupCommands ?? []);
       } catch (error) {
         if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
         throw error;

@@ -151,6 +151,7 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 export interface RepositorySettings {
   projectId: string;
   linkPaths: string[];
+  setupCommands: string[];
   reviewRounds: number;
   landing: LandingMode;
   targetBranch: string | null;

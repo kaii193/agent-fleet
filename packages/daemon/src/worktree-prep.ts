@@ -2,6 +2,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { GitCommandError, runGit } from "./git.ts";
+import { runCheck } from "./check-compare.ts";
 
 export class WorktreePrepError extends Error {
   override name = "WorktreePrepError";
@@ -52,9 +53,10 @@ async function linkManifestPath(worktreePath: string): Promise<string> {
   return join(resolve(worktreePath, gitDirectory), LINK_MANIFEST_NAME);
 }
 
-export async function prepareRunWorktree(repoPath: string, worktreeName: string, branchName: string, linkPaths: readonly string[], baseRef = "HEAD"): Promise<string[]> {
+export async function prepareRunWorktree(repoPath: string, worktreeName: string, branchName: string, linkPaths: readonly string[], baseRef = "HEAD", setupCommands: readonly string[] = []): Promise<string[]> {
   const worktreePath = runWorktreePath(repoPath, worktreeName);
-  if (!existsSync(worktreePath)) await runGit(["worktree", "add", "-q", "-b", branchName, worktreePath, baseRef], repoPath);
+  const isNew = !existsSync(worktreePath);
+  if (isNew) await runGit(["worktree", "add", "-q", "-b", branchName, worktreePath, baseRef], repoPath);
 
   const linked: string[] = [];
   const candidates = linkPaths.includes(ENV_FILE) ? linkPaths : [...linkPaths, ENV_FILE];
@@ -74,7 +76,16 @@ export async function prepareRunWorktree(repoPath: string, worktreeName: string,
     linked.push(linkPath);
   }
   if (linked.length > 0) await writeFile(await linkManifestPath(worktreePath), JSON.stringify(linked), "utf8");
+  if (isNew) await runSetupCommands(setupCommands, worktreePath);
   return linked;
+}
+
+async function runSetupCommands(setupCommands: readonly string[], worktreePath: string): Promise<void> {
+  for (const command of setupCommands) {
+    const result = await runCheck(command, worktreePath);
+    if (result.exitCode === 0 && !result.isTimedOut) continue;
+    throw new WorktreePrepError(`Setup command "${command}" ${result.isTimedOut ? "timed out" : `failed with exit ${result.exitCode ?? "none"}`}: ${result.tail.slice(-600)}`);
+  }
 }
 
 export async function removeWorktreeLinks(worktreePath: string): Promise<void> {

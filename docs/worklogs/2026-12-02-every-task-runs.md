@@ -171,3 +171,29 @@ with the exact arguments buildClaudeArgs now produces (spawned without a shell, 
 ```
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.
+
+## mvp worktrees install their own packages; long-path cleanup; Git Bash first in PATH
+
+**Symptoms.**
+1. d312bf3f (mvp) stopped with "environment". Vitest rejected `Denied ID C:/GoFind/…`: the worktree's `node_modules` were junctions to the main checkout, which vite's file-system guard treats as outside the root.
+2. `/bin/bash` resolved to WSL's `bash.exe`. The daemon had been started from PowerShell, so its PATH put `C:\Windows\System32` before Git.
+3. `git worktree remove` failed with "Filename too long" on mvp worktrees, leaving them on disk.
+
+**Changes.**
+- Repositories can declare `setup` commands in team.json. They run once, in Git Bash, when a worktree is created; a failure raises `WorktreePrepError` with the output tail. mvp now uses `setup: ["pnpm install --frozen-lockfile --prefer-offline"]` and no `node_modules` links. The base-commit worktree used for diagnosis evidence gets the same setup.
+- The daemon puts `C:\Program Files\Git\usr\bin` and `…\Git\bin` first in its PATH on Windows (`preferGitBash`), so agents and checks use Git Bash however the daemon was started.
+- Worktree removal retries with `core.longpaths=true`, then falls back to removing the folder with Node and running `git worktree prune`.
+
+**Checks** (real mvp repository):
+
+```
+setup took 48s, disk used ≈ 847 MB
+vitest exit 0 — Test Files 935 passed (935), Tests 15217 passed (15217), no "Denied ID"
+cleanup before the fix: Filename too long (worktree left on disk)
+cleanup after the fix: {"outcome":"deleted"} in 12s | still on disk: false | git worktree list: 0
+preferGitBash: C:\Program Files\Git\usr\bin | C:\Program Files\Git\bin | C:\Windows\System32 | …
+```
+
+The disk cost is about 850 MB per mvp task while it runs, not the "few tens of MB" I first claimed. It is freed when the worktree is removed.
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 25/25, recovery-check 9/9.

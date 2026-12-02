@@ -58,7 +58,7 @@ const workflows: Workflow[] = [
 ];
 
 const events = new Map<string, RunEvent[]>();
-const runsSeen: Array<{ role: string; title: string; files: string[]; hasEnv: boolean }> = [];
+const runsSeen: Array<{ role: string; title: string; files: string[]; hasEnv: boolean; knowsBranch: boolean }> = [];
 let idCounter = 0;
 
 function fileNameFor(prompt: string): string | null {
@@ -78,7 +78,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const role = worktreeName.split("-")[0] ?? "";
     const files = existsSync(worktree) ? readdirSync(worktree).filter((name) => name.endsWith(".txt")).sort() : [];
     const title = /agent-fleet task "([^"]+)"/.exec(input.prompt)?.[1] ?? "";
-    runsSeen.push({ role, title, files, hasEnv: existsSync(join(worktree, ".env")) });
+    runsSeen.push({ role, title, files, hasEnv: existsSync(join(worktree, ".env")), knowsBranch: input.prompt.includes("This worktree is the feature's integration branch `feat/calc-ops`") });
     if (role === "plan") {
       const planPath = /Write the plan to exactly (.+?plan\.md)/.exec(input.prompt)?.[1];
       const orderPath = /Then write (.+?order\.json) as JSON/.exec(input.prompt)?.[1];
@@ -223,6 +223,7 @@ check("a high-risk part runs develop then the regular reviewer, without planning
 check("the parent keeps the deep reviewer", byId(parent.id).steps.some((step) => step.role === "review" && step.agentId === "deep"), JSON.stringify(byId(parent.id).steps));
 const parentDev = runsSeen.find((run) => run.role === "dev" && run.title === "Calc operations");
 check("the parent's dev run sees every sub-task's work", ["add-multiply.txt", "add-negate.txt", "add-square.txt"].every((name) => parentDev?.files.includes(name)), JSON.stringify(parentDev?.files));
+check("the parent's developer is told its worktree is the integration branch", Boolean(parentDev?.knowsBranch));
 check("the parent was deep-reviewed before landing", runsSeen.some((run) => run.role === "review" && run.title === "Calc operations"));
 const parentPrs = ledger.filter((pr) => pr.head === INTEGRATION_BRANCH);
 check("exactly one pull request for the feature, from the integration branch into dev", parentPrs.length === 1 && parentPrs[0]?.base === "dev", JSON.stringify(parentPrs.map((pr) => `${pr.head} -> ${pr.base}`)));

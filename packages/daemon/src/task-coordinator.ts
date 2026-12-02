@@ -190,6 +190,11 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   return lines.join("\n");
 }
 
+function describeFeatureWorktree(task: Task): string {
+  if (!task.integrationBranch) return "";
+  return `This worktree is the feature's integration branch \`${task.integrationBranch}\`, checked out at its tip with every part merged in. Running the checks here is running them on that branch. Fix whatever breaks when the parts work together, and say in your final message that the checks ran on \`${task.integrationBranch}\` in this worktree.`;
+}
+
 function summarizeDiagnosis(report: string): string {
   const lines = report
     .split(/\r?\n/)
@@ -734,6 +739,7 @@ export class TaskCoordinator {
           : `There is no written plan. The task is:\n${task.description || task.title}`,
         describeAgent(agent, this.host.sharedSkillsOf(projectId)),
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
+        describeFeatureWorktree(task),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
         "Verify with the repository's existing tests and commands. Do not build fake services, mocks of real infrastructure or simulated environments just to make a check pass. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
@@ -954,6 +960,7 @@ export class TaskCoordinator {
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}. Earlier attempts stopped: ${recovery.reason}`,
         `A diagnosis found the root cause and a new approach: ${diagnosisPath}. Follow its "Next approach"; do not repeat what already failed.`,
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
+        describeFeatureWorktree(task),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
         "Verify with the repository's existing tests and commands. Do not build fake services or simulated environments just to make a check pass.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",

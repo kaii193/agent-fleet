@@ -28,10 +28,12 @@ export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | n
 
 export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {
   if (capacity <= 0) return [];
+  const heldFeatureIds = new Set(tasks.filter((task) => task.integrationBranch && task.isHeld).map((task) => task.id));
   const doneIds = new Set(tasks.filter((task) => task.stage === "done" && task.landings.every((landing) => landing.state === "merged" || landing.state === "local")).map((task) => task.id));
   return tasks
     .filter((task) => task.stage === "backlog" && task.dependsOn.every((dependencyId) => doneIds.has(dependencyId)))
     .filter((task) => !task.integrationBranch || task.dependsOn.length > 0)
+    .filter((task) => !task.parentId || !heldFeatureIds.has(task.parentId))
     .sort((left, right) => PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.createdAt.localeCompare(right.createdAt))
     .slice(0, capacity);
 }

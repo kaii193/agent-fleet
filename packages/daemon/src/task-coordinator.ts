@@ -320,6 +320,10 @@ export class TaskCoordinator {
 
   async holdTogether(taskIds: readonly string[]): Promise<Task[]> {
     const group = new Set(taskIds);
+    for (const taskId of taskIds) {
+      if (!this.requireTask(taskId).integrationBranch) continue;
+      for (const part of this.listTasks()) if (part.parentId === taskId && part.stage === "backlog") group.add(part.id);
+    }
     const members = [...group].map((taskId) => this.requireStage(taskId, "backlog"));
     const missing = this.listTasks()
       .filter((candidate) => candidate.stage === "backlog" && !group.has(candidate.id) && candidate.dependsOn.some((dependencyId) => group.has(dependencyId)))

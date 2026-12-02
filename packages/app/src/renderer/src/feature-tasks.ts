@@ -33,6 +33,17 @@ export function featureHue(featureId: string): number {
   return FEATURE_HUES[hash % FEATURE_HUES.length] ?? FEATURE_HUES[0] ?? 0;
 }
 
+const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing", "landing"]);
+
+export function hasActiveParts(parent: Task, tasks: readonly Task[]): boolean {
+  return subTasksOf(parent, tasks).some((part) => ACTIVE_STAGES.has(part.stage));
+}
+
+export function boardStageOf(task: Task, tasks: readonly Task[]): Task["stage"] {
+  if (!task.integrationBranch || ACTIVE_STAGES.has(task.stage) || task.stage === "done") return task.stage;
+  return hasActiveParts(task, tasks) ? "developing" : task.stage;
+}
+
 export function listFeatures(tasks: readonly Task[]): Task[] {
   return tasks.filter((task) => task.integrationBranch !== null);
 }

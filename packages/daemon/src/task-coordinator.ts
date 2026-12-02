@@ -120,6 +120,7 @@ const FAILURE_RULES = [
 const DEFAULT_GOAL_ROUNDS = 4;
 const MAX_AUTOMATIC_RETRIES = 3;
 const RETRY_DELAY_MS = 15 * 60 * 1000;
+const PERSON_ONLY_RETRIES = 1;
 const FRESH_PROGRESS = {
   workflowName: "",
   steps: [],
@@ -1130,9 +1131,17 @@ export class TaskCoordinator {
   }
 
   private stopForAutomaticFix(taskId: string, reason: string, kind: FailureKind | null = null): void {
+    const retryCount = this.requireTask(taskId).retryCount;
     const isPersonOnly = kind !== null && PERSON_ONLY_KINDS.has(kind);
-    const canRetry = !isPersonOnly && this.requireTask(taskId).retryCount < MAX_AUTOMATIC_RETRIES;
-    const ending = isPersonOnly ? "\nOnly a person can fix this; start the task again once it is done." : canRetry ? "" : `\nGave up after ${MAX_AUTOMATIC_RETRIES} automatic retries; it needs a person.`;
+    const retryLimit = isPersonOnly ? PERSON_ONLY_RETRIES : MAX_AUTOMATIC_RETRIES;
+    const canRetry = retryCount < retryLimit;
+    const ending = canRetry
+      ? isPersonOnly
+        ? "\nRetried once more in 15 minutes in case the diagnosis was wrong or the permission was granted; if it says the same again, it needs a person."
+        : ""
+      : isPersonOnly
+        ? "\nOnly a person can fix this; start the task again once it is done."
+        : `\nGave up after ${MAX_AUTOMATIC_RETRIES} automatic retries; it needs a person.`;
     this.update(taskId, { stage: "failed", checkRunId: null, failureReason: `${reason}${ending}`, isRetryable: canRetry, recovery: null, failureKind: kind });
   }
 

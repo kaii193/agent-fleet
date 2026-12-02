@@ -160,7 +160,7 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
         {isParked(task) && <span className="chip blocked">Blocked</span>}
         {task.stage === "failed" && task.isRetryable && (
           <span className="chip" data-testid="auto-retry" title="Agent Fleet starts it again by itself, about 15 minutes after it stopped">
-            Fixes itself · retry {task.retryCount + 1}/3
+            Fixes itself · retry {task.retryCount + 1}/{task.failureKind === "permission" || task.failureKind === "spec" ? 1 : 3}
           </span>
         )}
         {task.stage === "failed" && !task.isRetryable && <span className="chip blocked">Needs you{task.failureKind ? ` · ${FAILURE_KIND_LABELS[task.failureKind]}` : ""}</span>}

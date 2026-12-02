@@ -216,7 +216,7 @@ check("a merge conflict into the feature branch is diagnosed and resolved", Bool
 const shared = git(REPO, "show", "origin/feat/conflicting:shared.txt");
 check("the feature branch keeps both sides of the conflict", shared.includes("one") && shared.includes("two"), JSON.stringify(shared));
 const permissionTask = byId(permission.id);
-check("a missing permission stops for a person, names the command and is not retried", permissionTask.stage === "failed" && !permissionTask.isRetryable && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Only a person can fix this"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
+check("a missing permission names the command and gets exactly one more automatic try", permissionTask.stage === "failed" && permissionTask.isRetryable && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Retried once more in 15 minutes"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
 check("no task was moved to On hold by the system", orchestrator.listTasks().every((task) => task.stage !== "on-hold" || task.isHeld === false), orchestrator.listTasks().filter((task) => task.stage === "on-hold").map((task) => task.title).join(", "));
 check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
 

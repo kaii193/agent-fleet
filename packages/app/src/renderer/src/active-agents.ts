@@ -23,6 +23,11 @@ export const RUN_ROLE_LABELS: Record<RunRole, string> = {
   resolve: "Resolve conflict",
 };
 
+export function agentNameFor(run: Run, agentById: ReadonlyMap<string, AgentProfile>): string {
+  const agent = run.agentId ? agentById.get(run.agentId) : undefined;
+  return agent?.name ?? RUN_ROLE_LABELS[run.role];
+}
+
 const ACTIVE_STATUSES: ReadonlySet<Run["status"]> = new Set(["queued", "running"]);
 
 export function listActiveAgents(runs: readonly Run[], agents: readonly AgentProfile[], projects: readonly Project[], tasks: readonly Task[], daemonInfo: DaemonInfo | null): ActiveAgent[] {
@@ -38,7 +43,7 @@ export function listActiveAgents(runs: readonly Run[], agents: readonly AgentPro
         runId: run.id,
         projectId: run.projectId,
         taskId: run.taskId,
-        agentName: agent?.name ?? RUN_ROLE_LABELS[run.role],
+        agentName: agentNameFor(run, agentById),
         role: run.role,
         model: agent?.model ?? daemonInfo?.agent.model ?? "default model",
         repositoryName: projectById.get(run.projectId)?.name ?? "unknown",

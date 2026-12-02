@@ -30,6 +30,8 @@ export function applyBoardFilter(groups: readonly WorkspaceGroup[], filter: Boar
 
 const ATTENTION_STATUSES: ReadonlySet<RunStatus> = new Set(["failed", "interrupted"]);
 const ATTENTION_WINDOW_MS = 24 * 60 * 60 * 1000;
+const RECENT_RUN_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ACTIVE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(["running", "queued"]);
 const MS_PER_SECOND = 1000;
 const SECONDS_PER_MINUTE = 60;
 const MINUTES_PER_HOUR = 60;
@@ -63,6 +65,27 @@ export function groupRunsByProject(projects: readonly Project[], runs: readonly 
     activeLanes: lanes.filter((lane) => lane.runs.length > 0),
     idleProjects: lanes.filter((lane) => lane.runs.length === 0).map((lane) => lane.project),
   };
+}
+
+export interface TaskRunGroup {
+  taskId: string | null;
+  runs: Run[];
+  totalCostUsd: number;
+}
+
+export function isRecentRun(run: Run, now: Date): boolean {
+  if (ACTIVE_RUN_STATUSES.has(run.status)) return true;
+  return new Date(run.finishedAt ?? run.createdAt).getTime() >= now.getTime() - RECENT_RUN_WINDOW_MS;
+}
+
+export function groupRunsByTask(runs: readonly Run[]): TaskRunGroup[] {
+  const groups = new Map<string, TaskRunGroup>();
+  for (const run of [...runs].sort(newestFirst)) {
+    const key = run.taskId ?? run.id;
+    const group = groups.get(key) ?? { taskId: run.taskId, runs: [], totalCostUsd: 0 };
+    groups.set(key, { ...group, runs: [...group.runs, run], totalCostUsd: group.totalCostUsd + (run.totalCostUsd ?? 0) });
+  }
+  return [...groups.values()];
 }
 
 export function selectAttentionRuns(runs: readonly Run[], now: Date): Run[] {

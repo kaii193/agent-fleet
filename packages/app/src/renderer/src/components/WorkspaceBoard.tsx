@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { Project, Run, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, Project, Run, Task, Workspace } from "@agent-fleet/shared";
 import type { ContextStatus } from "../app-state";
 import type { WorkspaceGroup } from "../console-model";
 import { ProjectLanes } from "./ProjectLanes";
@@ -9,6 +9,8 @@ interface WorkspaceBoardProps {
   unassignedProjects: readonly Project[];
   contextStatus: Readonly<Record<string, ContextStatus>>;
   runs: readonly Run[];
+  tasks: readonly Task[];
+  agents: readonly AgentProfile[];
   selectedRunId: string | null;
   now: Date;
   onSelectRun: (runId: string) => void;
@@ -67,7 +69,7 @@ function AddRepoForm({ workspace, candidates, onAddRepo }: AddRepoFormProps) {
 }
 
 export function WorkspaceBoard(props: WorkspaceBoardProps) {
-  const { groups, unassignedProjects, contextStatus, runs, selectedRunId, now, onSelectRun, onEditContext, onAddRepo } = props;
+  const { groups, unassignedProjects, contextStatus, runs, tasks, agents, selectedRunId, now, onSelectRun, onEditContext, onAddRepo } = props;
 
   if (groups.length === 0) return <p className="muted empty">Add a git repository on the left to start.</p>;
 
@@ -109,7 +111,7 @@ export function WorkspaceBoard(props: WorkspaceBoardProps) {
                 <AddRepoForm workspace={workspace} candidates={unassignedProjects} onAddRepo={onAddRepo} />
               </div>
             )}
-            <ProjectLanes projects={projects} runs={runs} selectedRunId={selectedRunId} now={now} onSelectRun={onSelectRun} />
+            <ProjectLanes projects={projects} runs={runs} tasks={tasks} agents={agents} selectedRunId={selectedRunId} now={now} onSelectRun={onSelectRun} />
           </section>
         );
       })}

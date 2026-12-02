@@ -30,7 +30,7 @@ const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
-  ["fleet", "Fleet"],
+  ["fleet", "Runs"],
   ["tasks", "Tasks"],
   ["agents", "Agents"],
   ["team", "Team"],
@@ -420,6 +420,8 @@ export function App() {
                   unassignedProjects={unassignedProjects}
                   contextStatus={state.contextStatus}
                   runs={visibleRuns}
+                  tasks={state.tasks}
+                  agents={agentProfiles}
                   selectedRunId={state.selectedRunId}
                   now={now}
                   onSelectRun={selectRun}

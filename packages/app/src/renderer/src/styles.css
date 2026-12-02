@@ -2371,3 +2371,48 @@ button.skill-option:hover {
   background: color-mix(in srgb, var(--attention) 14%, transparent);
   font-weight: 600;
 }
+
+.task-runs {
+  display: grid;
+  gap: 8px;
+}
+
+.task-runs + .task-runs {
+  margin-top: 14px;
+}
+
+.task-runs-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.task-runs-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-card-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.run-card-note {
+  font-size: 13px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.show-older {
+  justify-self: start;
+  margin-top: 10px;
+}

@@ -58,6 +58,8 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
       risk,
       dependsOn: [],
       targetBranch: targetBranch.trim() || null,
+      parentId: null,
+      integrationBranch: null,
       hold: isHeld,
     });
     setIsSubmitting(false);

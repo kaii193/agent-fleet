@@ -91,6 +91,8 @@ export interface Task {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  parentId: string | null;
+  integrationBranch: string | null;
   mode: TaskMode;
   checkRunId: string | null;
   readinessNote: string | null;

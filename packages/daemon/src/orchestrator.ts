@@ -408,6 +408,8 @@ export class RunOrchestrator {
         homeProjectId: source.projectId,
         mode: { kind: "workflow", workflowId: this.team.requireWorkflow(source.workflowId).id },
         targetBranch: null,
+        parentId: null,
+        integrationBranch: null,
         priority: "P2",
         risk: null,
         dependsOn: [],
@@ -428,6 +430,10 @@ export class RunOrchestrator {
     if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
     this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
     const { hold, ...draft } = input;
+    const integrationBranch = draft.integrationBranch?.trim();
+    if (integrationBranch && !draft.parentId) {
+      await this.deps.landingGit.ensureRemoteBranch(this.requireProject(input.homeProjectId).repoPath, integrationBranch, this.targetBranchFor(input.homeProjectId, null, input.targetBranch));
+    }
     const task = await this.taskCoordinator.createTask({ ...draft, source: null, hold: hold ?? false });
     this.pumpTasks();
     return task;
@@ -508,8 +514,8 @@ export class RunOrchestrator {
     if (!allowed.includes(wanted)) throw new OrchestratorError(`Target branch ${wanted} is not allowed for this repository; allowed: ${allowed.join(", ")}`);
   }
 
-  private targetBranchFor(projectId: string, taskId: string | null): string {
-    const wanted = this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.targetBranch;
+  private targetBranchFor(projectId: string, taskId: string | null, requested: string | null = null): string {
+    const wanted = requested?.trim() || this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.targetBranch;
     const allowed = this.allowedTargetBranches(projectId);
     return wanted && allowed.includes(wanted) ? wanted : (allowed[0] ?? DEFAULT_TARGET_BRANCH);
   }
@@ -517,6 +523,33 @@ export class RunOrchestrator {
   private landsByPullRequest(projectId: string): boolean {
     const landing = this.repositorySettings.get(projectId)?.landing ?? "local";
     return landing !== "local";
+  }
+
+  private findTask(taskId: string | null): Task | undefined {
+    return taskId ? this.taskCoordinator.listTasks().find((task) => task.id === taskId) : undefined;
+  }
+
+  private integrationBranchOf(run: Run): string | null {
+    const parent = this.findTask(this.findTask(run.taskId)?.parentId ?? null);
+    return parent?.integrationBranch && parent.homeProjectId === run.projectId ? parent.integrationBranch : null;
+  }
+
+  private async pullRequestBase(run: Run, repoPath: string): Promise<{ baseCommit: string; startCommit: string }> {
+    const revParse = async (ref: string) => (await runGit(["rev-parse", ref], repoPath)).trim();
+    const task = this.findTask(run.taskId);
+    const parentBranch = this.integrationBranchOf(run);
+    if (parentBranch) {
+      await this.deps.landingGit.ensureRemoteBranch(repoPath, parentBranch, this.targetBranchFor(run.projectId, task?.parentId ?? null));
+      const commit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, parentBranch));
+      return { baseCommit: commit, startCommit: commit };
+    }
+    const target = this.targetBranchFor(run.projectId, run.taskId);
+    const targetCommit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, target));
+    if (!task?.integrationBranch || task.homeProjectId !== run.projectId) return { baseCommit: targetCommit, startCommit: targetCommit };
+    await this.deps.landingGit.ensureRemoteBranch(repoPath, task.integrationBranch, target);
+    const integrationCommit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, task.integrationBranch));
+    const mergeBase = (await runGit(["merge-base", targetCommit, integrationCommit], repoPath)).trim();
+    return { baseCommit: mergeBase, startCommit: integrationCommit };
   }
 
   private async landRun(runId: string, request: LandingRequest): Promise<LandingOutcome> {
@@ -527,6 +560,11 @@ export class RunOrchestrator {
     const hasChanges = await this.deps.landingGit.commitAll(run.worktreePath, request.title, run.baseCommit);
     if (!hasChanges) return { prUrl: null, autoMerge: false, state: "local", note: "No changes to land" };
     await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
+    const integrationBranch = this.integrationBranchOf(run);
+    if (integrationBranch) {
+      await this.deps.landingGit.mergeIntoBranch(run.worktreePath, integrationBranch, `Merge ${request.branch}: ${request.title}`);
+      return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
+    }
     const base = this.targetBranchFor(project.id, run.taskId);
     const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile });
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed;
@@ -1195,9 +1233,12 @@ export class RunOrchestrator {
     const project = this.requireProject(run.projectId);
     const settings = this.repositorySettings.get(project.id);
     const usesPullRequests = Boolean(run.taskId) && !run.resolvesRunId && (settings?.landing ?? "local") !== "local";
-    if (!run.baseCommit && usesPullRequests) {
-      const baseRef = await this.deps.landingGit.fetchTarget(project.repoPath, this.targetBranchFor(project.id, run.taskId));
-      this.updateRun(runId, { baseCommit: (await runGit(["rev-parse", baseRef], project.repoPath)).trim() });
+    let startCommit = run.baseCommit;
+    const isIntegrationRun = Boolean(this.findTask(run.taskId)?.integrationBranch);
+    if (usesPullRequests && (!run.baseCommit || isIntegrationRun)) {
+      const base = await this.pullRequestBase(run, project.repoPath);
+      if (!run.baseCommit) this.updateRun(runId, { baseCommit: base.baseCommit });
+      startCommit = base.startCommit;
     }
     if (!this.requireRun(runId).baseCommit) this.updateRun(runId, { baseCommit: await this.deps.git.readHeadCommit(project.repoPath) });
 
@@ -1215,7 +1256,7 @@ export class RunOrchestrator {
     const linkPaths = settings?.linkPaths ?? [];
     if ((linkPaths.length > 0 || usesPullRequests) && !run.resolvesRunId) {
       try {
-        const baseRef = usesPullRequests ? (this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
+        const baseRef = usesPullRequests ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
         await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef);
       } catch (error) {
         if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);

@@ -33,6 +33,8 @@ const taskDraftShape = {
   risk: z.enum(["low", "medium", "high"]).nullable(),
   dependsOn: z.array(z.string()).max(50),
   targetBranch: z.string().max(200).nullable().default(null),
+  parentId: z.string().nullable().default(null),
+  integrationBranch: z.string().max(200).nullable().default(null),
 };
 const createTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape, hold: z.boolean().default(false) });
 const updateTaskSchema = z.object({ taskId: z.string(), draft: z.object(taskDraftShape) });

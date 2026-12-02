@@ -42,6 +42,8 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
       enableAutoMerge: async () => undefined,
       pullRequestState: async () => "OPEN",
       pullRequestDetails: async () => ({ createdAt: "2026-01-01T00:00:00.000Z", checks: "none" }),
+      ensureRemoteBranch: async () => undefined,
+      mergeIntoBranch: async () => undefined,
     },
     contextFiles: {
       isDirectory: async () => true,

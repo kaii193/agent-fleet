@@ -30,6 +30,8 @@ export interface LandingGit {
   enableAutoMerge(repoPath: string, prUrl: string, method: string): Promise<void>;
   pullRequestState(repoPath: string, prUrl: string): Promise<PullRequestState>;
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
+  ensureRemoteBranch(repoPath: string, branch: string, fromBranch: string): Promise<void>;
+  mergeIntoBranch(worktreePath: string, branch: string, message: string): Promise<void>;
 }
 
 const GH_TIMEOUT_MS = 120_000;
@@ -39,6 +41,7 @@ const pullRequestDetailsSchema = z.object({
   createdAt: z.string(),
   statusCheckRollup: z.array(z.object({ status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).loose()).nullish(),
 });
+const MERGE_PUSH_ATTEMPTS = 3;
 const COMMIT_TYPES = new Set(["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore"]);
 
 function ghCommand(): { file: string; prefix: string[] } {
@@ -66,6 +69,28 @@ async function wrapGit<T>(action: string, work: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (error instanceof GitCommandError) throw new LandingError(`${action} failed: ${error.message.slice(0, 400)}`);
     throw error;
+  }
+}
+
+async function mergeOnce(worktreePath: string, branch: string, message: string, workCommit: string): Promise<boolean> {
+  await wrapGit(`git fetch origin ${branch}`, () => runGit(["fetch", "--quiet", "origin", branch], worktreePath));
+  await wrapGit(`git checkout origin/${branch}`, () => runGit(["checkout", "--quiet", "--detach", `origin/${branch}`], worktreePath));
+  try {
+    await runGit([...FLEET_IDENTITY, "merge", "--no-ff", "-m", message, workCommit], worktreePath);
+  } catch (error) {
+    if (!(error instanceof GitCommandError)) throw error;
+    const conflicted = (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath).catch(() => "")).trim().split("\n").filter(Boolean);
+    await runGit(["merge", "--abort"], worktreePath).catch(() => "");
+    await runGit(["checkout", "--quiet", "--detach", workCommit], worktreePath);
+    throw new LandingError(`Merging into ${branch} conflicts in: ${conflicted.join(", ") || error.message.slice(0, 200)}`);
+  }
+  try {
+    await runGit(["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], worktreePath);
+    return true;
+  } catch (error) {
+    if (!(error instanceof GitCommandError)) throw error;
+    await runGit(["checkout", "--quiet", "--detach", workCommit], worktreePath);
+    return false;
   }
 }
 
@@ -107,6 +132,25 @@ export const systemLandingGit: LandingGit = {
     if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
     return { createdAt: parsed.data.createdAt, checks: summarizeChecks(parsed.data.statusCheckRollup ?? []) };
   },
+  async ensureRemoteBranch(repoPath, branch, fromBranch) {
+    const existing = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));
+    if (existing.trim()) return;
+    await wrapGit(`git fetch origin ${fromBranch}`, () => runGit(["fetch", "--quiet", "origin", fromBranch], repoPath));
+    try {
+      await runGit(["push", "--quiet", "origin", `refs/remotes/origin/${fromBranch}:refs/heads/${branch}`], repoPath);
+    } catch (error) {
+      if (!(error instanceof GitCommandError)) throw error;
+      const createdMeanwhile = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));
+      if (!createdMeanwhile.trim()) throw new LandingError(`git push ${branch} failed: ${error.message.slice(0, 400)}`);
+    }
+  },
+  async mergeIntoBranch(worktreePath, branch, message) {
+    const workCommit = (await wrapGit("git rev-parse", () => runGit(["rev-parse", "HEAD"], worktreePath))).trim();
+    for (let attempt = 0; attempt < MERGE_PUSH_ATTEMPTS; attempt++) {
+      if (await mergeOnce(worktreePath, branch, message, workCommit)) return;
+    }
+    throw new LandingError(`Could not push the merge into ${branch}: it kept moving while merging`);
+  },
 };
 
 export function branchNameFor(commitTitle: string, title: string, taskId: string): string {
@@ -120,6 +164,11 @@ export function branchNameFor(commitTitle: string, title: string, taskId: string
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
   return `${prefix}/${slug || "task"}-${taskId.slice(0, 8)}`;
+}
+
+export function childBranchName(integrationBranch: string, commitTitle: string, title: string, taskId: string): string {
+  const ownName = branchNameFor(commitTitle, title, taskId);
+  return `${integrationBranch}--${ownName.slice(ownName.indexOf("/") + 1)}`;
 }
 
 export function fallbackCommitTitle(title: string): string {

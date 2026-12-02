@@ -27,6 +27,8 @@ export interface TaskDraftParams {
   risk: TaskRisk | null;
   dependsOn: string[];
   targetBranch: string | null;
+  parentId: string | null;
+  integrationBranch: string | null;
 }
 
 export interface CreateTaskParams extends TaskDraftParams {

@@ -101,6 +101,8 @@ function summarizeTask(task: Task, projects: readonly Project[]) {
     workflow: task.workflowName || (task.mode.kind === "auto" ? "chosen by risk when it starts" : task.mode.kind),
     priority: task.priority,
     risk: task.risk ?? "decided by the supervisor",
+    ...(task.integrationBranch ? { integrationBranch: task.integrationBranch, subTasks: task.dependsOn.length } : {}),
+    ...(task.parentId ? { parentTaskId: task.parentId } : {}),
     updatedAt: task.updatedAt,
   };
 }
@@ -236,6 +238,8 @@ export const TOOLS: readonly McpTool[] = [
       review: z.boolean().optional().describe("With goal_only: also review before gathering."),
       target_branch: z.string().optional().describe("Branch the pull request targets, when the repository allows more than one (e.g. main or dev for mvp); empty = the repository's default."),
       hold: z.boolean().optional().describe("true only when the user says not to start it yet; it then waits On hold until a person drags it to Queued in the app."),
+      integration_branch: z.string().optional().describe("Makes this the parent task of a multi-part feature, e.g. feat/findy-memory. Its sub-tasks merge into this branch on GitHub; once all are done it runs the checks and a deep review on the whole branch and opens ONE pull request into the target branch. Create the parent first, then its sub-tasks with `parent`."),
+      parent: z.string().optional().describe("Parent task id (or unique prefix) with an integration branch. The sub-task never opens its own pull request: when its review is clear it merges into the parent's branch, and tasks depending on it start right away."),
     }),
     async run(args, daemon) {
       const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
@@ -251,6 +255,8 @@ export const TOOLS: readonly McpTool[] = [
         risk: args.risk ?? null,
         dependsOn: resolveDependencies(tasks, args.depends_on),
         targetBranch: args.target_branch?.trim() || null,
+        parentId: args.parent?.trim() ? findTask(tasks, args.parent).id : null,
+        integrationBranch: args.integration_branch?.trim() || null,
         hold: args.hold ?? false,
       });
       return { ...summarizeTask(task, projects), next: describeNextStep(task), note: APPROVAL_NOTE };
@@ -274,6 +280,7 @@ export const TOOLS: readonly McpTool[] = [
       goal_only: z.boolean().optional(),
       review: z.boolean().optional(),
       target_branch: z.string().optional().describe("New target branch; an empty string means the repository's default."),
+      parent: z.string().optional().describe("Move the task under this parent task (id or prefix); an empty string makes it a standalone task again."),
     }),
     async run(args, daemon) {
       const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
@@ -292,6 +299,8 @@ export const TOOLS: readonly McpTool[] = [
           risk: args.risk === undefined ? task.risk : args.risk === "auto" ? null : args.risk,
           dependsOn: args.depends_on === undefined ? task.dependsOn : resolveDependencies(tasks, args.depends_on),
           targetBranch: args.target_branch === undefined ? task.targetBranch : args.target_branch.trim() || null,
+          parentId: args.parent === undefined ? task.parentId : args.parent.trim() ? findTask(tasks, args.parent).id : null,
+          integrationBranch: task.integrationBranch,
         },
       });
       const final = updated.stage === "needs-input" ? await daemon("resubmitTask", { taskId: updated.id }) : updated;

@@ -104,6 +104,8 @@ const taskSchema = z.object({
   fixRunIds: z.array(z.string()).default([]),
   commitTitle: z.string().nullable().default(null),
   targetBranch: z.string().nullable().default(null),
+  parentId: z.string().nullable().default(null),
+  integrationBranch: z.string().nullable().default(null),
   landings: z
     .array(
       z.object({

@@ -31,6 +31,7 @@ export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task
   const doneIds = new Set(tasks.filter((task) => task.stage === "done" && task.landings.every((landing) => landing.state === "merged" || landing.state === "local")).map((task) => task.id));
   return tasks
     .filter((task) => task.stage === "backlog" && task.dependsOn.every((dependencyId) => doneIds.has(dependencyId)))
+    .filter((task) => !task.integrationBranch || task.dependsOn.length > 0)
     .sort((left, right) => PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.createdAt.localeCompare(right.createdAt))
     .slice(0, capacity);
 }

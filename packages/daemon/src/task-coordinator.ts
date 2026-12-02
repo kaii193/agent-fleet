@@ -4,7 +4,7 @@ import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, SweepTaskNote,
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
-import { branchNameFor, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
+import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -50,6 +50,8 @@ export interface TaskDraft {
   risk: TaskRisk | null;
   dependsOn: string[];
   targetBranch: string | null;
+  parentId: string | null;
+  integrationBranch: string | null;
 }
 
 export interface NewTask extends TaskDraft {
@@ -92,6 +94,8 @@ const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const PROOF_FILE = "proof.md";
 const PR_BODY_FILE = "pr-body.md";
+const BRANCH_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const PARENT_OPEN_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "checking"]);
 const ISSUE_REFERENCE_PATTERN = /(?:^|[^\w&])#(\d+)\b|github\.com\/[\w.-]+\/[\w.-]+\/issues\/(\d+)/g;
 const DIFF_DIRECTORY = "diffs";
 const DEFAULT_GOAL_ROUNDS = 9;
@@ -207,6 +211,7 @@ export class TaskCoordinator {
     this.host.requireProject(input.homeProjectId);
     const { hold, ...fields } = input;
     const draft = this.validateDraft(fields, null);
+    this.assertValidParent(draft.parentId, input.homeProjectId, null);
     if (!hold) this.assertNoHeldDependency(draft.dependsOn);
     const createdAt = this.host.now().toISOString();
     const task: Task = {
@@ -222,6 +227,7 @@ export class TaskCoordinator {
       updatedAt: createdAt,
     };
     this.tasks.set(task.id, task);
+    this.linkToParent(task.id, null, task.parentId);
     this.host.notifyTask(task);
     await mkdir(this.taskDirectory(task.id), { recursive: true });
     await this.host.persist();
@@ -251,8 +257,13 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks in the backlog or waiting for input can be edited`);
     const validated = this.validateDraft(draft, taskId);
+    this.assertValidParent(validated.parentId, task.homeProjectId, taskId);
+    if (task.integrationBranch && !validated.integrationBranch) throw new TaskError("A parent task keeps its integration branch");
     if (task.stage === "backlog") this.assertNoHeldDependency(validated.dependsOn);
-    const next = this.update(taskId, { ...validated, isChecked: false });
+    const children = this.listTasks().filter((candidate) => candidate.parentId === taskId).map((child) => child.id);
+    const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
+    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false });
+    this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
     if (next.stage !== "backlog" && next.stage !== "on-hold") return next;
     await this.check(taskId);
@@ -260,8 +271,31 @@ export class TaskCoordinator {
   }
 
   removeTask(taskId: string): void {
-    this.requireTask(taskId);
+    const task = this.requireTask(taskId);
+    if (this.listTasks().some((candidate) => candidate.parentId === taskId)) throw new TaskError(`Task ${taskId} still has sub-tasks; delete or move them first`);
+    this.linkToParent(taskId, task.parentId, null);
     this.tasks.delete(taskId);
+  }
+
+  private assertValidParent(parentId: string | null, homeProjectId: string, taskId: string | null): void {
+    if (!parentId) return;
+    const parent = this.tasks.get(parentId);
+    if (!parent) throw new TaskError(`Unknown parent task ${parentId}`);
+    if (parentId === taskId) throw new TaskError("A task cannot be its own parent");
+    if (!parent.integrationBranch) throw new TaskError(`Task ${parentId} has no integration branch, so it cannot hold sub-tasks`);
+    if (parent.homeProjectId !== homeProjectId) throw new TaskError("A sub-task must live in the same repository as its parent");
+    const isAlreadyChild = taskId !== null && this.tasks.get(taskId)?.parentId === parentId;
+    if (!isAlreadyChild && !PARENT_OPEN_STAGES.has(parent.stage)) throw new TaskError(`The parent task is ${parent.stage}; sub-tasks can only be added before it starts`);
+  }
+
+  private linkToParent(childId: string, previousParentId: string | null, parentId: string | null): void {
+    if (previousParentId && previousParentId !== parentId && this.tasks.has(previousParentId)) {
+      const previous = this.requireTask(previousParentId);
+      this.update(previousParentId, { dependsOn: previous.dependsOn.filter((dependencyId) => dependencyId !== childId) });
+    }
+    if (!parentId) return;
+    const parent = this.requireTask(parentId);
+    if (!parent.dependsOn.includes(childId)) this.update(parentId, { dependsOn: [...parent.dependsOn, childId] });
   }
 
   async startTogether(taskIds: readonly string[]): Promise<Task[]> {
@@ -341,7 +375,16 @@ export class TaskCoordinator {
     if (unknown.length > 0) throw new TaskError(`Unknown tasks in dependsOn: ${unknown.join(", ")}`);
     if (taskId && dependsOn.includes(taskId)) throw new TaskError("A task cannot depend on itself");
     const targetBranch = draft.targetBranch?.trim() || null;
-    return { ...draft, title, description: draft.description.trim(), dependsOn, targetBranch };
+    const parentId = draft.parentId?.trim() || null;
+    const integrationBranch = draft.integrationBranch?.trim() || null;
+    if (parentId && integrationBranch) throw new TaskError("A task is either a parent with an integration branch or a sub-task, not both");
+    if (integrationBranch && (!BRANCH_NAME_PATTERN.test(integrationBranch) || integrationBranch.includes("..") || integrationBranch.endsWith("/") || integrationBranch.endsWith(".lock"))) {
+      throw new TaskError(`${integrationBranch} is not a valid branch name`);
+    }
+    if (integrationBranch && this.listTasks().some((task) => task.id !== taskId && task.integrationBranch === integrationBranch)) {
+      throw new TaskError(`Another task already uses the integration branch ${integrationBranch}`);
+    }
+    return { ...draft, title, description: draft.description.trim(), dependsOn, targetBranch, parentId, integrationBranch };
   }
 
   private async startReadinessCheck(taskId: string, supervisor: AgentProfile): Promise<void> {
@@ -399,8 +442,10 @@ export class TaskCoordinator {
   }
 
   private async begin(taskId: string, risk: TaskRisk): Promise<void> {
-    const workflow = this.host.workflowFor(this.requireTask(taskId), risk);
-    this.update(taskId, { risk, workflowName: workflow.name, steps: workflow.steps.map((step) => ({ ...step })), stepIndex: 0 });
+    const task = this.requireTask(taskId);
+    const workflow = this.host.workflowFor(task, risk);
+    const steps = task.integrationBranch ? workflow.steps.filter((step) => step.role !== "plan") : workflow.steps;
+    this.update(taskId, { risk, workflowName: workflow.name, steps: steps.map((step) => ({ ...step })), stepIndex: 0 });
     await this.startStep(taskId);
   }
 
@@ -814,7 +859,8 @@ export class TaskCoordinator {
   private async land(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
     const title = task.commitTitle ?? fallbackCommitTitle(task.title);
-    const branch = branchNameFor(title, task.title, task.id);
+    const parentBranch = task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null;
+    const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
     const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
     await writeFile(bodyFile, await this.pullRequestBody(taskId), "utf8");
     const landings: TaskLanding[] = [];
@@ -840,7 +886,10 @@ export class TaskCoordinator {
       ...[...referenced].filter((issueNumber) => issueNumber !== task.source?.number).map((issueNumber) => `Refs #${issueNumber}`),
     ];
     const header = links.length > 0 ? `${links.join("\n")}\n\n` : "";
-    return `${header}${proof}\n---\nOpened by Agent Fleet after the goal was met and the review was clear. Testing: see the checks above.\n`;
+    const children = this.listTasks().filter((candidate) => candidate.parentId === taskId);
+    const childLines = children.map((child) => `- ${child.title} — ${child.landings.map((landing) => `\`${landing.branch}\` (${landing.state})`).join(", ") || "no changes"}`);
+    const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
+    return `${header}${subTasks}${proof}\n---\nOpened by Agent Fleet after the goal was met and the review was clear. Testing: see the checks above.\n`;
   }
 
   private async finishLanding(taskId: string): Promise<void> {

@@ -32,6 +32,7 @@ export interface LandingGit {
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
   ensureRemoteBranch(repoPath: string, branch: string, fromBranch: string): Promise<void>;
   mergeIntoBranch(worktreePath: string, branch: string, message: string): Promise<void>;
+  mergeForResolution(worktreePath: string, branch: string, message: string): Promise<string[]>;
 }
 
 const GH_TIMEOUT_MS = 120_000;
@@ -142,6 +143,18 @@ export const systemLandingGit: LandingGit = {
       if (!(error instanceof GitCommandError)) throw error;
       const createdMeanwhile = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));
       if (!createdMeanwhile.trim()) throw new LandingError(`git push ${branch} failed: ${error.message.slice(0, 400)}`);
+    }
+  },
+  async mergeForResolution(worktreePath, branch, message) {
+    await wrapGit(`git fetch origin ${branch}`, () => runGit(["fetch", "--quiet", "origin", branch], worktreePath));
+    try {
+      await runGit([...FLEET_IDENTITY, "merge", "--no-ff", "-m", message, `origin/${branch}`], worktreePath);
+      return [];
+    } catch (error) {
+      if (!(error instanceof GitCommandError)) throw error;
+      const conflicted = (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath)).trim().split("\n").filter(Boolean);
+      if (conflicted.length === 0) throw new LandingError(`Merging ${branch} into the worktree failed: ${error.message.slice(0, 300)}`);
+      return conflicted;
     }
   },
   async mergeIntoBranch(worktreePath, branch, message) {

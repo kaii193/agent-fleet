@@ -43,6 +43,7 @@ import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest
 import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
+import { describeComparisons, runChecks, type CheckComparison } from "./check-compare.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
@@ -144,6 +145,7 @@ const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   plan: [...READ_TOOLS, "Edit", "Write", "Skill"],
   dev: [...READ_TOOLS, "Edit", "Write", "Skill"],
   review: [...READ_TOOLS, "Edit", "Write", "Skill"],
+  diagnose: [...READ_TOOLS, "Write", "Skill"],
 };
 
 function summarizeForCommit(prompt: string): string {
@@ -525,6 +527,43 @@ export class RunOrchestrator {
     return landing !== "local";
   }
 
+  private async compareChecks(taskId: string): Promise<string> {
+    const task = this.findTask(taskId);
+    if (!task) return "The task no longer exists.";
+    const comparisons: CheckComparison[] = [];
+    for (const runId of task.devRunIds) {
+      const run = this.requireRun(runId);
+      const commands = this.team.devAgentFor(run.projectId)?.commandAllowlist ?? [];
+      if (!run.worktreePath || !run.baseCommit || commands.length === 0) continue;
+      const project = this.requireProject(run.projectId);
+      const inWorktree = await runChecks(commands, run.worktreePath);
+      const baseName = `check-${this.deps.createId()}`;
+      const basePath = runWorktreePath(project.repoPath, baseName);
+      try {
+        await this.deps.prepareWorktree(project.repoPath, baseName, worktreeBranchName(baseName), this.repositorySettings.get(project.id)?.linkPaths ?? [], run.baseCommit);
+        comparisons.push({ repository: project.name, inWorktree, atBase: await runChecks(commands, basePath) });
+      } finally {
+        await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: basePath, worktreeName: baseName }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the check worktree ${baseName}`, error));
+      }
+    }
+    return describeComparisons(comparisons);
+  }
+
+  private async prepareConflictResolution(taskId: string): Promise<string[]> {
+    const task = this.findTask(taskId);
+    const conflicted: string[] = [];
+    for (const runId of task?.devRunIds ?? []) {
+      const run = this.requireRun(runId);
+      const branch = this.integrationBranchOf(run);
+      if (!branch || !run.worktreePath || !run.baseCommit) continue;
+      await this.deps.landingGit.commitAll(run.worktreePath, `wip: ${task?.title ?? runId}`, run.baseCommit);
+      conflicted.push(...(await this.deps.landingGit.mergeForResolution(run.worktreePath, branch, `Merge ${branch} into the work of task ${taskId.slice(0, 8)}`)));
+      const project = this.requireProject(run.projectId);
+      this.updateRun(runId, { baseCommit: (await runGit(["rev-parse", `origin/${branch}`], project.repoPath)).trim() });
+    }
+    return conflicted;
+  }
+
   private findTask(taskId: string | null): Task | undefined {
     return taskId ? this.taskCoordinator.listTasks().find((task) => task.id === taskId) : undefined;
   }
@@ -629,6 +668,8 @@ export class RunOrchestrator {
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
       landRun: (runId, request) => this.landRun(runId, request),
+      compareChecks: (taskId) => this.compareChecks(taskId),
+      prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],

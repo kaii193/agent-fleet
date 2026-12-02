@@ -21,6 +21,7 @@ export const RUN_ROLE_LABELS: Record<RunRole, string> = {
   dev: "Develop",
   review: "Review",
   resolve: "Resolve conflict",
+  diagnose: "Diagnose",
 };
 
 export function agentNameFor(run: Run, agentById: ReadonlyMap<string, AgentProfile>): string {

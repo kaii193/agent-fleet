@@ -129,6 +129,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
       pullRequestDetails: async () => ({ createdAt: "2026-01-01T00:00:00.000Z", checks: "none" }),
       ensureRemoteBranch: async () => undefined,
       mergeIntoBranch: async () => undefined,
+      mergeForResolution: async () => [],
     },
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
     maxConcurrentRuns: 2,

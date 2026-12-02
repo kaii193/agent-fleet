@@ -1,0 +1,214 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
+import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
+import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
+import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
+import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
+import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
+import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
+import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
+import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const WORK = join(tmpdir(), "agent-fleet-recovery-check");
+const BARE = join(WORK, "origin.git");
+const REPO = join(WORK, "calc");
+const DEADLINE_MS = 180_000;
+const CHECK_COMMAND = `node -e "process.exit(require('fs').existsSync('broken.flag') ? 1 : 0)"`;
+process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const log = (...parts: unknown[]) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
+const results: Array<{ name: string; passed: boolean }> = [];
+const check = (name: string, passed: boolean, detail = "") => {
+  results.push({ name, passed });
+  log(`${passed ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+rmSync(WORK, { recursive: true, force: true });
+mkdirSync(WORK, { recursive: true });
+git(WORK, "init", "-q", "--bare", "-b", "main", BARE);
+const seed = join(WORK, "seed");
+mkdirSync(seed);
+git(seed, "init", "-q", "-b", "main");
+writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
+writeFileSync(join(seed, "shared.txt"), "base\n");
+git(seed, "add", "-A");
+git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
+git(seed, "remote", "add", "origin", BARE);
+git(seed, "push", "-q", "origin", "main", "main:dev");
+git(WORK, "clone", "-q", BARE, REPO);
+
+const agents: AgentProfile[] = [
+  { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: [CHECK_COMMAND] },
+  { id: "planner", name: "Planner", role: "plan", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "reviewer", name: "Reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+];
+const workflows: Workflow[] = [
+  { id: "quick", name: "Quick", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }] },
+  { id: "standard", name: "Standard", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
+  { id: "high-risk", name: "High risk", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
+];
+
+const events = new Map<string, RunEvent[]>();
+const runsSeen: Array<{ role: string; title: string; isRecovery: boolean }> = [];
+let idCounter = 0;
+
+function instructionsOf(input: StartClaudeRunInput): string {
+  const index = input.args.indexOf("--append-system-prompt-file");
+  const file = index >= 0 ? input.args[index + 1] : undefined;
+  return `${input.prompt}\n${file && existsSync(file) ? readFileSync(file, "utf8") : ""}`;
+}
+
+function act(role: string, title: string, text: string, worktree: string): string {
+  const isRecovery = text.includes("A diagnosis found the root cause");
+  runsSeen.push({ role, title, isRecovery });
+  if (role === "diagnose") {
+    const diagnosisPath = /Write your report to exactly (.+?\.md):/.exec(text)?.[1] ?? "";
+    const evidence = /without the task's changes: (\S+)/.exec(text)?.[1] ?? "";
+    const verdict = text.includes("left conflict markers in:") ? "conflict" : title.includes("environment") ? "environment" : "code";
+    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\nDiagnosis: ${verdict}\n`);
+    return "done";
+  }
+  if (role === "review") {
+    const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
+    if (reviewPath) writeFileSync(reviewPath, "# Review\n\nVerdict: clear\n");
+    return "done";
+  }
+  if (role !== "dev") return "done";
+  if (title === "Code bug") {
+    if (isRecovery) {
+      rmSync(join(worktree, "broken.flag"), { force: true });
+      return "Goal: met";
+    }
+    writeFileSync(join(worktree, "feature.txt"), "feature\n");
+    writeFileSync(join(worktree, "broken.flag"), "x\n");
+    return "Goal: not met — the check exits 1";
+  }
+  if (title === "Needs environment") {
+    writeFileSync(join(worktree, "env-feature.txt"), "feature\n");
+    return "Goal: not met — the database is unreachable";
+  }
+  const shared = join(worktree, "shared.txt");
+  if (isRecovery && readFileSync(shared, "utf8").includes("<<<<<<<")) {
+    writeFileSync(shared, "one\ntwo\n");
+    return "done";
+  }
+  if (title === "Part one") writeFileSync(shared, "one\n");
+  if (title === "Part two") writeFileSync(shared, "two\n");
+  if (title === "Conflicting feature") writeFileSync(join(worktree, "feature-check.txt"), "ok\n");
+  return "done";
+}
+
+function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
+  let finish: (exit: ClaudeRunExit) => void = () => undefined;
+  const finished = new Promise<ClaudeRunExit>((done) => {
+    finish = done;
+  });
+  const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
+  const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  setTimeout(() => {
+    mkdirSync(worktree, { recursive: true });
+    const text = instructionsOf(input);
+    const role = worktreeName.split("-")[0] ?? "";
+    const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
+    const resultText = act(role, title, text, worktree);
+    input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
+    if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: fake" });
+    input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText });
+    finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
+  }, 50);
+  return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }) };
+}
+
+const orchestrator = await RunOrchestrator.create({
+  store: {
+    load: async () => ({
+      workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
+      repositorySettings: [{ projectId: "p1", linkPaths: [], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash" }],
+    }),
+    save: async () => undefined,
+  },
+  runLog: {
+    append: (runId: string, event: RunEvent) => void events.set(runId, [...(events.get(runId) ?? []), event]),
+    close: async () => undefined,
+    read: async (runId: string) => events.get(runId) ?? [],
+  },
+  git: { resolveRepoRoot: async () => REPO, readHeadCommit: async () => git(REPO, "rev-parse", "HEAD") },
+  startRun: fakeClaude,
+  computeWorktreeDiff,
+  deleteWorktree: deleteRunWorktree,
+  gather: systemGatherGit,
+  autoGather: false,
+  issueReader: { listLabeledIssues: async () => [] },
+  issuePollMinutes: 0,
+  prepareWorktree: prepareRunWorktree,
+  schedulerIntervalMs: 0,
+  sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: join(WORK, "sweeps") },
+  storage: {
+    sizes: async () => ({ dataDir: WORK, runLogBytes: 0, taskFileBytes: 0, sweepReportBytes: 0, sweepReportCount: 0, daemonLogBytes: 0 }),
+    removeRunFiles: async () => undefined,
+    removeTaskFiles: async () => undefined,
+    clearSweepReports: async () => 0,
+    clearDaemonLog: async () => undefined,
+  },
+  landingGit: systemLandingGit,
+  contextFiles: new RunContextWriter(join(WORK, "run-contexts")),
+  skills: { listSkills: async () => [] },
+  tasksRoot: join(WORK, "tasks"),
+  agent: { executable: "claude", allowedTools: ["Read"], maxTurns: null, maxBudgetUsd: null, model: null },
+  maxConcurrentRuns: 8,
+  notify: () => undefined,
+  reportError: (message, error) => log("reportError:", message, error instanceof Error ? error.message : error),
+  now: () => new Date(),
+  createId: () => `t${String(++idCounter).padStart(3, "0")}-0000-0000-0000-000000000000`,
+});
+
+const draft = { homeProjectId: "p1", mode: { kind: "auto" as const }, targetBranch: null, priority: "P2" as const, integrationBranch: null, parentId: null, hold: true, dependsOn: [] };
+const goal = { condition: "the check passes", rounds: 2 };
+const codeBug = await orchestrator.createTask({ ...draft, title: "Code bug", description: "x", risk: "low", goal });
+const environment = await orchestrator.createTask({ ...draft, title: "Needs environment", description: "x", risk: "low", goal });
+const feature = await orchestrator.createTask({ ...draft, title: "Conflicting feature", description: "x", risk: "high", goal: null, integrationBranch: "feat/conflicting" });
+const partOne = await orchestrator.createTask({ ...draft, title: "Part one", description: "x", risk: "low", goal: null, parentId: feature.id });
+const partTwo = await orchestrator.createTask({ ...draft, title: "Part two", description: "x", risk: "low", goal: null, parentId: feature.id });
+await orchestrator.startTasks([codeBug.id, environment.id, feature.id, partOne.id, partTwo.id]);
+
+const byId = (id: string): Task => {
+  const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
+  if (!task) throw new Error(`task ${id} vanished`);
+  return task;
+};
+const names: Record<string, string> = { [codeBug.id]: "code", [environment.id]: "environment", [feature.id]: "feature", [partOne.id]: "part one", [partTwo.id]: "part two" };
+const lastSeen: Record<string, string> = {};
+const deadline = Date.now() + DEADLINE_MS;
+while (Date.now() < deadline) {
+  orchestrator.pumpTasks();
+  for (const id of Object.keys(names)) {
+    const task = byId(id);
+    const marker = `${task.stage} diag=${task.diagnosisCount} ${task.landings.map((landing) => `${landing.branch}:${landing.state}`).join(",")}`;
+    if (lastSeen[id] !== marker) log(`${names[id]} -> ${marker}`);
+    lastSeen[id] = marker;
+  }
+  const isSettled = (id: string) => ["done", "on-hold", "failed"].includes(byId(id).stage) && !byId(id).recovery;
+  if ([codeBug.id, environment.id, feature.id].every(isSettled) && byId(feature.id).landings.length > 0) break;
+  await sleep(300);
+}
+
+const evidence = readFileSync(join(WORK, "tasks", codeBug.id, "check-evidence.md"), "utf8");
+check("the evidence compares the worktree with the base commit", /task's worktree[\s\S]*failed \(exit 1\)[\s\S]*base commit[\s\S]*passed/.test(evidence));
+check("a code failure is diagnosed, fixed with a new approach and lands", byId(codeBug.id).stage === "done" && byId(codeBug.id).diagnosisCount === 1 && runsSeen.some((run) => run.title === "Code bug" && run.isRecovery), `${byId(codeBug.id).stage} diag=${byId(codeBug.id).diagnosisCount}`);
+const environmentTask = byId(environment.id);
+check("an environment failure stops with the diagnosis and no extra dev round", environmentTask.stage === "on-hold" && (environmentTask.readinessNote ?? "").includes("Diagnosis: environment") && runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length === 1, `${environmentTask.stage} devRuns=${runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length} note=${JSON.stringify(environmentTask.readinessNote)}`);
+const conflicted = [partOne.id, partTwo.id].map(byId).find((part) => part.diagnosisCount > 0);
+check("a merge conflict into the feature branch is diagnosed and resolved", Boolean(conflicted) && [partOne.id, partTwo.id].every((id) => byId(id).stage === "done"), conflicted ? names[conflicted.id] : "no part needed a diagnosis");
+const shared = git(REPO, "show", "origin/feat/conflicting:shared.txt");
+check("the feature branch keeps both sides of the conflict", shared.includes("one") && shared.includes("two"), JSON.stringify(shared));
+check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
+
+const failed = results.filter((result) => !result.passed);
+log(`${results.length - failed.length}/${results.length} checks passed`);
+process.exit(failed.length > 0 ? 1 : 0);

@@ -2,7 +2,7 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "stopped
 
 export type RunMergeState = "waiting" | "resolving" | "merged" | "needs-you";
 
-export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve" | "supervise";
+export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve" | "supervise" | "diagnose";
 
 export type TaskStage =
   | "on-hold"
@@ -93,6 +93,9 @@ export interface Task {
   dependsOn: string[];
   parentId: string | null;
   integrationBranch: string | null;
+  diagnosisCount: number;
+  diagnosisNote: string | null;
+  recovery: TaskRecovery | null;
   mode: TaskMode;
   checkRunId: string | null;
   readinessNote: string | null;
@@ -151,6 +154,12 @@ export interface RepositorySettings {
   targetBranch: string | null;
   allowedTargetBranches: string[];
   mergeMethod: MergeMethod;
+}
+
+export interface TaskRecovery {
+  kind: "goal" | "review" | "landing";
+  reason: string;
+  runId: string | null;
 }
 
 export interface TaskLanding {

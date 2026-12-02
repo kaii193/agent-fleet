@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, Project, ReviewVerdict, Run, RunRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -12,7 +12,7 @@ export class TaskError extends Error {
 
 export interface TaskRunSpec {
   taskId: string;
-  role: Extract<RunRole, "plan" | "dev" | "review" | "supervise">;
+  role: Extract<RunRole, "plan" | "dev" | "review" | "supervise" | "diagnose">;
   projectId: string;
   agentId: string;
   prompt: string;
@@ -80,6 +80,8 @@ export interface TaskHost {
   gatherTaskRun(runId: string): Promise<void>;
   removeRunWorktree(runId: string): Promise<void>;
   computeRunDiff(runId: string): Promise<string>;
+  compareChecks(taskId: string): Promise<string>;
+  prepareConflictResolution(taskId: string): Promise<string[]>;
   persist(): Promise<void>;
   notifyTask(task: Task): void;
   reportError(message: string, error: unknown): void;
@@ -99,6 +101,12 @@ const BRANCH_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const PARENT_OPEN_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "checking"]);
 const ISSUE_REFERENCE_PATTERN = /(?:^|[^\w&])#(\d+)\b|github\.com\/[\w.-]+\/[\w.-]+\/issues\/(\d+)/g;
 const DIFF_DIRECTORY = "diffs";
+const DIAGNOSIS_FILE = "diagnosis.md";
+const CHECK_EVIDENCE_FILE = "check-evidence.md";
+const MAX_DIAGNOSES = 2;
+const DIAGNOSIS_SUMMARY_LENGTH = 400;
+const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|spec)\b/im;
+const FIXABLE_DIAGNOSES: ReadonlySet<string> = new Set(["code", "conflict"]);
 const DEFAULT_GOAL_ROUNDS = 9;
 const MAX_AUTOMATIC_RETRIES = 1;
 const FRESH_PROGRESS = {
@@ -123,6 +131,9 @@ const FRESH_PROGRESS = {
   failureReason: null,
   isRetryable: false,
   isChecked: false,
+  diagnosisCount: 0,
+  diagnosisNote: null,
+  recovery: null,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
@@ -166,6 +177,15 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   return lines.join("\n");
 }
 
+function summarizeDiagnosis(report: string): string {
+  const lines = report
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line));
+  const text = lines.join(" ");
+  return text.length <= DIAGNOSIS_SUMMARY_LENGTH ? text : `${text.slice(0, DIAGNOSIS_SUMMARY_LENGTH)}…`;
+}
+
 export function readReviewVerdict(review: string): ReviewVerdict | null {
   const word = VERDICT_PATTERN.exec(review)?.[1]?.toLowerCase() ?? "";
   return VERDICTS[word] ?? null;
@@ -201,6 +221,7 @@ export class TaskCoordinator {
         continue;
       }
       const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
+      if (task.recovery) this.update(task.id, { recovery: null });
       const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? ""]
         .filter((runId) => runId.length > 0)
         .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
@@ -305,7 +326,7 @@ export class TaskCoordinator {
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
-      if (task.steps.length > 0) this.update(task.id, { reviewRound: 0 });
+      if (task.steps.length > 0) this.update(task.id, { reviewRound: 0, diagnosisCount: 0, recovery: null });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, isRetryable: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
@@ -503,6 +524,11 @@ export class TaskCoordinator {
       await this.host.persist();
       return;
     }
+    if (run.role === "diagnose") {
+      await this.finishDiagnosis(task.id, run);
+      await this.host.persist();
+      return;
+    }
     const wasStoppedByPerson = run.status === "stopped";
     if (run.role === "supervise" && run.status !== "succeeded") {
       const reason = `The readiness check ended as ${run.status}${run.failureReason ? `: ${run.failureReason}` : ""}`;
@@ -522,10 +548,16 @@ export class TaskCoordinator {
     if (run.role === "plan") await this.finishPlanning(task.id);
     if (run.role === "dev" && run.goalOutcome === "not-met") {
       const project = this.host.requireProject(run.projectId);
-      this.parkAtCurrentStep(task.id, `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
+      await this.recoverOrPark(task.id, "goal", `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
       await this.host.persist();
       return;
     }
+    if (run.role === "dev" && task.recovery?.kind === "landing") {
+      this.update(task.id, { recovery: null });
+      await this.complete(task.id);
+      return;
+    }
+    if (run.role === "dev" && task.recovery) this.update(task.id, { recovery: null });
     if (run.role === "dev" && task.fixRunIds.includes(run.id)) {
       await this.continueFixRound(task.id);
       return;
@@ -771,7 +803,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const limit = this.host.maxReviewRounds(task.homeProjectId);
     if (task.reviewRound + 1 >= limit) {
-      this.parkAtCurrentStep(taskId, `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
+      await this.recoverOrPark(taskId, "review", `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
       await this.host.persist();
       return;
     }
@@ -817,6 +849,112 @@ export class TaskCoordinator {
       fixRunIds: [...replacements.values()],
     });
     await this.host.persist();
+  }
+
+  private async recoverOrPark(taskId: string, kind: TaskRecovery["kind"], reason: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (task.diagnosisCount >= MAX_DIAGNOSES || task.devRunIds.length === 0) {
+      this.parkAtCurrentStep(taskId, task.diagnosisNote ? `${reason}\nLast diagnosis: ${task.diagnosisNote}` : reason);
+      return;
+    }
+    try {
+      await this.startDiagnosis(taskId, kind, reason);
+    } catch (error) {
+      this.host.reportError(`Could not diagnose task ${taskId}`, error);
+      this.parkAtCurrentStep(taskId, `${reason}\nThe diagnosis could not start: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async startDiagnosis(taskId: string, kind: TaskRecovery["kind"], reason: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const directory = this.taskDirectory(taskId);
+    const conflicted = kind === "landing" ? await this.host.prepareConflictResolution(taskId) : [];
+    const evidencePath = join(directory, CHECK_EVIDENCE_FILE);
+    await writeFile(evidencePath, `# Checks for "${task.title}"\n\n${await this.host.compareChecks(taskId)}\n`, "utf8");
+    const devStep = task.steps.find((step) => step.role === "dev");
+    const agent = this.host.devAgentFor(task.homeProjectId) ?? (devStep ? this.host.requireAgent(devStep.agentId) : undefined);
+    if (!agent) throw new TaskError(`Task ${taskId} has no developer to diagnose with`);
+    const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
+    const diagnosisPath = join(directory, DIAGNOSIS_FILE);
+    const prompt = [
+      `You are the diagnostician for agent-fleet task "${task.title}". It is about to stop because: ${reason}`,
+      task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
+      `The allowed checks were just run twice in the same environment, in the task's worktree and at the base commit without the task's changes: ${evidencePath}`,
+      task.reviewPath ? `The last review report is ${task.reviewPath}.` : "",
+      `The task's worktrees, with its changes, are among the extra directories you can read: ${devWorktrees.join(", ")}`,
+      conflicted.length > 0 ? `agent-fleet merged the feature's integration branch into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
+      task.diagnosisNote ? `An earlier diagnosis said: ${task.diagnosisNote}. Its approach did not work; find a different one.` : "",
+      "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
+      `Write your report to exactly ${diagnosisPath}: the root cause with evidence (file and line, output lines), then a "## Next approach" section with a concrete plan the developer has not tried. Never include secret values.`,
+      "The last line must be exactly one of: `Diagnosis: code` (the task's code or tests are wrong and a developer can fix them), `Diagnosis: conflict` (conflict markers to resolve), `Diagnosis: environment` (setup, data, services or failures that exist without this task), `Diagnosis: spec` (the task asks for something contradictory or impossible).",
+      "Do not change any code. You run unattended: never ask questions.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const run = await this.host.startTaskRun({ taskId, role: "diagnose", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
+    this.update(taskId, { stage: "developing", diagnosisCount: task.diagnosisCount + 1, recovery: { kind, reason, runId: run.id } });
+  }
+
+  private async finishDiagnosis(taskId: string, run: Run): Promise<void> {
+    const task = this.requireTask(taskId);
+    const recovery = task.recovery;
+    if (!recovery || recovery.runId !== run.id) return;
+    await this.host.removeRunWorktree(run.id);
+    const diagnosisPath = join(this.taskDirectory(taskId), DIAGNOSIS_FILE);
+    const report = (await readOptional(diagnosisPath)) ?? "";
+    const diagnosis = DIAGNOSIS_PATTERN.exec(report)?.[1]?.toLowerCase() ?? null;
+    const summary = summarizeDiagnosis(report);
+    this.update(taskId, { diagnosisNote: summary || null });
+    if (run.status !== "succeeded" || !diagnosis || !FIXABLE_DIAGNOSES.has(diagnosis)) {
+      this.update(taskId, { recovery: null });
+      this.parkAtCurrentStep(taskId, `${recovery.reason}\nDiagnosis: ${diagnosis ?? "none"}${summary ? ` — ${summary}` : ""} (report: ${diagnosisPath})`);
+      return;
+    }
+    await this.startRecoveryRound(taskId, recovery, diagnosisPath);
+  }
+
+  private async startRecoveryRound(taskId: string, recovery: TaskRecovery, diagnosisPath: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const devStep = task.steps.find((step) => step.role === "dev");
+    if (!devStep) throw new TaskError(`Task ${taskId} has no Develop step to recover with`);
+    const stepAgent = this.host.requireAgent(devStep.agentId);
+    const directory = this.taskDirectory(taskId);
+    const replacements = new Map<string, string>();
+    for (const previousId of task.devRunIds) {
+      const previous = this.host.requireRun(previousId);
+      const project = this.host.requireProject(previous.projectId);
+      const agent = this.host.devAgentFor(project.id) ?? stepAgent;
+      const goal = this.goalFor(task, project, agent);
+      const instructions = [
+        `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}. Earlier attempts stopped: ${recovery.reason}`,
+        `A diagnosis found the root cause and a new approach: ${diagnosisPath}. Follow its "Next approach"; do not repeat what already failed.`,
+        "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
+        describeAgent(agent, this.host.sharedSkillsOf(project.id)),
+        "Verify with the repository's existing tests and commands. Do not build fake services or simulated environments just to make a check pass.",
+        "The repository's .env is in place for the code to load; never read, print or copy it.",
+        "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
+      ].join("\n");
+      const run = await this.host.startTaskRun({
+        taskId,
+        role: "dev",
+        projectId: project.id,
+        agentId: agent.id,
+        prompt: goal ? `/goal ${goal}` : instructions,
+        instructions: goal ? `${instructions}\n${GOAL_VERDICT_INSTRUCTION}` : null,
+        goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
+        reuseRunId: previousId,
+        extraDirs: [directory],
+      });
+      replacements.set(previousId, run.id);
+    }
+    const isAfterReview = recovery.kind === "review";
+    this.update(taskId, {
+      stage: "developing",
+      devRunIds: task.devRunIds.map((runId) => replacements.get(runId) ?? runId),
+      fixRunIds: isAfterReview ? [...replacements.values()] : [],
+      reviewRound: isAfterReview ? 0 : task.reviewRound,
+      recovery: { ...recovery, runId: null },
+    });
   }
 
   private async continueFixRound(taskId: string): Promise<void> {
@@ -920,7 +1058,7 @@ export class TaskCoordinator {
         await this.land(taskId);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
-        this.parkAtCurrentStep(taskId, `Landing failed: ${error.message}`);
+        await this.recoverOrPark(taskId, "landing", `Landing failed: ${error.message}`);
         await this.host.persist();
       }
       for (const runId of task.devRunIds.filter((candidate) => !pullRequestRuns.includes(candidate))) {

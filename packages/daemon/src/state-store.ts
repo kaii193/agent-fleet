@@ -44,7 +44,7 @@ const runSchema = z.object({
   mergeNote: z.string().nullable().default(null),
   resolvesRunId: z.string().nullable().default(null),
   taskId: z.string().nullable().default(null),
-  role: z.enum(["adhoc", "plan", "dev", "review", "resolve", "supervise"]).default("adhoc"),
+  role: z.enum(["adhoc", "plan", "dev", "review", "resolve", "supervise", "diagnose"]).default("adhoc"),
   agentId: z.string().nullable().default(null),
   instructions: z.string().nullable().default(null),
   goalRounds: z.number().nullable().default(null),
@@ -106,6 +106,9 @@ const taskSchema = z.object({
   targetBranch: z.string().nullable().default(null),
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().nullable().default(null),
+  diagnosisCount: z.number().int().min(0).default(0),
+  diagnosisNote: z.string().nullable().default(null),
+  recovery: z.object({ kind: z.enum(["goal", "review", "landing"]), reason: z.string(), runId: z.string().nullable() }).nullable().default(null),
   landings: z
     .array(
       z.object({

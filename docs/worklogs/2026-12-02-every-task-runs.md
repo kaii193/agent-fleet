@@ -119,3 +119,30 @@ PASS a missing permission stops for a person, names the command and is not retri
 ```
 
 Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`, epic-check 24/24, restart-resume-check PASS.
+
+## Fix: preflight and diagnosis ran tools as if they were checks
+
+**Symptom.** The preflight before the restart never printed a result; gf-assistant-server timed out at 150 s. It ran every allowed command, including the new tools:
+
+- `docker exec -i … psql` waited for input forever;
+- `remove-file.mjs` with no argument exited with its usage text and counted as a FAIL.
+
+The diagnosis evidence (`compareChecks`) had the same flaw, so a diagnosis in gf-assistant-server would have waited 10 minutes on psql.
+
+**Fix.**
+- `isCheckCommand` keeps only commands that name a check (test, pytest, vitest, jest, lint, check, typecheck, validate); preflight and `compareChecks` both use it.
+- Every check now runs with stdin closed, so no command can wait for input.
+
+**Check.**
+
+```
+before: gf-assistant-server: exit=124 after 150s
+after:  gf-assistant-server @ origin/dev: `.venv/Scripts/python -m pytest` NO TESTS …
+        gofind-method @ origin/main: `node tools/validate-skills.js` PASS
+        Preflight passed … preflight exit=0 after 5s
+recovery-check (the fake team now also has a tool command):
+        PASS the evidence runs check commands only, never tools
+        9/9 checks passed
+```
+
+Gates: typecheck clean, lint exit 0, `Tests 138 passed (138)`.

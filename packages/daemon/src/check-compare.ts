@@ -16,7 +16,12 @@ export interface CheckComparison {
 const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
 const OUTPUT_TAIL_CHARS = 2500;
 const SHELL = process.platform === "win32" ? "bash" : "sh";
+const CHECK_COMMAND_PATTERN = /\b(test|tests|pytest|vitest|jest|lint|check|typecheck|validate)\b/i;
 const NO_TESTS_PATTERN = /no tests ran|collected 0 items|no test files found|no tests found/i;
+
+export function isCheckCommand(command: string): boolean {
+  return CHECK_COMMAND_PATTERN.test(command);
+}
 
 export function hasNoTests(result: CheckResult): boolean {
   return result.exitCode !== 0 && NO_TESTS_PATTERN.test(result.tail);
@@ -30,7 +35,7 @@ export function runCheck(command: string, cwd: string): Promise<CheckResult> {
   return new Promise((resolve) => {
     let output = "";
     let isTimedOut = false;
-    const child = spawn(SHELL, ["-c", command], { cwd, windowsHide: true });
+    const child = spawn(SHELL, ["-c", command], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     const timer = setTimeout(() => {
       isTimedOut = true;
       child.kill();

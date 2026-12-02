@@ -43,7 +43,7 @@ import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest
 import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { describeComparisons, runChecks, type CheckComparison } from "./check-compare.ts";
+import { describeComparisons, isCheckCommand, runChecks, type CheckComparison } from "./check-compare.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -541,7 +541,7 @@ export class RunOrchestrator {
     const comparisons: CheckComparison[] = [];
     for (const runId of task.devRunIds) {
       const run = this.requireRun(runId);
-      const commands = this.team.devAgentFor(run.projectId)?.commandAllowlist ?? [];
+      const commands = (this.team.devAgentFor(run.projectId)?.commandAllowlist ?? []).filter(isCheckCommand);
       if (!run.worktreePath || !run.baseCommit || commands.length === 0) continue;
       const project = this.requireProject(run.projectId);
       const inWorktree = await runChecks(commands, run.worktreePath);

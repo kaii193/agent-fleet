@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import type { Project } from "@agent-fleet/shared";
-import { hasNoTests, runChecks } from "../packages/daemon/src/check-compare.ts";
+import { hasNoTests, isCheckCommand, runChecks } from "../packages/daemon/src/check-compare.ts";
 import { deleteRunWorktree, worktreeBranchName } from "../packages/daemon/src/worktree-cleanup.ts";
 import { prepareRunWorktree, runWorktreePath } from "../packages/daemon/src/worktree-prep.ts";
 import { requestDaemon } from "./lib/daemon-client.mjs";
@@ -37,7 +37,7 @@ function commandsFor(repository: string): string[] {
   const developers = team.agents.filter((agent) => agent.role === "dev");
   const own = developers.find((agent) => agent.repositories?.includes(repository));
   const general = developers.find((agent) => (agent.repositories ?? []).length === 0);
-  return (own ?? general)?.allowedCommands ?? [];
+  return ((own ?? general)?.allowedCommands ?? []).filter(isCheckCommand);
 }
 
 let failures = 0;

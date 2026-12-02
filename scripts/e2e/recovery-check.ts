@@ -17,7 +17,8 @@ const WORK = join(tmpdir(), "agent-fleet-recovery-check");
 const BARE = join(WORK, "origin.git");
 const REPO = join(WORK, "calc");
 const DEADLINE_MS = 180_000;
-const CHECK_COMMAND = `node -e "process.exit(require('fs').existsSync('broken.flag') ? 1 : 0)"`;
+const CHECK_COMMAND = `node -e "process.exit(require('fs').existsSync('broken.flag') ? 1 : 0)" # test`;
+const TOOL_COMMAND = "node remove-file.mjs";
 process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -44,7 +45,7 @@ git(seed, "push", "-q", "origin", "main", "main:dev");
 git(WORK, "clone", "-q", BARE, REPO);
 
 const agents: AgentProfile[] = [
-  { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: [CHECK_COMMAND] },
+  { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: [CHECK_COMMAND, TOOL_COMMAND] },
   { id: "planner", name: "Planner", role: "plan", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "reviewer", name: "Reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
 ];
@@ -206,6 +207,7 @@ while (Date.now() < deadline) {
 
 const evidence = readFileSync(join(WORK, "tasks", codeBug.id, "check-evidence.md"), "utf8");
 check("the evidence compares the worktree with the base commit", /task's worktree[\s\S]*failed \(exit 1\)[\s\S]*base commit[\s\S]*passed/.test(evidence));
+check("the evidence runs check commands only, never tools", !evidence.includes("remove-file.mjs"));
 check("a code failure is diagnosed, fixed with a new approach and lands", byId(codeBug.id).stage === "done" && byId(codeBug.id).diagnosisCount === 1 && runsSeen.some((run) => run.title === "Code bug" && run.isRecovery), `${byId(codeBug.id).stage} diag=${byId(codeBug.id).diagnosisCount}`);
 const environmentTask = byId(environment.id);
 check("an environment failure goes to Stopped for an automatic retry, with the diagnosis and no extra dev round", environmentTask.stage === "failed" && environmentTask.isRetryable && environmentTask.failureKind === "environment" && (environmentTask.failureReason ?? "").includes("Needed: start the local database") && runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length === 1, `${environmentTask.stage} devRuns=${runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length} retryable=${environmentTask.isRetryable} note=${JSON.stringify(environmentTask.failureReason?.slice(0, 120))}`);

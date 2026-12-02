@@ -107,7 +107,7 @@ const MAX_DIAGNOSES = 2;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|spec)\b/im;
 const FIXABLE_DIAGNOSES: ReadonlySet<string> = new Set(["code", "conflict"]);
-const DEFAULT_GOAL_ROUNDS = 9;
+const DEFAULT_GOAL_ROUNDS = 4;
 const MAX_AUTOMATIC_RETRIES = 3;
 const FRESH_PROGRESS = {
   workflowName: "",

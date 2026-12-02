@@ -22,7 +22,7 @@ const MAX_TASK_LIMIT = 100;
 const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
 const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
-const DEFAULT_GOAL_ROUNDS = 9;
+const DEFAULT_GOAL_ROUNDS = 4;
 const MAX_GOAL_ROUNDS = 30;
 const APPROVAL_NOTE = "A new task is checked by the supervisor at once and, when ready, waits in Queued to run in priority order; with hold it waits On hold until it is started. start_tasks starts held tasks or resumes stopped ones when the user asks; approving, rejecting and requesting changes happen only in the app.";
 

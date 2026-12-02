@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
 import type { AgentProfile, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
@@ -27,6 +27,7 @@ import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
 import { callDaemon } from "./daemon-api";
 import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
+import { alertFor } from "./task-alerts";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
@@ -107,11 +108,20 @@ export function App() {
     dispatch({ type: "error-raised", message: error instanceof Error ? error.message : String(error) });
   }, []);
 
+  const tasksRef = useRef(state.tasks);
+  tasksRef.current = state.tasks;
+
   const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
 
   useEffect(() => {
     const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
-    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => dispatch(toAction(notification)));
+    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => {
+      if (notification.notification === "task-updated") {
+        const alert = alertFor(tasksRef.current.find((task) => task.id === notification.task.id), notification.task);
+        if (alert && "Notification" in window) new Notification(alert.title, { body: alert.body });
+      }
+      dispatch(toAction(notification));
+    });
     window.agentFleet
       .getStatus()
       .then((status) => dispatch({ type: "connection-changed", status }))

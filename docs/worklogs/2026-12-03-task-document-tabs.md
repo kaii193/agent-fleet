@@ -94,3 +94,22 @@ The person found the Team tab hard to read, asked why only one shared skill show
 - App icon: `packages/app/build/icon.svg`, rendered to a 512 px `icon.png` with Electron, and used by electron-builder for the exe and installer. It shows an orange ✳ branching into parallel agent nodes that meet in a green check.
 
 Checked with screenshots of the Team tab against the live daemon, and of the rendered icon. Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
+
+## 0.1.28: a skill checklist instead of a search-only picker
+
+A screenshot from the person: in "Shared skills for GoFind", typing `gf-sát` (the Vietnamese keyboard turned "sta" into "sát") showed "No skill matches". The list also only appeared as a dropdown after typing.
+
+- `SkillPicker`, used by the shared skills editor and the agent editor, always shows every installed skill as a checklist: a checkbox, the name, and a one-line description. Chosen skills come first, and the label counts "N chosen of M installed".
+- The filter is in `skill-match.ts`. It ignores Vietnamese diacritics (NFD, marks removed, đ→d) and matches the name, the description, or the name's letters in order. So `gf-sát` and `gfsat` find `gf-start-coding`, and `chuan hoa` finds `gf-brd-format`.
+- The shared skills dialog explains that every agent in the workspace loads these before it starts, that each one costs tokens on every run, and that `gf-start-coding` holds the coding standards.
+
+```
+"gf-sát"     gf-start-coding
+"gfsat"      gf-start-coding
+"review"     gf-review-diff
+"chuan hoa"  gf-brd-format
+"đẹp"        gf-brd-format
+"zzz"        (none)
+rows for gf-sát: gf-start-coding, …   rows with empty filter: 77   (built app, live daemon)
+```
+The first screenshot showed squashed checkboxes from the global input styles; they now have a fixed 16 px size. Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

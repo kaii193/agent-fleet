@@ -3503,3 +3503,62 @@ tbody.is-expanded {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.skill-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skill-checklist {
+  display: flex;
+  flex-direction: column;
+  max-height: 340px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.skill-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.skill-row:last-child {
+  border-bottom: 0;
+}
+
+.skill-row:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.skill-row.is-chosen {
+  background: color-mix(in srgb, var(--running) 10%, transparent);
+}
+
+.skill-row input[type="checkbox"] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--running);
+}
+
+.skill-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.clamp-1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

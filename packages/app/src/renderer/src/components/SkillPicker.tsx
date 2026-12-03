@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent } from "react";
 import type { SkillSummary } from "@agent-fleet/shared";
+import { matchScore } from "../skill-match";
 
 interface SkillPickerProps {
   id: string;
@@ -9,14 +10,12 @@ interface SkillPickerProps {
   onChange: (chosen: string[]) => void;
 }
 
-const MAX_SUGGESTIONS = 8;
-
 export function SkillPicker({ id, label, skills, chosen, onChange }: SkillPickerProps) {
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
-  const suggestions = needle
-    ? skills.filter((skill) => !chosen.includes(skill.name) && `${skill.name} ${skill.description}`.toLowerCase().includes(needle)).slice(0, MAX_SUGGESTIONS)
-    : [];
+  const shown = skills
+    .map((skill) => ({ skill, score: matchScore(skill, query) }))
+    .filter(({ score }) => score > 0)
+    .sort((left, right) => Number(chosen.includes(right.skill.name)) - Number(chosen.includes(left.skill.name)) || right.score - left.score || left.skill.name.localeCompare(right.skill.name));
 
   const clearOnEscape = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== "Escape" || !query) return;
@@ -24,49 +23,34 @@ export function SkillPicker({ id, label, skills, chosen, onChange }: SkillPicker
     setQuery("");
   };
 
-  const add = (skillName: string) => {
-    onChange([...chosen, skillName]);
-    setQuery("");
-  };
+  const toggle = (skillName: string) => onChange(chosen.includes(skillName) ? chosen.filter((candidate) => candidate !== skillName) : [...chosen, skillName]);
 
   return (
-    <>
-      <label htmlFor={id}>{label}</label>
-      <div className="chips" data-testid="chosen-skills">
-        {chosen.length === 0 && <span className="muted">None yet</span>}
-        {chosen.map((skillName) => (
-          <button
-            type="button"
-            key={skillName}
-            className="chip chip-removable"
-            title="Remove"
-            onClick={() => onChange(chosen.filter((candidate) => candidate !== skillName))}
-          >
-            {skillName} ×
-          </button>
+    <div className="skill-picker">
+      <label htmlFor={id}>
+        {label} <span className="muted">· {chosen.length} chosen of {skills.length} installed</span>
+      </label>
+      <input
+        id={id}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder="Filter by name or what it does"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={clearOnEscape}
+      />
+      <div className="skill-list skill-checklist" data-testid="skill-list">
+        {shown.map(({ skill }) => (
+          <label key={skill.name} className={`skill-row${chosen.includes(skill.name) ? " is-chosen" : ""}`}>
+            <input type="checkbox" checked={chosen.includes(skill.name)} onChange={() => toggle(skill.name)} />
+            <span className="skill-row-text">
+              <strong>{skill.name}</strong>
+              <span className="muted clamp-1">{skill.description}</span>
+            </span>
+          </label>
         ))}
+        {shown.length === 0 && <p className="muted">No skill matches “{query}”.</p>}
       </div>
-      <div className="skill-search">
-        <input
-          id={id}
-          autoComplete="off"
-          placeholder={`Search ${skills.length} installed skills to add`}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={clearOnEscape}
-        />
-        {needle && (
-          <div className="skill-list skill-dropdown" data-testid="skill-list">
-            {suggestions.map((skill) => (
-              <button type="button" key={skill.name} className="skill-option" onClick={() => add(skill.name)}>
-                <strong>{skill.name}</strong>
-                <span className="muted clamp-2">{skill.description}</span>
-              </button>
-            ))}
-            {suggestions.length === 0 && <p className="muted">No skill matches.</p>}
-          </div>
-        )}
-      </div>
-    </>
+    </div>
   );
 }

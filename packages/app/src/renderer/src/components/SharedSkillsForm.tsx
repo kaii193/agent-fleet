@@ -21,8 +21,11 @@ export function SharedSkillsForm({ workspace, skills, onSubmit }: SharedSkillsFo
 
   return (
     <form className="new-run" onSubmit={submit} data-testid="shared-skills-form">
-      <p className="muted">Every agent working in a repository of {workspace.name} follows these skills, on top of its own.</p>
-      <SkillPicker id="shared-skill-filter" label="Shared skills" skills={skills} chosen={chosen} onChange={setChosen} />
+      <p className="muted">
+        Every agent that works in a {workspace.name} repository loads these skills before it starts, on top of the skills on its own card. Keep the list short: each skill is read on every run and
+        costs tokens. Today gf-start-coding holds the coding standards all agents follow.
+      </p>
+      <SkillPicker id="shared-skill-filter" label="Skills for every agent" skills={skills} chosen={chosen} onChange={setChosen} />
       <div className="modal-actions">
         <button className="primary" type="submit" data-testid="save-shared-skills-button" disabled={isSubmitting}>
           Save shared skills

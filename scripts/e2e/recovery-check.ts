@@ -59,6 +59,7 @@ const workflows: Workflow[] = [
 ];
 
 const events = new Map<string, RunEvent[]>();
+const goalPrompts: string[] = [];
 const modelsByRole = new Map<string, Set<string>>();
 const runsSeen: Array<{ role: string; title: string; isRecovery: boolean }> = [];
 let idCounter = 0;
@@ -123,6 +124,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
   modelsByRole.set(worktreeName.split("-")[0] ?? "", new Set([...(modelsByRole.get(worktreeName.split("-")[0] ?? "") ?? []), input.args.includes("--model") ? (input.args[input.args.indexOf("--model") + 1] ?? "") : "default"]));
   const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  if (input.prompt.startsWith("/goal")) goalPrompts.push(input.prompt);
   setTimeout(() => {
     mkdirSync(worktree, { recursive: true });
     const text = instructionsOf(input);
@@ -256,6 +258,7 @@ check("diagnosis runs on Opus while developers keep their agent's model", [...(m
 const stoppedBeforeEdit = byId(permission.id);
 const edited = await orchestrator.updateTask(permission.id, { title: stoppedBeforeEdit.title, description: stoppedBeforeEdit.description, goal: { condition: "the migration file is valid SQL", rounds: 2 }, mode: stoppedBeforeEdit.mode, risk: stoppedBeforeEdit.risk, priority: stoppedBeforeEdit.priority, dependsOn: stoppedBeforeEdit.dependsOn, targetBranch: stoppedBeforeEdit.targetBranch, integrationBranch: null, parentId: null });
 check("a Stopped task's goal can be fixed and it keeps its finished steps", edited.stage === "failed" && edited.goal?.condition === "the migration file is valid SQL" && edited.devRunIds.length === stoppedBeforeEdit.devRunIds.length, `${edited.stage} goal=${edited.goal?.condition} devRuns=${edited.devRunIds.length}`);
+check("every goal handed to a developer carries the common evidence rules", goalPrompts.length > 0 && goalPrompts.every((prompt) => prompt.includes("How to judge this goal, whoever wrote it") && prompt.includes("never alone makes the goal not met")), `${goalPrompts.length} goal prompt(s)`);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

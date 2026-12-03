@@ -230,3 +230,22 @@ The real judge of a fix task is the pull request's CI, so fix tasks now have no 
 The two stopped tasks were edited to drop their goal before their automatic retry.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, pr-review-check 25/25.
+
+## 0.1.23: one evidence rule for every goal
+
+The person asked for a common rule instead of fixing goals one by one, and asked who wrote the failing goal.
+
+The goal was not written by an agent. It was text hard-coded in the PR Reviewer Worker. Goals come from three sources: Claude Desktop or the CLI through the `gf-fleet-task` skill, worker code, and the plan-based goal the daemon generates. Rules lived only in the skill and in the supervisor's readiness check, and the supervisor let this goal through.
+
+There is now one enforcement point. `goalFor` passes every goal through `withEvidenceRules` before it reaches `/goal`, whatever its source. The rule tells the checker:
+- count only what the session can show, through the allowed commands and by reading files;
+- the developer cannot run git or tools outside its allowed commands, its successful commands print no exit code, and it has no real services;
+- a part that needs a diff, an exit code, the full output, a forbidden tool or a real environment is judged by reading the code and the summary lines, and never alone makes the goal not met.
+
+The rule is appended on the same line, in parentheses, so the `/goal` command keeps it. The supervisor check stays as a second layer.
+
+```
+PASS every goal handed to a developer carries the common evidence rules — 5 goal prompt(s)
+20/20 checks passed
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, epic-check 25/25, pr-review-check 25/25, restart-resume PASS.

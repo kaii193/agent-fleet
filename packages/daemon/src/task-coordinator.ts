@@ -200,6 +200,13 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   return lines.join("\n");
 }
 
+const GOAL_EVIDENCE_RULES =
+  "How to judge this goal, whoever wrote it: count only what this session can show, through the developer's allowed commands and by reading files. The developer cannot run git or tools outside its allowed commands, its successful commands print no exit code, and it has no real services. A part of the goal that needs git history or a diff, an exit code, the full output pasted, a tool the developer may not run, or a real environment is judged by reading the code and the summary lines instead, and never alone makes the goal not met.";
+
+export function withEvidenceRules(condition: string): string {
+  return `${condition.trim()} (${GOAL_EVIDENCE_RULES})`;
+}
+
 function describeFeatureWorktree(task: Task): string {
   if (!task.integrationBranch) return "";
   return `This worktree is the feature's integration branch \`${task.integrationBranch}\`, checked out at its tip with every part merged in. Running the checks here is running them on that branch. Fix whatever breaks when the parts work together, and say in your final message that the checks ran on \`${task.integrationBranch}\` in this worktree.`;
@@ -852,9 +859,9 @@ export class TaskCoordinator {
   }
 
   private goalFor(task: Task, project: Project, agent: AgentProfile): string | null {
-    if (task.goal && project.id === task.homeProjectId) return task.goal.condition;
+    if (task.goal && project.id === task.homeProjectId) return withEvidenceRules(task.goal.condition);
     if (!task.planPath || agent.commandAllowlist.length === 0) return null;
-    return `Every acceptance criterion in ${task.planPath} that belongs to ${project.name} is met, each one shown by running its check in this session and seeing it pass.`;
+    return withEvidenceRules(`Every acceptance criterion in ${task.planPath} that belongs to ${project.name} is met, each one shown by running its check in this session and seeing it pass.`);
   }
 
   private async continueDevelopment(taskId: string): Promise<void> {

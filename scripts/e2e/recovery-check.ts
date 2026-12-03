@@ -53,6 +53,7 @@ const agents: AgentProfile[] = [
 ];
 const workflows: Workflow[] = [
   { id: "quick", name: "Quick", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }] },
+  { id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
   { id: "standard", name: "Standard", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
   { id: "high-risk", name: "High risk", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
 ];
@@ -98,7 +99,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
     writeFileSync(join(worktree, "migration.sql"), "select 1;" + "\n");
     return "Goal: not met — the migration command is not allowed";
   }
-  if (title === "Needs environment") {
+  if (title.startsWith("Needs environment")) {
     writeFileSync(join(worktree, "env-feature.txt"), "feature\n");
     return "Goal: not met — the database is unreachable";
   }
@@ -183,17 +184,18 @@ const goal = { condition: "the check passes", rounds: 2 };
 const codeBug = await orchestrator.createTask({ ...draft, title: "Code bug", description: "x", risk: "low", goal });
 const environment = await orchestrator.createTask({ ...draft, title: "Needs environment", description: "x", risk: "low", goal });
 const permission = await orchestrator.createTask({ ...draft, title: "Needs permission", description: "x", risk: "low", goal });
+const beforeReview = await orchestrator.createTask({ ...draft, title: "Needs environment before review", description: "x", risk: "medium", goal, mode: { kind: "workflow", workflowId: "dev-review" } });
 const feature = await orchestrator.createTask({ ...draft, title: "Conflicting feature", description: "x", risk: "high", goal: null, integrationBranch: "feat/conflicting" });
 const partOne = await orchestrator.createTask({ ...draft, title: "Part one", description: "x", risk: "low", goal: null, parentId: feature.id });
 const partTwo = await orchestrator.createTask({ ...draft, title: "Part two", description: "x", risk: "low", goal: null, parentId: feature.id });
-await orchestrator.startTasks([codeBug.id, environment.id, permission.id, feature.id, partOne.id, partTwo.id]);
+await orchestrator.startTasks([codeBug.id, environment.id, permission.id, beforeReview.id, feature.id, partOne.id, partTwo.id]);
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
   if (!task) throw new Error(`task ${id} vanished`);
   return task;
 };
-const names: Record<string, string> = { [codeBug.id]: "code", [environment.id]: "environment", [permission.id]: "permission", [feature.id]: "feature", [partOne.id]: "part one", [partTwo.id]: "part two" };
+const names: Record<string, string> = { [codeBug.id]: "code", [environment.id]: "environment", [permission.id]: "permission", [beforeReview.id]: "before review", [feature.id]: "feature", [partOne.id]: "part one", [partTwo.id]: "part two" };
 const lastSeen: Record<string, string> = {};
 const deadline = Date.now() + DEADLINE_MS;
 while (Date.now() < deadline) {
@@ -205,7 +207,7 @@ while (Date.now() < deadline) {
     lastSeen[id] = marker;
   }
   const isSettled = (id: string) => ["done", "on-hold", "failed"].includes(byId(id).stage) && !byId(id).recovery;
-  if ([codeBug.id, environment.id, permission.id, feature.id].every(isSettled) && byId(feature.id).landings.length > 0) break;
+  if ([codeBug.id, environment.id, permission.id, beforeReview.id, feature.id].every(isSettled) && byId(feature.id).landings.length > 0) break;
   await sleep(300);
 }
 
@@ -234,16 +236,13 @@ check("a stopped task shows the diagnosis's plain summary", environmentTask.fail
 
 const environmentDevRuns = () => runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length;
 const devRunsBeforePass = environmentDevRuns();
-await orchestrator.passTask(environment.id);
-const passDeadline = Date.now() + DEADLINE_MS;
-while (Date.now() < passDeadline && byId(environment.id).stage !== "done") {
-  orchestrator.pumpTasks();
-  await sleep(300);
-}
-const passedTask = byId(environment.id);
-check("Pass moves a stopped task past its step to a pull request without rerunning the step", passedTask.stage === "done" && passedTask.landings[0]?.state === "open" && environmentDevRuns() === devRunsBeforePass && passedTask.failureSummary === null, `${passedTask.stage} landings=${passedTask.landings.map((landing) => landing.state).join(",")} devRuns=${devRunsBeforePass}->${environmentDevRuns()}`);
+const runsBeforePass = runsSeen.length;
+const passedTask = await orchestrator.passTask(environment.id);
+check("Pass makes a stopped task Done with a pull request at once, without starting any agent", runsSeen.length === runsBeforePass && passedTask.stage === "done" && passedTask.landings[0]?.state === "open" && environmentDevRuns() === devRunsBeforePass && passedTask.failureSummary === null, `${passedTask.stage} landings=${passedTask.landings.map((landing) => landing.state).join(",")} devRuns=${devRunsBeforePass}->${environmentDevRuns()}`);
+const skipped = await orchestrator.passTask(beforeReview.id);
+check("Pass at Develop skips the Review step and goes straight to Done", skipped.stage === "done" && skipped.landings[0]?.state === "open" && !runsSeen.some((run) => run.title === "Needs environment before review" && run.role === "review"), `${skipped.stage} reviews=${runsSeen.filter((run) => run.title === "Needs environment before review" && run.role === "review").length}`);
 const passedBody = readFileSync(join(WORK, "tasks", environment.id, "pr-body.md"), "utf8");
-check("the pull request lists the step a person passed and why", passedBody.includes("Steps a person passed") && passedBody.includes(`Develop: passed by a person after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
+check("the pull request lists the step a person passed and why", passedBody.includes("## Passed by a person") && passedBody.includes(`Passed by a person at the Develop step, skipping the steps after it, after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
 
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);

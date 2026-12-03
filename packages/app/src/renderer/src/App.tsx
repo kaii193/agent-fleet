@@ -253,7 +253,7 @@ export function App() {
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
   const passTask = (taskId: string) =>
     runSafely(async () => {
-      if (!window.confirm("Count the stopped step as done and continue to the next step? The failed check is not run again, and the pull request will say that you passed it.")) return;
+      if (!window.confirm("Mark this task Done? The remaining steps are skipped and the pull request is opened with the work as it is; it will say that you passed it.")) return;
       dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
     });
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));

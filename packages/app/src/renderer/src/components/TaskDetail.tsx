@@ -177,7 +177,7 @@ export function TaskDetail(props: TaskDetailProps) {
         <div className="approval">
           <p className="muted">
             Stopped. Resume runs the step that stopped again; earlier steps are kept.
-            {task.steps.length > 0 && " Pass counts the stopped step as done and moves on to the next one (review, then the pull request); the pull request lists what you passed."}
+            {task.steps.length > 0 && " Pass marks it Done: the remaining steps are skipped and the pull request is opened with the work as it is; the pull request says that you passed it."}
           </p>
           <div className="actions">
             <button type="button" className="primary" data-testid="resume-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
@@ -185,7 +185,7 @@ export function TaskDetail(props: TaskDetailProps) {
             </button>
             {task.steps.length > 0 && (
               <button type="button" data-testid="pass-task-button" disabled={isBusy} onClick={() => act(() => onPass(task.id))}>
-                Pass this step
+                Pass → Done
               </button>
             )}
           </div>

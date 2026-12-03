@@ -655,7 +655,7 @@ export class RunOrchestrator {
   }
 
   async passTask(taskId: string): Promise<Task> {
-    const task = await this.taskCoordinator.passStoppedStep(taskId);
+    const task = await this.taskCoordinator.passStoppedTask(taskId);
     this.pumpTasks();
     return task;
   }

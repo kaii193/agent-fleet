@@ -428,15 +428,16 @@ export class TaskCoordinator {
     }
   }
 
-  async passStoppedStep(taskId: string): Promise<Task> {
+  async passStoppedTask(taskId: string): Promise<Task> {
     const task = this.requireStage(taskId, "failed");
-    if (task.steps.length === 0) throw new TaskError(`Task ${taskId} stopped before its workflow began, so there is no step to pass; start it again instead`);
+    if (task.steps.length === 0) throw new TaskError(`Task ${taskId} stopped before its workflow began, so there is nothing to pass; start it again instead`);
     const step = task.steps[task.stepIndex];
-    const label = step ? STEP_LABELS[step.role] : "Pull request";
-    const passed = `${label}: passed by a person after it stopped with: ${task.failureSummary ?? task.failureReason ?? "no reason recorded"}`;
+    const where = step ? `at the ${STEP_LABELS[step.role]} step, skipping the steps after it,` : "while opening the pull request";
+    const passed = `Passed by a person ${where} after it stopped with: ${task.failureSummary ?? task.failureReason ?? "no reason recorded"}`;
     this.update(taskId, {
-      ...this.progressPast(task),
-      stage: "backlog",
+      stage: "developing",
+      stepIndex: task.steps.length,
+      fixRunIds: [],
       isHeld: false,
       isChecked: true,
       failureReason: null,
@@ -448,15 +449,8 @@ export class TaskCoordinator {
       passedSteps: [...task.passedSteps, passed],
     });
     await this.host.persist();
+    await this.complete(taskId);
     return this.requireTask(taskId);
-  }
-
-  private progressPast(task: Task): Partial<Task> {
-    const step = task.steps[task.stepIndex];
-    if (!step) return {};
-    if (step.role === "dev") return { devStepIndex: task.devStepIndex + 1, fixRunIds: [] };
-    if (step.role === "plan") return { stepIndex: task.stepIndex + 1, devStepIndex: 0, repoOrder: task.repoOrder.length > 0 ? task.repoOrder : [[task.homeProjectId]] };
-    return { stepIndex: task.stepIndex + 1, fixRunIds: [] };
   }
 
   async resubmit(taskId: string): Promise<Task> {
@@ -805,7 +799,7 @@ export class TaskCoordinator {
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         describeFeatureWorktree(task),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
-        "Verify with the repository's existing tests and commands. Do not build fake services, mocks of real infrastructure or simulated environments just to make a check pass. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
+        "Verify with only the tests that cover the code you changed (their files or a name filter on the allowed test command), never the repository's whole suite, and report the exit code and the summary line, not the full output. If no test covers the change, write a temporary test, run it, then delete it, unless the task asks for a new test. Do not build fake services, mocks of real infrastructure or simulated environments just to make a check pass. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -1031,7 +1025,7 @@ export class TaskCoordinator {
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
         describeFeatureWorktree(task),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
-        "Verify with the repository's existing tests and commands. Do not build fake services or simulated environments just to make a check pass.",
+        "Verify with only the tests that cover the code you changed (their files or a name filter on the allowed test command), never the repository's whole suite, and report the exit code and the summary line, not the full output. If no test covers the change, write a temporary test, run it, then delete it, unless the task asks for a new test. Do not build fake services or simulated environments just to make a check pass.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -1140,7 +1134,7 @@ export class TaskCoordinator {
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId);
     const childLines = children.map((child) => `- ${child.title} — ${child.landings.map((landing) => `\`${landing.branch}\` (${landing.state})`).join(", ") || "no changes"}`);
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
-    const passed = task.passedSteps.length > 0 ? `## Steps a person passed without them succeeding\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
+    const passed = task.passedSteps.length > 0 ? `## Passed by a person\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet after a person passed the steps listed above; check them before merging." : "Opened by Agent Fleet after the goal was met and the review was clear.";
     return `${header}${subTasks}${passed}${proof}\n---\n${ending} Testing: see the checks above.\n`;
   }

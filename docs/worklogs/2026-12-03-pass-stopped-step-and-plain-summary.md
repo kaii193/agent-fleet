@@ -47,6 +47,25 @@ PASS the reviewer's plain summary is kept on the task — "Thay đổi ổn, kh�
 ```
 typecheck: all four packages Done. lint exit 0. Tests: 138 passed.
 
+## 0.1.4: Pass goes straight to Done, and developers run only their own tests
+
+Two decisions from the person:
+- Pass means Done, not "carry on".
+- Agents run only the tests for their own change. When no test covers it, they write a temporary test, run it, then delete it.
+
+Changes:
+- `passStoppedTask` skips every remaining step and opens the pull request at once, so the task lands in Done with no further agent run. The pull request has a "Passed by a person" section.
+- The task waits in `developing` while the pull request is opened. A first version set `landing` before the pull request existed. `checkLandings` then saw a landing task with no open pull request, finished it, and removed its worktree, and the push failed with `spawn git ENOENT`. The e2e check below caught this.
+- Developer prompts, both the first run and recovery runs, for every repository: verify with only the tests that cover the change, report the exit code and summary line, and use a temporary test when none exists.
+- gofind-method `agent-fleet/team.json` (four dev agents) and the `gf-fleet-task` skill say the same thing. The skill tells goals to name the task's own tests and never to ask for a whole suite or its full output.
+
+```
+PASS Pass makes a stopped task Done with a pull request at once, without starting any agent — done landings=open devRuns=1->1
+PASS Pass at Develop skips the Review step and goes straight to Done — done reviews=0
+15/15 checks passed
+epic-check 25/25 · restart-resume PASS · sweep exit 0 · typecheck 0 errors · lint 0 · Tests 138 passed
+```
+
 ## Result
 
 C1–C3 (`node scripts/e2e/recovery-check.ts`, real git, fake claude):

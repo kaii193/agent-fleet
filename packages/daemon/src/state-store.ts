@@ -113,6 +113,7 @@ const taskSchema = z.object({
   failureSummary: z.string().nullable().default(null),
   reviewSummary: z.string().nullable().default(null),
   passedSteps: z.array(z.string()).default([]),
+  archivedAt: z.string().nullable().default(null),
   recovery: z.object({ kind: z.enum(["goal", "review", "landing"]), reason: z.string(), runId: z.string().nullable() }).nullable().default(null),
   landings: z
     .array(

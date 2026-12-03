@@ -654,6 +654,14 @@ export class RunOrchestrator {
     return task;
   }
 
+  archiveTasks(taskIds: readonly string[]): Promise<Task[]> {
+    return this.taskCoordinator.archive(taskIds);
+  }
+
+  unarchiveTasks(taskIds: readonly string[]): Promise<Task[]> {
+    return this.taskCoordinator.unarchive(taskIds);
+  }
+
   async passTask(taskId: string): Promise<Task> {
     const task = await this.taskCoordinator.passStoppedTask(taskId);
     this.pumpTasks();

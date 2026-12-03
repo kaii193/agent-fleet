@@ -28,6 +28,7 @@ import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type W
 import { callDaemon } from "./daemon-api";
 import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
 import { alertFor } from "./task-alerts";
+import { splitArchived } from "./task-archive";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
@@ -255,6 +256,14 @@ export function App() {
     runSafely(async () => {
       if (!window.confirm("Mark this task Done? The remaining steps are skipped and the pull request is opened with the work as it is; it will say that you passed it.")) return;
       dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
+    });
+  const archiveTask = (taskId: string) =>
+    runSafely(async () => {
+      for (const task of await callDaemon("archiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
+    });
+  const unarchiveTask = (taskId: string) =>
+    runSafely(async () => {
+      for (const task of await callDaemon("unarchiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
     });
   const openTaskFile = (path: string) =>
     runSafely(async () => {
@@ -495,7 +504,7 @@ export function App() {
                 </div>
                 {taskLayout === "board" && (
                   <FeatureStrip
-                    features={listFeatures(filteredTasks)}
+                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active}
                     tasks={state.tasks}
                     onOpen={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onStart={startFeature}
@@ -514,6 +523,7 @@ export function App() {
                     activeAgentsByTask={groupByTask(activeAgents)}
                     onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onDeleteTasks={deleteTasks}
+                    now={now}
                   />
                 ) : (
                 <TasksView
@@ -524,6 +534,7 @@ export function App() {
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                   onStartTask={startTask}
                   onHoldTask={holdTask}
+                  now={now}
                 />
                 )}
               </>
@@ -563,6 +574,8 @@ export function App() {
               onRequestChanges={requestTaskChanges}
               onSelectRun={selectRun}
               onOpenFile={openTaskFile}
+              onArchive={archiveTask}
+              onUnarchive={unarchiveTask}
               onClose={() => dispatch({ type: "task-deselected" })}
             />
           )}

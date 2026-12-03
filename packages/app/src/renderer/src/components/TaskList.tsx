@@ -4,6 +4,7 @@ import type { ActiveAgent } from "../active-agents";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
 import { LANES, TaskStageBadge, type LaneKey } from "./TasksView";
+import { splitArchived } from "../task-archive";
 
 function FeatureCell({ task, tasks }: { task: Task; tasks: readonly Task[] }) {
   const featureId = featureIdOf(task);
@@ -23,8 +24,10 @@ interface TaskListProps {
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
   onSelectTask: (taskId: string) => void;
   onDeleteTasks: (taskIds: readonly string[]) => Promise<void>;
+  now: Date;
 }
 
+const ARCHIVED = "archived";
 const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 const ALL = "all";
 
@@ -32,17 +35,18 @@ function formatWhen(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, onDeleteTasks }: TaskListProps) {
+export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, onDeleteTasks, now }: TaskListProps) {
   const [query, setQuery] = useState("");
-  const [lane, setLane] = useState<LaneKey | typeof ALL>(ALL);
+  const [lane, setLane] = useState<LaneKey | typeof ALL | typeof ARCHIVED>(ALL);
+  const archivedIds = new Set(splitArchived(tasks, tasks, now).archived.map((task) => task.id));
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
 
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
-  const laneStages = lane === ALL ? null : (LANES.find((candidate) => candidate.key === lane)?.stages ?? []);
+  const laneStages = lane === ALL || lane === ARCHIVED ? null : (LANES.find((candidate) => candidate.key === lane)?.stages ?? []);
   const needle = query.trim().toLowerCase();
   const visible = [...tasks]
-    .filter((task) => !laneStages || laneStages.includes(task.stage))
+    .filter((task) => (lane === ARCHIVED ? archivedIds.has(task.id) : !laneStages || laneStages.includes(task.stage)))
     .filter((task) => !needle || task.title.toLowerCase().includes(needle) || projectName(task.homeProjectId).toLowerCase().includes(needle))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const selectable = visible.filter((task) => DELETABLE_STAGES.has(task.stage));
@@ -72,13 +76,14 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
     <section className="task-list" data-testid="task-list">
       <div className="task-list-toolbar">
         <input data-testid="task-list-search" placeholder="Search title or repository" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <select data-testid="task-list-lane" value={lane} onChange={(event) => setLane(event.target.value as LaneKey | typeof ALL)}>
+        <select data-testid="task-list-lane" value={lane} onChange={(event) => setLane(event.target.value as LaneKey | typeof ALL | typeof ARCHIVED)}>
           <option value={ALL}>All stages ({tasks.length})</option>
           {LANES.map((candidate) => (
             <option key={candidate.key} value={candidate.key}>
               {candidate.title} ({tasks.filter((task) => candidate.stages.includes(task.stage)).length})
             </option>
           ))}
+          <option value={ARCHIVED}>Archived ({archivedIds.size})</option>
         </select>
         <span className="muted">{visible.length} shown</span>
         <button type="button" className="danger" data-testid="task-list-delete" disabled={selectedVisible.length === 0 || isDeleting} onClick={deleteSelected}>
@@ -132,6 +137,7 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
                   </td>
                   <td>
                     <TaskStageBadge stage={task.stage} />
+                    {archivedIds.has(task.id) && <span className="chip">Archived</span>}
                   </td>
                   <td className="mono">{projectName(task.homeProjectId)}</td>
                   <td>

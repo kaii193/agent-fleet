@@ -4,6 +4,7 @@ import type { ActiveAgent } from "../active-agents";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { summarizeFailure } from "../failure-text";
 import { AgentChip } from "./ActiveAgents";
+import { splitArchived } from "../task-archive";
 
 interface TasksViewProps {
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
@@ -13,6 +14,7 @@ interface TasksViewProps {
   onSelectTask: (taskId: string) => void;
   onStartTask: (taskId: string) => void;
   onHoldTask: (taskId: string) => void;
+  now: Date;
 }
 
 export type LaneKey = "on-hold" | "queued" | "in-progress" | "done" | "stopped";
@@ -196,8 +198,9 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
   );
 }
 
-export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask }: TasksViewProps) {
+export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, now }: TasksViewProps) {
   const [dragged, setDragged] = useState<Task | null>(null);
+  const [isShowingArchived, setIsShowingArchived] = useState(false);
   const dropTargetFor = (task: Task | null) => (task ? DROP_TARGETS[task.stage] : undefined);
   const acceptsDrop = (lane: LaneKey) => dropTargetFor(dragged)?.lane === lane;
   const byId = new Map(tasks.map((task) => [task.id, task]));
@@ -231,9 +234,29 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
   return (
     <div className="task-board">
       {LANES.map((lane) => {
-        const laneTasks = sortForLane(
-          tasks.filter((task) => !task.integrationBranch && lane.stages.includes(task.stage)),
-          lane.order,
+        const { active: laneTasks, archived } = splitArchived(
+          sortForLane(
+            tasks.filter((task) => !task.integrationBranch && lane.stages.includes(task.stage)),
+            lane.order,
+          ),
+          tasks,
+          now,
+        );
+        const renderCard = (task: Task) => (
+          <TaskCard
+            key={task.id}
+            task={task}
+            repositoryName={projectName(task.homeProjectId)}
+            partOf={task.parentId ? shortName(byId.get(task.parentId)?.title ?? "a feature") : null}
+            waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
+            workingAgents={activeAgentsByTask.get(task.id) ?? []}
+            showsStage={lane.stages.length > 1}
+            isSelected={task.id === selectedTaskId}
+            isDraggable={Boolean(DROP_TARGETS[task.stage])}
+            onSelect={() => onSelectTask(task.id)}
+            onDragStart={(event) => beginDrag(event, task)}
+            onDragEnd={() => setDragged(null)}
+          />
         );
         const classes = ["task-column", `lane-${lane.key}`, acceptsDrop(lane.key) ? "drop-target" : "", laneTasks.length === 0 ? "is-empty" : ""].filter(Boolean).join(" ");
         return (
@@ -252,23 +275,14 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
             </header>
             {lane.hint && laneTasks.length > 0 && <p className="task-column-hint">{lane.hint}</p>}
             <div className="task-column-body">
-              {laneTasks.map((task) => (
-                <TaskCard
-                  key={task.id}
-                  task={task}
-                  repositoryName={projectName(task.homeProjectId)}
-                  partOf={task.parentId ? shortName(byId.get(task.parentId)?.title ?? "a feature") : null}
-                  waitsFor={task.stage === "on-hold" || task.stage === "backlog" ? unfinishedDependencies(task) : []}
-                  workingAgents={activeAgentsByTask.get(task.id) ?? []}
-                  showsStage={lane.stages.length > 1}
-                  isSelected={task.id === selectedTaskId}
-                  isDraggable={Boolean(DROP_TARGETS[task.stage])}
-                  onSelect={() => onSelectTask(task.id)}
-                  onDragStart={(event) => beginDrag(event, task)}
-                  onDragEnd={() => setDragged(null)}
-                />
-              ))}
-              {laneTasks.length === 0 && <p className="task-column-empty">{acceptsDrop(lane.key) ? "Drop here" : "Empty"}</p>}
+              {laneTasks.map(renderCard)}
+              {laneTasks.length === 0 && archived.length === 0 && <p className="task-column-empty">{acceptsDrop(lane.key) ? "Drop here" : "Empty"}</p>}
+              {archived.length > 0 && (
+                <button type="button" className="ghost archived-toggle" data-testid="archived-toggle" onClick={() => setIsShowingArchived((isShowing) => !isShowing)} title="Done tasks whose pull request was merged or closed more than 7 days ago, parts of finished features, and tasks you archived">
+                  {isShowingArchived ? "Hide archived" : `Archived (${archived.length})`}
+                </button>
+              )}
+              {isShowingArchived && <div className="archived-cards">{archived.map(renderCard)}</div>}
             </div>
           </section>
         );

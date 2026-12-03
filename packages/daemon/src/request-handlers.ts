@@ -154,6 +154,12 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async approveTask(params) {
       return orchestrator.approveTask(parseParams("approveTask", taskIdSchema, params).taskId);
     },
+    async archiveTasks(params) {
+      return orchestrator.archiveTasks(parseParams("archiveTasks", taskGroupSchema, params).taskIds);
+    },
+    async unarchiveTasks(params) {
+      return orchestrator.unarchiveTasks(parseParams("unarchiveTasks", taskGroupSchema, params).taskIds);
+    },
     async passTask(params) {
       return orchestrator.passTask(parseParams("passTask", taskIdSchema, params).taskId);
     },

@@ -65,6 +65,8 @@ export interface DaemonMethods {
   holdTasks: { params: { taskIds: string[] }; result: Task[] };
   approveTask: { params: { taskId: string }; result: Task };
   passTask: { params: { taskId: string }; result: Task };
+  archiveTasks: { params: { taskIds: string[] }; result: Task[] };
+  unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
   getTaskDocuments: { params: { taskId: string }; result: TaskDocuments };
@@ -143,6 +145,8 @@ export const DAEMON_METHOD_NAMES = [
   "holdTasks",
   "approveTask",
   "passTask",
+  "archiveTasks",
+  "unarchiveTasks",
   "rejectTask",
   "requestTaskChanges",
   "getTaskDocuments",

@@ -24,6 +24,8 @@ interface TaskDetailProps {
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
   onOpenFile: (path: string) => void;
+  onArchive: (taskId: string) => Promise<void>;
+  onUnarchive: (taskId: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -79,7 +81,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onSelectRun, onOpenFile, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -200,6 +202,19 @@ export function TaskDetail(props: TaskDetailProps) {
             Put on hold
           </button>
         </div>
+      )}
+      {task.stage === "done" && (
+        <p>
+          {task.archivedAt ? (
+            <button type="button" className="ghost" data-testid="unarchive-task-button" disabled={isBusy} onClick={() => act(() => onUnarchive(task.id))}>
+              Unarchive
+            </button>
+          ) : (
+            <button type="button" className="ghost" data-testid="archive-task-button" disabled={isBusy} onClick={() => act(() => onArchive(task.id))} title="Hide it from the Done column now; it stays in the List view under Archived">
+              Archive
+            </button>
+          )}
+        </p>
       )}
       {DELETABLE_STAGES.has(task.stage) && (
         <p>

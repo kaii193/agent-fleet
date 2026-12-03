@@ -155,6 +155,7 @@ const FRESH_PROGRESS = {
   failureSummary: null,
   reviewSummary: null,
   passedSteps: [],
+  archivedAt: null,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
@@ -426,6 +427,21 @@ export class TaskCoordinator {
         this.summarizing.delete(task.id);
       }
     }
+  }
+
+  async archive(taskIds: readonly string[]): Promise<Task[]> {
+    for (const taskId of taskIds) this.requireStage(taskId, "done");
+    const archivedAt = this.host.now().toISOString();
+    const archived = taskIds.map((taskId) => this.update(taskId, { archivedAt }));
+    await this.host.persist();
+    return archived;
+  }
+
+  async unarchive(taskIds: readonly string[]): Promise<Task[]> {
+    for (const taskId of taskIds) this.requireTask(taskId);
+    const restored = taskIds.map((taskId) => this.update(taskId, { archivedAt: null }));
+    await this.host.persist();
+    return restored;
   }
 
   async passStoppedTask(taskId: string): Promise<Task> {

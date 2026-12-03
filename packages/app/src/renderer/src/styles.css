@@ -2758,3 +2758,16 @@ button.skill-option:hover {
   flex-shrink: 0;
   white-space: nowrap;
 }
+
+.archived-toggle {
+  align-self: center;
+  margin-top: 6px;
+  font-size: 12.5px;
+}
+
+.archived-cards {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  opacity: 0.7;
+}

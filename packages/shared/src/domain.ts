@@ -98,6 +98,7 @@ export interface Task {
   failureSummary: string | null;
   reviewSummary: string | null;
   passedSteps: string[];
+  archivedAt: string | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;
   recovery: TaskRecovery | null;

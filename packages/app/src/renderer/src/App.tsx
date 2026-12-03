@@ -618,6 +618,19 @@ export function App() {
                 onLoadActivity={loadWorkerActivity}
                 onSave={async (settings) => {
                   try {
+                    const previous = state.daemonInfo?.workers.find((worker) => worker.id === settings.id);
+                    const alreadyMerging = new Set(previous?.mode === "merge" && previous.isEnabled ? previous.projectIds : []);
+                    const newlyMerging = settings.mode === "merge" && settings.isEnabled ? settings.projectIds.filter((projectId) => !alreadyMerging.has(projectId)) : [];
+                    if (newlyMerging.length > 0) {
+                      const isConfirmed = await confirm({
+                        title: "Turn on auto-merge?",
+                        message: "The PR Reviewer Worker will squash-merge your pull requests in these repositories without asking, once its review is clear and CI passed or did not run. Pull requests touching deploy/, CI config, migrations, contracts, auth or payments still wait for you.",
+                        items: newlyMerging.map((projectId) => state.projects.find((project) => project.id === projectId)?.repoPath.split(/[\\/]/).pop() ?? projectId),
+                        confirmLabel: "Allow auto-merge",
+                        tone: "danger",
+                      });
+                      if (!isConfirmed) return;
+                    }
                     await callDaemon("saveWorkerSettings", settings);
                     dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
                   } catch (error) {

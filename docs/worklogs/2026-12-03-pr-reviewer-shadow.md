@@ -177,3 +177,18 @@ PASS the activity log records checks, review starts and finishes with duration, 
 22/22 checks passed
 ```
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
+
+## 0.1.17: confirm before turning on auto-merge
+
+Saving the worker in merge mode now asks first ("Turn on auto-merge?") when it would add repositories to auto-merge. The dialog lists exactly those repositories. Cancel saves nothing.
+
+Checked in the built app against an isolated daemon (Configure → Merge → tick gf-assistant-server → Save):
+```
+dialog: Turn on auto-merge? … gf-assistant-server … Cancel · Allow auto-merge
+after cancel, mode on daemon: shadow
+```
+With no repository ticked, Save goes through without a dialog, because nothing would be merged.
+
+The person confirmed that the merges of mvp#1403 and #1404 were intended ("là cho tự merge rồi nên đừng quan tâm"). The worker was set back to the settings they had saved: merge mode, all four repositories, every 30 minutes.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

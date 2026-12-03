@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { AgentProfile, Project, Run, Task } from "@agent-fleet/shared";
-import { agentNameFor } from "../active-agents";
+import { agentNameFor, RUN_ROLE_LABELS } from "../active-agents";
 import { groupRunsByProject, groupRunsByTask, isRecentRun, summarizePrompt } from "../console-model";
 import { formatCost } from "../format";
 import { RunCard } from "./RunCard";
@@ -20,8 +20,40 @@ interface LaneProps extends Omit<ProjectLanesProps, "projects" | "runs"> {
   runs: readonly Run[];
 }
 
+const ACTIVE_STATUSES = new Set<Run["status"]>(["running", "queued"]);
+const STATUS_MARKS: Record<Run["status"], string> = { queued: "…", running: "●", succeeded: "✓", failed: "✗", stopped: "■", interrupted: "↻" };
+
+function formatDuration(run: Run, now: Date): string {
+  if (!run.startedAt) return "queued";
+  const end = run.finishedAt ? Date.parse(run.finishedAt) : now.getTime();
+  const seconds = Math.max(0, Math.round((end - Date.parse(run.startedAt)) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
+}
+
+const PULL_REQUEST_NUMBER_PATTERN = /pull request #(\d+)/;
+
+function stepLabel(run: Run): string {
+  if (run.role !== "pr-review") return RUN_ROLE_LABELS[run.role];
+  const pullRequest = PULL_REQUEST_NUMBER_PATTERN.exec(run.prompt)?.[1];
+  return pullRequest ? `PR #${pullRequest}` : "PR review";
+}
+
+function RunTimeline({ runs, now }: { runs: readonly Run[]; now: Date }) {
+  const oldestFirst = [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return (
+    <span className="run-timeline" data-testid="run-timeline">
+      {oldestFirst.map((run) => (
+        <span key={run.id} className={`run-step status-${run.status}`} title={`${RUN_ROLE_LABELS[run.role]} · ${run.status}${run.failureReason ? ` · ${run.failureReason}` : ""}`}>
+          {stepLabel(run)} {formatDuration(run, now)} {STATUS_MARKS[run.status]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function ProjectLane({ project, runs, tasks, agents, selectedRunId, now, onSelectRun }: LaneProps) {
   const [isShowingOlder, setIsShowingOlder] = useState(false);
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const agentById = new Map(agents.map((agent) => [agent.id, agent]));
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   const recentRuns = runs.filter((run) => isRecentRun(run, now));
@@ -37,20 +69,36 @@ function ProjectLane({ project, runs, tasks, agents, selectedRunId, now, onSelec
       {shownRuns.length === 0 && <p className="muted">No runs in the last 24 hours.</p>}
       {groupRunsByTask(shownRuns).map((group) => {
         const firstRun = group.runs[0];
-        const title = group.taskId ? (taskById.get(group.taskId)?.title ?? "Deleted task") : firstRun ? summarizePrompt(firstRun.prompt) : "Quick run";
+        const title = group.isWorker ? "Workers › PR Reviewer Worker" : group.taskId ? (taskById.get(group.taskId)?.title ?? "Deleted task") : firstRun ? summarizePrompt(firstRun.prompt) : "Quick run";
+        const key = group.isWorker ? "worker:pr-review" : (group.taskId ?? firstRun?.id ?? title);
+        const isActive = group.runs.some((run) => ACTIVE_STATUSES.has(run.status));
+        const isExpanded = isActive !== toggled.has(key);
+        const toggle = () =>
+          setToggled((current) => {
+            const next = new Set(current);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+          });
         return (
-          <section className="task-runs" key={group.taskId ?? firstRun?.id}>
-            <header className="task-runs-head">
-              <strong title={title}>{group.taskId ? title : `Quick run · ${title}`}</strong>
+          <section className={`task-runs${isActive ? " is-active" : ""}`} key={key}>
+            <button type="button" className="task-runs-head" aria-expanded={isExpanded} onClick={toggle}>
+              <span className="task-runs-caret" aria-hidden="true">
+                {isExpanded ? "▾" : "▸"}
+              </span>
+              <strong className="task-runs-title" title={title}>{group.taskId || group.isWorker ? title : `Quick run · ${title}`}</strong>
               <span className="muted mono">
                 {group.runs.length} run{group.runs.length === 1 ? "" : "s"} · {formatCost(group.totalCostUsd)}
               </span>
-            </header>
-            <div className="run-cards">
-              {group.runs.map((run) => (
-                <RunCard key={run.id} run={run} agentName={agentNameFor(run, agentById)} isSelected={run.id === selectedRunId} now={now} onSelect={onSelectRun} />
-              ))}
-            </div>
+              <RunTimeline runs={group.runs} now={now} />
+            </button>
+            {isExpanded && (
+              <div className="run-cards">
+                {group.runs.map((run) => (
+                  <RunCard key={run.id} run={run} agentName={agentNameFor(run, agentById)} isSelected={run.id === selectedRunId} now={now} onSelect={onSelectRun} />
+                ))}
+              </div>
+            )}
           </section>
         );
       })}

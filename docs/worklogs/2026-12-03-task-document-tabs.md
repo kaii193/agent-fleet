@@ -32,3 +32,15 @@ Screenshots were taken in dark and light themes, with the Diagnosis tab and then
 C3, C4: type-checked and wired. They have not been clicked in the running app.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, epic-check 25/25.
+
+## 0.1.18: a compact Runs tab
+
+The person found the Runs tab hard to read: every run of every task was a full card.
+
+- Each task is one collapsible row. The row has the title, the number of runs, the total cost, and a timeline of small chips, oldest first, such as `Plan 1m ✓ → Develop 41m ✓ → Diagnose 47s ✓ → Review 2m ✓`. Chips are coloured by status.
+- A task with a running or queued run opens by itself; the others open on click and show the run cards as before.
+- PR Reviewer Worker runs are one group, "Workers › PR Reviewer Worker", with one chip per pull request (`PR #1403 30s ✓`). Before, each review was its own "Quick run" group, titled with its whole prompt.
+
+This was checked against the live daemon, read-only, with the built app: 11 task rows, and no cards open while nothing runs. The timeline also shows where the money goes. "Findy trả lời đúng bước tiếp theo" took 47 runs ($21.16) of Develop → Diagnose → Review rounds.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

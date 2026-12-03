@@ -69,9 +69,12 @@ export function groupRunsByProject(projects: readonly Project[], runs: readonly 
 
 export interface TaskRunGroup {
   taskId: string | null;
+  isWorker: boolean;
   runs: Run[];
   totalCostUsd: number;
 }
+
+const WORKER_GROUP_KEY = "worker:pr-review";
 
 export function isRecentRun(run: Run, now: Date): boolean {
   if (ACTIVE_RUN_STATUSES.has(run.status)) return true;
@@ -81,8 +84,9 @@ export function isRecentRun(run: Run, now: Date): boolean {
 export function groupRunsByTask(runs: readonly Run[]): TaskRunGroup[] {
   const groups = new Map<string, TaskRunGroup>();
   for (const run of [...runs].sort(newestFirst)) {
-    const key = run.taskId ?? run.id;
-    const group = groups.get(key) ?? { taskId: run.taskId, runs: [], totalCostUsd: 0 };
+    const isWorker = run.role === "pr-review";
+    const key = isWorker ? WORKER_GROUP_KEY : (run.taskId ?? run.id);
+    const group = groups.get(key) ?? { taskId: run.taskId, isWorker, runs: [], totalCostUsd: 0 };
     groups.set(key, { ...group, runs: [...group.runs, run], totalCostUsd: group.totalCostUsd + (run.totalCostUsd ?? 0) });
   }
   return [...groups.values()];

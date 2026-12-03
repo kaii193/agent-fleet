@@ -105,3 +105,45 @@ First live results on 0.1.12, before this change:
 - gf-assistant-server#47 and #48 are blocked by the "3 · Quét bảo mật" check.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, pr-review-check 13/13. Two existing fixtures, `app-state.test.ts` and `request-handlers.test.ts`, got `workers: []`.
+
+## 0.1.14: Workers tab, per-worker settings and merge mode
+
+The person asked for three things:
+- a Workers view;
+- choosing the repositories and the interval of each worker;
+- letting the worker approve and merge by itself instead of waiting, tried on gofind-method only for now.
+
+They also said a PR without CI should not wait for them: gofind-brd#12 was "Needs you" only because no CI ran.
+
+Changes:
+- `WorkerSettings`, kept in `state.json`, and saved with `saveWorkerSettings`. Each worker has:
+  - on/off;
+  - a mode, `shadow` or `merge`;
+  - the repositories it watches;
+  - an interval of 1–1440 minutes;
+  - a review agent, which must be a review agent.
+  Saving reschedules the worker at once, with no restart. The first settings come from `AGENT_FLEET_PR_REVIEW_MINUTES`, and cover every registered repository.
+- In merge mode, a `would-merge` PR is merged with `gh pr merge <url> --squash --match-head-commit <reviewed sha> --subject "<title> (#n)" --body ""`. The branch is kept.
+  - If GitHub refuses, the PR is blocked with the reason and not retried until "Review again".
+  - Merged PRs stay in the list for 7 days.
+- No CI is no longer a reason to wait for a person; the reason says the agent review is the only gate. Protected paths still wait for the person.
+- App:
+  - a Workers tab with a card per worker: on/off, mode, repositories, interval, review agent, last check, Save, Undo and Run now, plus a warning listing the repositories it will merge in;
+  - the Workers section moved out of the Team tab;
+  - the PRs tab names the worker's mode, and shows "Merged by worker".
+
+```
+PASS a pull request without CI and with a clear review would be merged, with the missing CI named
+PASS worker settings refuse an unknown agent or repository — Unknown agent nobody | Project missing does not exist
+PASS a refused merge blocks the pull request and is not retried on every check — Merging failed: Head branch was modified. Use Review again to retry. tries=2
+PASS merge mode squash-merges a clear pull request at the reviewed commit, with the PR title as subject
+PASS merge mode also merges a clear pull request without CI
+PASS merge mode never merges what needs a person, is blocked, waits or is a draft
+PASS a worker with no repositories chosen lists nothing, and keeps recent merges — #7:merged #4:merged
+20/20 checks passed
+```
+`gh pr merge --help` confirms the `--squash`, `--match-head-commit`, `--subject` and `--body` flags.
+
+`workerSettings` is optional in the state schema, so state files written before this change load exactly as before. The persistence tests caught that it had first been given a default.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 19/19.

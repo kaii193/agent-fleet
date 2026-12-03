@@ -16,6 +16,7 @@ const PROTECTED_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
 const MAX_BODY_LENGTH = 4_000;
 const MAX_PARALLEL_REVIEWS = 1;
+const KEEP_MERGED_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MergeableState = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 
@@ -35,8 +36,15 @@ export interface OpenPullRequest {
   files: string[];
 }
 
+export interface SquashMerge {
+  url: string;
+  headSha: string;
+  subject: string;
+}
+
 export interface PullRequestSource {
   listMine(repoPath: string): Promise<OpenPullRequest[]>;
+  squashMerge(repoPath: string, merge: SquashMerge): Promise<void>;
   writeDiff(repoPath: string, number: number, path: string): Promise<void>;
   fetchHead(repoPath: string, number: number): Promise<void>;
 }
@@ -53,6 +61,7 @@ export interface PullRequestReviewerHost {
   startReviewRun(spec: ReviewRunSpec): Promise<Run>;
   findRun(runId: string): Run | undefined;
   removeRunWorktree(runId: string): Promise<void>;
+  isMergeEnabled(): boolean;
   notify(reviews: PullRequestReview[]): void;
   reportError(message: string, error: unknown): void;
   now(): Date;
@@ -82,9 +91,10 @@ const reviewSchema = z.object({
   reviewSummary: z.string().nullable(),
   reviewPath: z.string().nullable(),
   reviewError: z.string().nullable(),
-  decision: z.enum(["waiting", "reviewing", "blocked", "needs-human", "would-merge", "skipped"]),
+  decision: z.enum(["waiting", "reviewing", "blocked", "needs-human", "would-merge", "merged", "skipped"]),
   reasons: z.array(z.string()),
   checkedAt: z.string(),
+  mergedAt: z.string().nullable().default(null),
 });
 
 export function protectedAreasOf(files: readonly string[]): string[] {
@@ -107,12 +117,9 @@ export function decide(facts: Facts): { decision: PullRequestDecision; reasons: 
   if (isReviewed && facts.reviewError) return { decision: "blocked", reasons: [facts.reviewError] };
   if (!isReviewed || facts.reviewVerdict === null) return { decision: "reviewing", reasons: ["Waiting for the agent review of this commit"] };
   if (facts.reviewVerdict === "blocking") return { decision: "blocked", reasons: [`Review: ${facts.reviewSummary ?? "blocking findings"}`] };
-  const humanReasons = [
-    ...(facts.checks === "none" ? ["No CI check ran on this pull request"] : []),
-    ...(facts.protectedPaths.length > 0 ? [`Touches ${facts.protectedPaths.join(", ")}`] : []),
-  ];
-  if (humanReasons.length > 0) return { decision: "needs-human", reasons: humanReasons };
-  return { decision: "would-merge", reasons: [`Would squash-merge into ${facts.baseRef}`] };
+  if (facts.protectedPaths.length > 0) return { decision: "needs-human", reasons: [`Touches ${facts.protectedPaths.join(", ")}`] };
+  const noCi = facts.checks === "none" ? " (no CI check ran; the agent review is the only gate)" : "";
+  return { decision: "would-merge", reasons: [`Would squash-merge into ${facts.baseRef}${noCi}`] };
 }
 
 export class PullRequestReviewer {
@@ -123,6 +130,7 @@ export class PullRequestReviewer {
   private readonly bodies = new Map<string, string>();
   private reviews = new Map<string, PullRequestReview>();
   private polling: Promise<void> | null = null;
+  private lastPolledAt: string | null = null;
 
   constructor(host: PullRequestReviewerHost, source: PullRequestSource, dataDir: string) {
     this.host = host;
@@ -145,6 +153,10 @@ export class PullRequestReviewer {
       return;
     }
     this.reviews = new Map(parsed.data.map((review) => [review.id, review]));
+  }
+
+  lastCheckedAt(): string | null {
+    return this.lastPolledAt;
   }
 
   list(): PullRequestReview[] {
@@ -196,9 +208,15 @@ export class PullRequestReviewer {
         this.refresh(id, repository, pullRequest);
       }
     }
-    for (const id of this.reviews.keys()) if (!seen.has(id)) this.reviews.delete(id);
+    const keepMergedSince = this.host.now().getTime() - KEEP_MERGED_MS;
+    for (const [id, review] of this.reviews) {
+      const isRecentMerge = review.decision === "merged" && Date.parse(review.mergedAt ?? "") >= keepMergedSince;
+      if (!seen.has(id) && !isRecentMerge) this.reviews.delete(id);
+    }
+    if (this.host.isMergeEnabled()) await this.mergeReady();
     await this.startReviews();
     await this.save();
+    this.lastPolledAt = this.host.now().toISOString();
     this.host.notify(this.list());
   }
 
@@ -232,7 +250,24 @@ export class PullRequestReviewer {
   }
 
   private put(facts: Facts): void {
-    this.reviews.set(facts.id, { ...facts, ...decide(facts) });
+    const previous = this.reviews.get(facts.id);
+    if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
+    this.reviews.set(facts.id, { ...facts, mergedAt: null, ...decide(facts) });
+  }
+
+  private async mergeReady(): Promise<void> {
+    for (const review of [...this.reviews.values()].filter((candidate) => candidate.decision === "would-merge")) {
+      const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
+      if (!repository) continue;
+      try {
+        await this.source.squashMerge(repository.repoPath, { url: review.url, headSha: review.headSha, subject: `${review.title} (#${review.number})` });
+        const mergedAt = this.host.now().toISOString();
+        this.reviews.set(review.id, { ...review, decision: "merged", mergedAt, reasons: [`Squash-merged into ${review.baseRef} by the PR Reviewer Worker`] });
+      } catch (error) {
+        this.host.reportError(`Could not merge ${review.repository} #${review.number}`, error);
+        this.put({ ...review, reviewError: `Merging failed: ${error instanceof Error ? error.message : String(error)}. Use Review again to retry.` });
+      }
+    }
   }
 
   private isReviewRunning(review: PullRequestReview): boolean {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { AgentProfile, AgentRole, IssueSource, Project, SkillSummary, TeamFileStatus, Workflow, Workspace, WorkerInfo } from "@agent-fleet/shared";
+import type { AgentProfile, AgentRole, IssueSource, Project, SkillSummary, TeamFileStatus, Workflow, Workspace } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { AgentForm, type AgentFormValues } from "./AgentForm";
 import { IssueSourceForm, type IssueSourceValues } from "./IssueSourceForm";
@@ -13,7 +13,6 @@ export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Deve
 
 interface TeamViewProps {
   onError: (error: unknown) => void;
-  workers: readonly WorkerInfo[];
 }
 
 interface Team {
@@ -82,7 +81,7 @@ function Chips({ items, className = "chip" }: { items: readonly string[]; classN
   );
 }
 
-export function TeamView({ onError, workers }: TeamViewProps) {
+export function TeamView({ onError }: TeamViewProps) {
   const [team, setTeam] = useState<Team | null>(null);
   const [editor, setEditor] = useState<Editor>(null);
   const closeEditor = useCallback(() => setEditor(null), []);
@@ -133,24 +132,6 @@ export function TeamView({ onError, workers }: TeamViewProps) {
         ))}
       </TeamSection>
 
-      <TeamSection title="Workers">
-        {workers.length === 0 ? (
-          <p className="muted">No worker is running. The PR Reviewer Worker is off when AGENT_FLEET_PR_REVIEW_MINUTES is 0.</p>
-        ) : (
-          workers.map((worker) => (
-            <div className="team-card" key={worker.id} data-testid="worker-card">
-              <span className="team-card-top">
-                <span className="role-tag role-worker">{worker.team}</span>
-                <strong>{worker.name}</strong>
-                <span className="muted">
-                  {worker.mode} mode · every {worker.intervalMinutes} min · reviews with {worker.agentId ? agentName(worker.agentId) : "the default model"}
-                </span>
-              </span>
-              <span className="muted">{worker.description}</span>
-            </div>
-          ))
-        )}
-      </TeamSection>
 
       <TeamSection
         title="Workflows"

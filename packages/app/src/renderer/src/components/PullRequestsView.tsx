@@ -1,9 +1,10 @@
-import type { Project, PullRequestDecision, PullRequestReview, Task, TaskLanding } from "@agent-fleet/shared";
+import type { Project, PullRequestDecision, PullRequestReview, Task, TaskLanding, WorkerInfo } from "@agent-fleet/shared";
 
 interface PullRequestsViewProps {
   tasks: readonly Task[];
   projects: readonly Project[];
   reviews: readonly PullRequestReview[];
+  worker: WorkerInfo | null;
   now: Date;
   onOpenTask: (taskId: string) => void;
   onReviewAgain: (id: string) => void;
@@ -30,6 +31,7 @@ const DECISION_LABELS: Record<PullRequestDecision, string> = {
   blocked: "Blocked",
   "needs-human": "Needs you",
   "would-merge": "Would merge",
+  merged: "Merged by worker",
   skipped: "Skipped",
 };
 const RECENT_DAYS = 7;
@@ -74,7 +76,8 @@ function buildRows(tasks: readonly Task[], projects: readonly Project[], reviews
   }
   for (const review of reviews) {
     if (seen.has(review.url)) continue;
-    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, state: "open", openedAt: null, settledAt: null });
+    const isMerged = review.decision === "merged";
+    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, state: isMerged ? "merged" : "open", openedAt: null, settledAt: isMerged ? (review.mergedAt ?? null) : null });
   }
   return rows;
 }
@@ -126,7 +129,7 @@ function DeliveryItem({ row, now, onOpenTask, onReviewAgain }: { row: DeliveryRo
   );
 }
 
-export function PullRequestsView({ tasks, projects, reviews, now, onOpenTask, onReviewAgain, onCheckNow }: PullRequestsViewProps) {
+export function PullRequestsView({ tasks, projects, reviews, worker, now, onOpenTask, onReviewAgain, onCheckNow }: PullRequestsViewProps) {
   const rows = buildRows(tasks, projects, reviews);
   const recentCutoff = now.getTime() - RECENT_DAYS * MS_PER_DAY;
   const waiting = rows.filter((row) => row.state === "open").sort((left, right) => (right.openedAt ?? "").localeCompare(left.openedAt ?? ""));
@@ -162,7 +165,12 @@ export function PullRequestsView({ tasks, projects, reviews, now, onOpenTask, on
         <span>{openedToday} PR(s) opened</span>
         <span>{mergedToday} merged</span>
         <span className="muted">
-          <strong>Workers › PR Reviewer Worker</strong> · shadow mode: it reviews each new commit and says what it would do, but never merges or comments.
+          <strong>Workers › PR Reviewer Worker</strong> ·{" "}
+          {!worker || !worker.isEnabled
+            ? "off (turn it on in the Workers tab)"
+            : worker.mode === "merge"
+              ? "merge mode: it squash-merges pull requests whose review is clear and whose CI passed or did not run."
+              : "shadow mode: it reviews each new commit and says what it would do, but never merges or comments."}
         </span>
         <button type="button" onClick={onCheckNow}>
           Check PRs now

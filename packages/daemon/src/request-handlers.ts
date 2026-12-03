@@ -67,6 +67,14 @@ const saveIssueSourceSchema = z.object({ source: z.object({ projectId: z.string(
 const projectIdSchema = z.object({ projectId: z.string() });
 const setTeamFileSchema = z.object({ path: z.string().trim().min(1).nullable() });
 const taskIdSchema = z.object({ taskId: z.string() });
+const workerSettingsSchema = z.object({
+  id: z.string().min(1),
+  isEnabled: z.boolean(),
+  mode: z.enum(["shadow", "merge"]),
+  projectIds: z.array(z.string()),
+  intervalMinutes: z.number().int().min(1).max(1440),
+  agentId: z.string().min(1).nullable(),
+});
 const MAX_TASK_GROUP = 100;
 const taskGroupSchema = z.object({ taskIds: z.array(z.string()).min(1).max(MAX_TASK_GROUP) });
 const clearStorageSchema = z.object({ target: z.enum(["finished-tasks", "leftover-worktrees", "sweep-reports", "daemon-log"]) });
@@ -153,6 +161,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     },
     async approveTask(params) {
       return orchestrator.approveTask(parseParams("approveTask", taskIdSchema, params).taskId);
+    },
+    async saveWorkerSettings(params) {
+      return orchestrator.saveWorkerSettings(parseParams("saveWorkerSettings", workerSettingsSchema, params));
     },
     async listPullRequestReviews() {
       return orchestrator.listPullRequestReviews();

@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, WorkerSettings, Workflow, Workspace } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
@@ -15,6 +15,7 @@ export interface DaemonState {
   repositorySettings: RepositorySettings[];
   maxConcurrentRuns?: number | null | undefined;
   pausedUntil?: string | null | undefined;
+  workerSettings?: WorkerSettings[] | undefined;
 }
 
 export class CorruptStateError extends Error {
@@ -153,6 +154,9 @@ const taskSchema = z.object({
 });
 
 const stateSchema = z.object({
+  workerSettings: z
+    .array(z.object({ id: z.string(), isEnabled: z.boolean(), mode: z.enum(["shadow", "merge"]).default("shadow"), projectIds: z.array(z.string()), intervalMinutes: z.number().int().min(1).max(1440), agentId: z.string().nullable() }))
+    .optional(),
   maxConcurrentRuns: z.number().int().min(1).max(16).nullable().optional(),
   pausedUntil: z.string().nullable().optional(),
   tasks: z.array(taskSchema).default([]),

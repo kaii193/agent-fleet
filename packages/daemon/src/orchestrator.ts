@@ -8,6 +8,8 @@ import type {
   StorageTarget,
   StorageUsage,
   PullRequestReview,
+  WorkerInfo,
+  WorkerSettings,
   SweepPullRequest,
   SweepReport,
   SweepStoppedRun,
@@ -153,6 +155,8 @@ const GOAL_ARMED_PREFIX = "Goal set:";
 const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checked the goal";
 const GOAL_NO_VERDICT_FEEDBACK = "The developer stopped without reporting whether the goal was met";
 const ROLE_MODELS: Partial<Record<RunRole, string>> = { diagnose: "opus" };
+const PR_REVIEWER_ID = "pr-reviewer";
+const DEFAULT_WORKER_INTERVAL_MINUTES = 5;
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   supervise: [...READ_TOOLS, "Skill"],
   plan: [...READ_TOOLS, "Edit", "Write", "Skill"],
@@ -248,6 +252,8 @@ export class RunOrchestrator {
   private pausedUntil: Date | null = null;
   private sweepInFlight: Promise<SweepReport> | null = null;
   private readonly pullRequestReviewer: PullRequestReviewer | null;
+  private readonly workerSettings = new Map<string, WorkerSettings>();
+  private pullRequestTimer: ReturnType<typeof setInterval> | null = null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -271,14 +277,82 @@ export class RunOrchestrator {
       now: () => this.deps.now(),
     });
     this.pullRequestReviewer = deps.pullRequests ? new PullRequestReviewer(this.createPullRequestReviewerHost(), deps.pullRequests.source, deps.pullRequests.dataDir) : null;
+    for (const settings of state.workerSettings ?? []) this.workerSettings.set(settings.id, settings);
+    if (deps.pullRequests && !this.workerSettings.has(PR_REVIEWER_ID)) {
+      const intervalMinutes = deps.pullRequests.intervalMinutes;
+      this.workerSettings.set(PR_REVIEWER_ID, {
+        id: PR_REVIEWER_ID,
+        isEnabled: intervalMinutes > 0,
+        mode: "shadow",
+        projectIds: this.projects.map((project) => project.id),
+        intervalMinutes: intervalMinutes > 0 ? intervalMinutes : DEFAULT_WORKER_INTERVAL_MINUTES,
+        agentId: null,
+      });
+    }
+  }
+
+  private pullRequestReviewerSettings(): WorkerSettings | null {
+    return this.workerSettings.get(PR_REVIEWER_ID) ?? null;
+  }
+
+  private schedulePullRequestReviews(): void {
+    if (this.pullRequestTimer) clearInterval(this.pullRequestTimer);
+    this.pullRequestTimer = null;
+    const settings = this.pullRequestReviewerSettings();
+    const reviewer = this.pullRequestReviewer;
+    if (!reviewer || !settings?.isEnabled) return;
+    const pollReviews = () => reviewer.poll().catch((error: unknown) => this.deps.reportError("Reviewing pull requests failed", error));
+    this.pullRequestTimer = setInterval(pollReviews, settings.intervalMinutes * MS_PER_MINUTE);
+    this.pullRequestTimer.unref();
+    void pollReviews();
+  }
+
+  listWorkers(): WorkerInfo[] {
+    const settings = this.pullRequestReviewerSettings();
+    if (!this.pullRequestReviewer || !settings) return [];
+    const knownProjects = new Set(this.projects.map((project) => project.id));
+    return [
+      {
+        ...settings,
+        projectIds: settings.projectIds.filter((projectId) => knownProjects.has(projectId)),
+        agentId: this.pullRequestReviewAgentId(),
+        name: "PR Reviewer Worker",
+        team: "Workers",
+        description:
+          settings.mode === "merge"
+            ? "Checks your open pull requests, reviews each new commit once, and squash-merges the ones whose CI passed (or that have no CI) and whose review is clear. Pull requests touching deploy/, CI config, migrations, contracts, auth or payments wait for you. It never comments, labels or deletes branches."
+            : "Checks your open pull requests, reviews each new commit once and says whether it would squash-merge, block, or hand it to you. Shadow mode: it never merges, comments or labels.",
+        lastCheckedAt: this.pullRequestReviewer.lastCheckedAt(),
+      },
+    ];
+  }
+
+  async saveWorkerSettings(settings: WorkerSettings): Promise<WorkerInfo> {
+    if (settings.id !== PR_REVIEWER_ID || !this.pullRequestReviewer) throw new OrchestratorError(`Unknown worker ${settings.id}`);
+    for (const projectId of settings.projectIds) this.requireProject(projectId);
+    if (settings.agentId) {
+      const agent = this.team.listAgents().find((candidate) => candidate.id === settings.agentId);
+      if (!agent) throw new OrchestratorError(`Unknown agent ${settings.agentId}`);
+      if (agent.role !== "review") throw new OrchestratorError(`${agent.name} is a ${agent.role} agent; the PR Reviewer Worker needs a review agent`);
+    }
+    this.workerSettings.set(settings.id, { ...settings, projectIds: [...new Set(settings.projectIds)] });
+    await this.persist();
+    this.schedulePullRequestReviews();
+    const saved = this.listWorkers().find((worker) => worker.id === settings.id);
+    if (!saved) throw new OrchestratorError(`Worker ${settings.id} disappeared after saving`);
+    return saved;
   }
 
   private createPullRequestReviewerHost(): PullRequestReviewerHost {
     return {
-      repositories: () => this.projects.map((project) => ({ projectId: project.id, name: basename(project.repoPath), repoPath: project.repoPath })),
+      repositories: () => {
+        const chosen = new Set(this.pullRequestReviewerSettings()?.projectIds ?? []);
+        return this.projects.filter((project) => chosen.has(project.id)).map((project) => ({ projectId: project.id, name: basename(project.repoPath), repoPath: project.repoPath }));
+      },
       startReviewRun: (spec) => this.startPullRequestReviewRun(spec),
       findRun: (runId) => this.runs.get(runId),
       removeRunWorktree: (runId) => this.removeRunWorktree(runId),
+      isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
       now: () => this.deps.now(),
@@ -287,7 +361,9 @@ export class RunOrchestrator {
 
   private pullRequestReviewAgentId(): string | null {
     const agents = this.team.listAgents();
-    return (agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review"))?.id ?? null;
+    const chosen = this.pullRequestReviewerSettings()?.agentId;
+    const chosenAgent = chosen ? agents.find((agent) => agent.id === chosen && agent.role === "review") : undefined;
+    return (chosenAgent ?? agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review"))?.id ?? null;
   }
 
   private async startPullRequestReviewRun(spec: ReviewRunSpec): Promise<Run> {
@@ -315,7 +391,7 @@ export class RunOrchestrator {
   }
 
   async reviewPullRequestsNow(id: string | undefined): Promise<PullRequestReview[]> {
-    if (!this.pullRequestReviewer) throw new OrchestratorError("The pull request reviewer is turned off (AGENT_FLEET_PR_REVIEW_MINUTES=0)");
+    if (!this.pullRequestReviewer) throw new OrchestratorError("The PR Reviewer Worker is not available in this daemon");
     if (id) await this.pullRequestReviewer.reviewAgain(id);
     else await this.pullRequestReviewer.poll();
     return this.pullRequestReviewer.list();
@@ -352,12 +428,9 @@ export class RunOrchestrator {
       setInterval(() => orchestrator.runSweep().catch((error: unknown) => deps.reportError("The sweep failed", error)), deps.sweep.intervalMinutes * MS_PER_MINUTE).unref();
     }
     orchestrator.pumpTasks();
-    const reviewer = orchestrator.pullRequestReviewer;
-    if (reviewer && deps.pullRequests && deps.pullRequests.intervalMinutes > 0) {
-      await reviewer.load();
-      const pollReviews = () => reviewer.poll().catch((error: unknown) => deps.reportError("Reviewing pull requests failed", error));
-      setInterval(pollReviews, deps.pullRequests.intervalMinutes * MS_PER_MINUTE).unref();
-      void pollReviews();
+    if (orchestrator.pullRequestReviewer) {
+      await orchestrator.pullRequestReviewer.load();
+      orchestrator.schedulePullRequestReviews();
     }
     return orchestrator;
   }
@@ -903,19 +976,7 @@ export class RunOrchestrator {
       pausedUntil: this.isPaused() ? (this.pausedUntil?.toISOString() ?? null) : null,
       stuckMinutes: sweep.stuckMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
-      workers: this.deps.pullRequests && this.pullRequestReviewer
-        ? [
-            {
-              id: "pr-reviewer",
-              name: "PR Reviewer Worker",
-              team: "Workers",
-              mode: "shadow",
-              intervalMinutes: this.deps.pullRequests.intervalMinutes,
-              agentId: this.pullRequestReviewAgentId(),
-              description: "Checks your open pull requests, reviews each new commit once and says whether it would squash-merge, block, or hand it to you. Shadow mode: it never merges, comments or labels.",
-            },
-          ]
-        : [],
+      workers: this.listWorkers(),
     };
   }
 
@@ -1577,6 +1638,7 @@ export class RunOrchestrator {
       repositorySettings: [...this.repositorySettings.values()],
       maxConcurrentRuns: this.maxConcurrentRunsOverride,
       pausedUntil: this.pausedUntil?.toISOString() ?? null,
+      workerSettings: [...this.workerSettings.values()],
     });
   }
 

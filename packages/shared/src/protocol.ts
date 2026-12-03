@@ -67,6 +67,7 @@ export interface DaemonMethods {
   passTask: { params: { taskId: string }; result: Task };
   archiveTasks: { params: { taskIds: string[] }; result: Task[] };
   listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
+  saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
   reviewPullRequestsNow: { params: { id?: string }; result: PullRequestReview[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
@@ -120,14 +121,22 @@ export interface DaemonInfo {
   workers: WorkerInfo[];
 }
 
-export interface WorkerInfo {
+export type WorkerMode = "shadow" | "merge";
+
+export interface WorkerSettings {
   id: string;
-  name: string;
-  team: string;
-  mode: "shadow";
+  isEnabled: boolean;
+  mode: WorkerMode;
+  projectIds: string[];
   intervalMinutes: number;
   agentId: string | null;
+}
+
+export interface WorkerInfo extends WorkerSettings {
+  name: string;
+  team: string;
   description: string;
+  lastCheckedAt: string | null;
 }
 
 export type WorktreeDeletionResult =
@@ -160,6 +169,7 @@ export const DAEMON_METHOD_NAMES = [
   "passTask",
   "archiveTasks",
   "listPullRequestReviews",
+  "saveWorkerSettings",
   "reviewPullRequestsNow",
   "unarchiveTasks",
   "rejectTask",

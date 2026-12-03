@@ -67,9 +67,18 @@ let openPullRequests: OpenPullRequest[] = [
   pullRequest(4, "Clean change", sha.clean),
   pullRequest(5, "Touches deploy", sha.deploy, { files: ["deploy/compose.yml", "src/a.ts"] }),
   pullRequest(6, "Has a bug", sha.bug),
+  pullRequest(7, "Docs without CI", sha.clean, { checks: "none" }),
 ];
 const sourceCalls: string[] = [];
+const merges: Array<{ url: string; headSha: string; subject: string }> = [];
+let isMergeRefused = false;
 const source: PullRequestSource = {
+  squashMerge: async (_repoPath, merge) => {
+    sourceCalls.push(`merge#${merge.url.split("/").pop()}`);
+    if (isMergeRefused) throw new Error("Head branch was modified");
+    merges.push(merge);
+    openPullRequests = openPullRequests.filter((entry) => entry.url !== merge.url);
+  },
   listMine: async () => {
     sourceCalls.push("list");
     return openPullRequests;
@@ -183,13 +192,38 @@ check("a new commit is reviewed again", reviewRuns.length === runsAfterFirst + 1
 
 openPullRequests = openPullRequests.filter((entry) => entry.number !== 6);
 reviews = await settle();
-check("a pull request that is no longer open drops out", !byNumber(reviews, 6) && reviews.length === 5, decisions());
+check("a pull request that is no longer open drops out", !byNumber(reviews, 6) && reviews.length === 6, decisions());
+check("a pull request without CI and with a clear review would be merged, with the missing CI named", byNumber(reviews, 7)?.decision === "would-merge" && (byNumber(reviews, 7)?.reasons[0] ?? "").includes("no CI"), JSON.stringify(byNumber(reviews, 7)?.reasons));
 
 const leftovers = existsSync(join(REPO, ".claude", "worktrees")) ? execFileSync("git", ["worktree", "list"], { cwd: REPO, encoding: "utf8" }).trim().split("\n").length - 1 : 0;
 check("review worktrees are removed and nothing is gathered into the repository", leftovers === 0 && git(REPO, "rev-parse", "main") === mainBefore, `worktrees=${leftovers}`);
 check("shadow mode only reads from GitHub", sourceCalls.every((call) => call === "list" || call.startsWith("diff#") || call.startsWith("fetch#")), [...new Set(sourceCalls.map((call) => call.replace(/#\d+/, "")))].join(","));
-const promptOfBug = readFileSync(join(WORK, "pr-reviews.json"), "utf8");
-check("the review state is saved to pr-reviews.json", promptOfBug.includes('"would-merge"'));
+const savedState = readFileSync(join(WORK, "pr-reviews.json"), "utf8");
+check("the review state is saved to pr-reviews.json", savedState.includes('"would-merge"'));
+
+const refusedAgent = await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: "nobody" }).then(() => "saved", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+const refusedProject = await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["missing"], intervalMinutes: 5, agentId: null }).then(() => "saved", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+check("worker settings refuse an unknown agent or repository", refusedAgent.includes("Unknown agent") && refusedProject.length > 0 && refusedProject !== "saved", `${refusedAgent} | ${refusedProject}`);
+
+isMergeRefused = true;
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null });
+reviews = await settle();
+const refusedTries = sourceCalls.filter((call) => call.startsWith("merge#")).length;
+reviews = await settle();
+check("a refused merge blocks the pull request and is not retried on every check", byNumber(reviews, 4)?.decision === "blocked" && (byNumber(reviews, 4)?.reasons[0] ?? "").includes("Merging failed") && sourceCalls.filter((call) => call.startsWith("merge#")).length === refusedTries, `${byNumber(reviews, 4)?.reasons[0]} tries=${refusedTries}`);
+
+isMergeRefused = false;
+await orchestrator.reviewPullRequestsNow("p1#4");
+await orchestrator.reviewPullRequestsNow("p1#7");
+reviews = await settle();
+check("merge mode squash-merges a clear pull request at the reviewed commit, with the PR title as subject", merges.some((merge) => merge.url.endsWith("/4") && merge.headSha === sha.second && merge.subject === "Clean change (#4)") && byNumber(reviews, 4)?.decision === "merged", JSON.stringify(merges));
+check("merge mode also merges a clear pull request without CI", merges.some((merge) => merge.url.endsWith("/7")) && byNumber(reviews, 7)?.decision === "merged");
+check("merge mode never merges what needs a person, is blocked, waits or is a draft", !merges.some((merge) => ["/1", "/2", "/3", "/5"].some((suffix) => merge.url.endsWith(suffix))) && byNumber(reviews, 5)?.decision === "needs-human", JSON.stringify(merges.map((merge) => merge.url)));
+
+const listsBefore = sourceCalls.filter((call) => call === "list").length;
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: [], intervalMinutes: 5, agentId: null });
+reviews = await settle();
+check("a worker with no repositories chosen lists nothing, and keeps recent merges", sourceCalls.filter((call) => call === "list").length === listsBefore && reviews.every((review) => review.decision === "merged"), decisions());
 
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);

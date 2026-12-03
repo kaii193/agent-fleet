@@ -83,6 +83,9 @@ export const ghPullRequestSource: PullRequestSource = {
       }),
     );
   },
+  async squashMerge(repoPath, merge) {
+    await runGh(["pr", "merge", merge.url, "--squash", "--match-head-commit", merge.headSha, "--subject", merge.subject, "--body", ""], repoPath);
+  },
   async writeDiff(repoPath, number, path) {
     await writeFile(path, await runGh(["pr", "diff", String(number)], repoPath), "utf8");
   },

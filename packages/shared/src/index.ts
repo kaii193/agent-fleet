@@ -44,6 +44,8 @@ export type {
   CreateTaskParams,
   DaemonInfo,
   WorkerInfo,
+  WorkerSettings,
+  WorkerMode,
   DaemonMessage,
   DaemonMethodName,
   DaemonMethods,

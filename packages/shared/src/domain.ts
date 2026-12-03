@@ -202,7 +202,7 @@ export interface StorageClearResult {
 
 export type PullRequestChecks = "passing" | "failing" | "pending" | "none";
 
-export type PullRequestDecision = "waiting" | "reviewing" | "blocked" | "needs-human" | "would-merge" | "skipped";
+export type PullRequestDecision = "waiting" | "reviewing" | "blocked" | "needs-human" | "would-merge" | "merged" | "skipped";
 
 export interface PullRequestReview {
   id: string;
@@ -229,6 +229,7 @@ export interface PullRequestReview {
   decision: PullRequestDecision;
   reasons: string[];
   checkedAt: string;
+  mergedAt?: string | null;
 }
 
 export interface SweepTaskNote {

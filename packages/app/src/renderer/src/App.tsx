@@ -33,6 +33,7 @@ import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
 import { buildTaskMenu } from "./task-menu";
 import { PullRequestsView } from "./components/PullRequestsView";
+import { WorkersView } from "./components/WorkersView";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
@@ -43,6 +44,7 @@ const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
   ["tasks", "Tasks"],
   ["prs", "PRs"],
+  ["workers", "Workers"],
   ["agents", "Agents"],
   ["team", "Team"],
 ];
@@ -592,13 +594,37 @@ export function App() {
                 tasks={state.tasks}
                 projects={state.projects}
                 reviews={state.pullRequestReviews}
+                worker={state.daemonInfo?.workers.find((worker) => worker.id === "pr-reviewer") ?? null}
                 now={now}
                 onOpenTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                 onReviewAgain={(id) => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", { id }) }))}
                 onCheckNow={() => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) }))}
               />
+            ) : state.view === "workers" ? (
+              <WorkersView
+                workers={state.daemonInfo?.workers ?? []}
+                projects={state.projects}
+                agents={agentProfiles}
+                now={now}
+                onSave={async (settings) => {
+                  try {
+                    await callDaemon("saveWorkerSettings", settings);
+                    dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
+                  } catch (error) {
+                    reportError(error);
+                  }
+                }}
+                onRunNow={async () => {
+                  try {
+                    dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
+                    dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
+                  } catch (error) {
+                    reportError(error);
+                  }
+                }}
+              />
             ) : state.view === "team" ? (
-              <TeamView key={refreshCount} onError={reportError} workers={state.daemonInfo?.workers ?? []} />
+              <TeamView key={refreshCount} onError={reportError} />
             ) : (
               <>
                 <AgentsView

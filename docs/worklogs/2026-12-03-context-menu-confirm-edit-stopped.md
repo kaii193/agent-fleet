@@ -49,3 +49,16 @@ lint 0
       Tests  138 passed (138)
 epic-check 25/25 checks passed
 ```
+
+## 0.1.10: never ask for exit codes or git evidence
+
+Task cd43b184 (#1400) stopped after 7 rounds. The code was right, but its goal asked for three things the developer cannot show:
+- exit codes: a command that succeeds prints none, and `echo $?` is not an allowed command;
+- a diff;
+- "no `.spec` file added" and "`clearQuestion` unchanged": both need git, which the developer cannot run.
+
+The "report the exit code" wording came from the rules added earlier today, and is now fixed everywhere:
+- Developer prompts, first run and recovery: quote the summary line each command prints; never claim anything that needs git.
+- gofind-method `team.json` (developers, plus the supervisor) and the `gf-fleet-task` skill, pushed to Go-Find-VN/gofind-method#21 as `4a8ee14`. The supervisor now sends back goals that ask for diffs, unchanged files, branch names, exit codes, full output or real services. The daemon reloaded the file with no error.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 19/19.

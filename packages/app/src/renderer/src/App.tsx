@@ -14,7 +14,7 @@ import { SweepPanel } from "./components/SweepPanel";
 import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
 import { holdGroupFor, startGroupFor } from "./task-groups";
-import { readSavedView, saveView } from "./view-memory";
+import { readSavedFilter, readSavedText, readSavedView, saveFilter, saveItem, saveView } from "./view-memory";
 import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
 import { TaskList } from "./components/TaskList";
@@ -34,11 +34,14 @@ import { useConfirm } from "./components/ConfirmDialog";
 import { buildTaskMenu } from "./task-menu";
 import { PullRequestsView } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
+import { filterByTime, TIME_RANGE_LABELS, type TimeRange } from "./task-time";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
 const ALL_FEATURES = "all";
 const STANDALONE_TASKS = "standalone";
+const FEATURE_FILTER_KEY = "agent-fleet.feature-filter";
+const TIME_RANGE_KEY = "agent-fleet.time-range";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
@@ -85,7 +88,7 @@ async function fetchWorkspaces(): Promise<AppAction> {
 }
 
 export function App() {
-  const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view) }));
+  const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view), filter: readSavedFilter(initial.filter) }));
   const [refreshCount, setRefreshCount] = useState(0);
   const [railWidth, setRailWidth] = useState(readSavedRailWidth);
   const [taskLayout, setTaskLayout] = useState<"board" | "list">(() => {
@@ -104,9 +107,19 @@ export function App() {
     }
   };
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
-  const [featureFilterValue, setFeatureFilterValue] = useState(ALL_FEATURES);
+  const [featureFilterValue, setFeatureFilterValue] = useState(() => readSavedText(FEATURE_FILTER_KEY, (value): value is string => value.length > 0, ALL_FEATURES));
+  const [timeRange, setTimeRange] = useState<TimeRange>(() => readSavedText(TIME_RANGE_KEY, (value): value is TimeRange => value in TIME_RANGE_LABELS, "all"));
 
   useEffect(() => saveView(state.view), [state.view]);
+  useEffect(() => saveFilter(state.filter), [state.filter]);
+  useEffect(() => {
+    if (state.projects.length === 0) return;
+    const { filter } = state;
+    const isKnown = filter.kind === "all" || (filter.kind === "project" ? state.projects.some((project) => project.id === filter.id) : state.workspaces.some((workspace) => workspace.id === filter.id));
+    if (!isKnown && (filter.kind === "project" || state.workspaces.length > 0)) dispatch({ type: "filter-changed", filter: { kind: "all" } });
+  }, [state.filter, state.projects, state.workspaces]);
+  useEffect(() => saveItem(FEATURE_FILTER_KEY, featureFilterValue), [featureFilterValue]);
+  useEffect(() => saveItem(TIME_RANGE_KEY, timeRange), [timeRange]);
   const [isNewRunOpen, setIsNewRunOpen] = useState(false);
   const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
@@ -433,7 +446,7 @@ export function App() {
       : visibleTasks.some((task) => task.id === featureFilterValue && task.integrationBranch)
         ? { kind: "feature", id: featureFilterValue }
         : { kind: "all" };
-  const filteredTasks = filterByFeature(visibleTasks, featureFilter);
+  const filteredTasks = filterByTime(filterByFeature(visibleTasks, featureFilter), state.runs, timeRange, now);
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
@@ -554,6 +567,13 @@ export function App() {
                   {listFeatures(visibleTasks).map((feature) => (
                     <option key={feature.id} value={feature.id}>
                       Feature: {feature.title}
+                    </option>
+                  ))}
+                </select>
+                <select className="feature-filter" data-testid="time-filter" aria-label="Show tasks active" value={timeRange} onChange={(event) => setTimeRange(event.target.value as TimeRange)}>
+                  {(Object.keys(TIME_RANGE_LABELS) as TimeRange[]).map((range) => (
+                    <option key={range} value={range}>
+                      {TIME_RANGE_LABELS[range]}
                     </option>
                   ))}
                 </select>

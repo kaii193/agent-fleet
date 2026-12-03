@@ -61,3 +61,24 @@ The person still found the run timelines hard to read, and chose the "compact ta
 - Left as a follow-up: `groupRunsByProject` in `console-model.ts`, and its tests, are now unused, as is the old lane CSS.
 
 Checked in a screenshot against the live daemon: 10 task rows, and an empty Running now list. Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
+
+## 0.1.25: a time filter, and view choices that survive a reload
+
+- The Tasks tab, both Board and List, has a time filter: **Any time · Active today · Active this week**. A task's activity time is the latest of when it was created, when it last changed, and when any of its runs started or finished. The week starts on Monday at local midnight.
+- Ctrl+R lost the selected repository and filters. It also lost the PRs and Workers tabs, because the saved-tab list predates them. After a reload the app now keeps the tab, the workspace or repository picked in the left rail, the Board/List layout (already kept before), the feature filter and the time filter. A saved repository or workspace that no longer exists falls back to all.
+
+Checks:
+```
+today starts Thu Dec 03 2026 00:00:00
+week starts  Mon Nov 30 2026 00:00:00
+sunday week  Mon Nov 30 2026 00:00:00
+today today,run-today
+week this-week,today,run-today
+all old,this-week,today,run-today
+```
+In the built app against the live daemon:
+```
+before reload: {"title":"GoFind / mvp","tab":"Tasks","time":"today"}
+after reload:  {"title":"GoFind / mvp","tab":"Tasks","time":"today"}
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

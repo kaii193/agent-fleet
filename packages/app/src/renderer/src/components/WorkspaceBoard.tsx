@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import type { AgentProfile, Project, Run, Task, Workspace } from "@agent-fleet/shared";
 import type { ContextStatus } from "../app-state";
 import type { WorkspaceGroup } from "../console-model";
-import { ProjectLanes } from "./ProjectLanes";
+import { RunsTable } from "./RunsTable";
 
 interface WorkspaceBoardProps {
   groups: readonly WorkspaceGroup[];
@@ -111,7 +111,7 @@ export function WorkspaceBoard(props: WorkspaceBoardProps) {
                 <AddRepoForm workspace={workspace} candidates={unassignedProjects} onAddRepo={onAddRepo} />
               </div>
             )}
-            <ProjectLanes projects={projects} runs={runs} tasks={tasks} agents={agents} selectedRunId={selectedRunId} now={now} onSelectRun={onSelectRun} />
+            <RunsTable projects={projects} runs={runs.filter((run) => projects.some((project) => project.id === run.projectId))} tasks={tasks} agents={agents} selectedRunId={selectedRunId} now={now} onSelectRun={onSelectRun} />
           </section>
         );
       })}

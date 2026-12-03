@@ -48,3 +48,16 @@ Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
 ## 0.1.19: shorter timelines
 
 Reviewing 0.1.18 in a screenshot showed a 47-run task wrapping its timeline over five lines. The timeline now shows the last 8 steps, with a "+N earlier" chip whose tooltip counts the hidden steps. A line above it counts every step by kind, for example "12 Review · 20 Develop · 15 Diagnose". Each task now takes three lines at most. This was checked in a screenshot against the live daemon. Typecheck 0 errors, lint exit 0.
+
+## 0.1.20: the Runs tab as a table
+
+The person still found the run timelines hard to read, and chose the "compact table" option from three mock-ups.
+
+- **Running now** lists each active run: agent, step, task, elapsed time.
+- **Last 24 hours** is one table for every repository in the workspace. It has one row per task, newest activity first, with these columns: Task (status dot, a Feature chip), Repository, Last step, At, Runs and Cost.
+  - Clicking a row lists its runs in time order: start time, step, agent, status, duration, and the failure or goal feedback. Clicking a run opens it.
+  - PR Reviewer Worker runs are one row ("workers"), and each of its steps is shown as `PR #n`.
+- `ProjectLanes.tsx` and `RunCard.tsx` were removed because nothing uses them any more. `run-e2e.mjs` U1 now checks the table and the Running now list instead of the lanes; it was not run this time, because it starts real agents.
+- Left as a follow-up: `groupRunsByProject` in `console-model.ts`, and its tests, are now unused, as is the old lane CSS.
+
+Checked in a screenshot against the live daemon: 10 task rows, and an empty Running now list. Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

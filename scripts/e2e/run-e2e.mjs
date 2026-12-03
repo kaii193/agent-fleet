@@ -289,9 +289,9 @@ async function phaseBasic() {
   }, 10_000, 200);
   const queuedText = await uiText("stat-queued");
   check("U2 header shows slots in use against the daemon limit, and the queued count", queuedText === "1queued", `${slotsText} · ${queuedText}`);
-  const laneCount = await uiCount("project-lane");
+  const tableCount = await uiCount("runs-table");
   const cardStatuses = await cdp.evaluate(`[...document.querySelectorAll('[data-testid="run-item"]')].map((card) => card.dataset.status)`);
-  check("U1 runs appear as status cards inside their project's lane", laneCount === 1 && cardStatuses.length >= 4 && cardStatuses.includes("queued"), `lanes=${laneCount} cards=${cardStatuses.join(",")}`);
+  check("U1 active runs are listed under Running now in the runs table", tableCount === 1 && cardStatuses.length >= 3 && cardStatuses.includes("queued"), `tables=${tableCount} active=${cardStatuses.join(",")}`);
   await waitForStatus(concurrentIds[2], ["running", "succeeded"]);
   check("C3 queued run starts when a slot frees", true);
   await Promise.all(concurrentIds.map((id) => waitForStatus(id, ["succeeded", "failed"])));

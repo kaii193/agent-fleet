@@ -3243,3 +3243,161 @@ button.skill-option:hover {
   flex-basis: 100%;
   font-size: 12px;
 }
+
+.runs-table {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.runs-table h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.runs-now ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runs-now-item {
+  display: grid;
+  grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--running);
+  border-radius: 10px;
+  background: var(--panel);
+  text-align: left;
+}
+
+.runs-now-task {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status-dot.status-running,
+.status-dot.status-queued {
+  background: var(--running);
+}
+
+.status-dot.status-succeeded {
+  background: var(--done);
+}
+
+.status-dot.status-failed {
+  background: var(--failed);
+}
+
+.status-dot.status-interrupted,
+.status-dot.status-stopped {
+  background: var(--attention);
+}
+
+.runs-grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.runs-grid th {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.runs-grid td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.runs-grid .number {
+  text-align: right;
+}
+
+.runs-row {
+  cursor: pointer;
+}
+
+.runs-row:hover,
+.runs-step:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.runs-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 520px;
+}
+
+.runs-title {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-step {
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.runs-step td:first-child {
+  padding-left: 30px;
+}
+
+.runs-step-time {
+  color: var(--muted);
+}
+
+.runs-step-note {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-text.status-succeeded {
+  color: var(--done);
+}
+
+.status-text.status-failed {
+  color: var(--failed);
+}
+
+.status-text.status-interrupted,
+.status-text.status-stopped {
+  color: var(--attention);
+}
+
+.status-text.status-running,
+.status-text.status-queued {
+  color: var(--running);
+}
+
+tbody.is-expanded {
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}

@@ -145,6 +145,7 @@ const FRESH_PROGRESS = {
   reviewRunId: null,
   reviewPath: null,
   revisionNote: null,
+  reopenNote: null,
   failureReason: null,
   isRetryable: false,
   isChecked: false,
@@ -213,6 +214,12 @@ function describeConflictMerge(task: Task): string {
   return `Before you started, agent-fleet merged origin/${base} into this worktree to bring the pull request up to date, and the merge left conflict markers (<<<<<<<, =======, >>>>>>>). Find every file that still has them with the Grep tool, resolve each conflict so both sides keep working, and leave no marker behind. Do not drop the other side's changes.`;
 }
 
+function describeReopen(task: Task): string {
+  if (!task.reopenNote) return "";
+  const pullRequest = task.fixesPullRequest ? ` The pull request ${task.fixesPullRequest.url} already holds the earlier work, and this worktree starts at the tip of its branch \`${task.fixesPullRequest.branch}\`.` : "";
+  return `This task was marked done, then a person reopened it because:\n${task.reopenNote}\n${pullRequest} Do what the note asks, build on the earlier work rather than starting over, and keep everything that already works.`;
+}
+
 function describeFeatureWorktree(task: Task): string {
   if (!task.integrationBranch) return "";
   return `This worktree is the feature's integration branch \`${task.integrationBranch}\`, checked out at its tip with every part merged in. Running the checks here is running them on that branch. Fix whatever breaks when the parts work together, and say in your final message that the checks ran on \`${task.integrationBranch}\` in this worktree.`;
@@ -225,6 +232,18 @@ function summarizeDiagnosis(report: string): string {
     .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line) && !NEEDED_PATTERN.test(line) && !SUMMARY_PATTERN.test(line));
   const text = lines.join(" ");
   return text.length <= DIAGNOSIS_SUMMARY_LENGTH ? text : `${text.slice(0, DIAGNOSIS_SUMMARY_LENGTH)}…`;
+}
+
+function openPullRequestToReopen(task: Task): { url: string; branch: string } {
+  const merged = task.landings.find((landing) => landing.state === "merged" && landing.prUrl !== null);
+  if (merged) throw new TaskError(`The pull request ${merged.prUrl} is already merged, so the task cannot be reopened; create a new task for what is still missing`);
+  const open = task.landings.filter((landing) => landing.state === "open" && landing.prUrl !== null);
+  const [pullRequest] = open;
+  if (!pullRequest?.prUrl) throw new TaskError(`Task ${task.id} has no open pull request to add the work to; create a new task for what is still missing`);
+  if (open.length > 1 || pullRequest.projectId !== task.homeProjectId) {
+    throw new TaskError(`Task ${task.id} has pull requests in several repositories; only a task with one pull request in its main repository can be reopened`);
+  }
+  return { url: pullRequest.prUrl, branch: pullRequest.branch };
 }
 
 export function readReviewVerdict(review: string): ReviewVerdict | null {
@@ -481,6 +500,41 @@ export class TaskCoordinator {
     });
     await this.host.persist();
     await this.complete(taskId);
+    return this.requireTask(taskId);
+  }
+
+  async reopen(taskId: string, note: string): Promise<Task> {
+    const task = this.requireStage(taskId, "done");
+    const reopenNote = note.trim();
+    if (!reopenNote) throw new TaskError("Say what is still not done");
+    const devStepIndex = task.steps.findIndex((step) => step.role === "dev");
+    if (devStepIndex < 0) throw new TaskError(`Task ${taskId} has no Develop step to send it back to`);
+    const pullRequest = openPullRequestToReopen(task);
+    this.update(taskId, {
+      stage: "developing",
+      stepIndex: devStepIndex,
+      repoOrder: [[task.homeProjectId]],
+      devStepIndex: 0,
+      devRunIds: [],
+      fixRunIds: [],
+      reviewRound: 0,
+      reviewRunId: null,
+      reviewVerdict: null,
+      reviewSummary: null,
+      recovery: null,
+      diagnosisCount: 0,
+      diagnosisNote: null,
+      failureKind: null,
+      failureReason: null,
+      failureSummary: null,
+      archivedAt: null,
+      isHeld: false,
+      isChecked: true,
+      reopenNote,
+      fixesPullRequest: { url: pullRequest.url, branch: pullRequest.branch, mergeBase: null },
+    });
+    await this.host.persist();
+    await this.startDevStep(taskId);
     return this.requireTask(taskId);
   }
 
@@ -834,6 +888,7 @@ export class TaskCoordinator {
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         describeFeatureWorktree(task),
         describeConflictMerge(task),
+        describeReopen(task),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
         "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
@@ -898,6 +953,7 @@ export class TaskCoordinator {
     const prompt = [
       `You are the reviewer for agent-fleet task "${task.title}".`,
       task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
+      task.reopenNote ? `A person reopened this task after it was marked done, because:\n${task.reopenNote}\nThe diffs show only the work since then. Block if the note is not dealt with.` : "",
       `The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read.",
       describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
@@ -907,7 +963,9 @@ export class TaskCoordinator {
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what must be fixed and why it matters, or that the change is fine>`; no file paths or jargon there.",
       "The last line of the report must be exactly `Verdict: blocking` if anything must be fixed before this work is gathered, otherwise `Verdict: clear`.",
       "Do not change any code. You run unattended: never ask questions.",
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
     const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
     this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null, reviewVerdict: null, reviewSummary: null });
@@ -1144,6 +1202,7 @@ export class TaskCoordinator {
     const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
     const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
     await writeFile(bodyFile, await this.pullRequestBody(taskId), "utf8");
+    const fixedPullRequest = task.landings.filter((landing) => landing.prUrl !== null && landing.prUrl === task.fixesPullRequest?.url);
     const landings: TaskLanding[] = [];
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
@@ -1152,7 +1211,7 @@ export class TaskCoordinator {
       const at = this.host.now().toISOString();
       landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at });
     }
-    this.update(taskId, { stage: "landing", landings });
+    this.update(taskId, { stage: "landing", landings: [...fixedPullRequest, ...landings] });
     await this.host.persist();
     const isWaitingForAutoMerge = landings.some((landing) => landing.state === "open" && landing.autoMerge);
     if (!isWaitingForAutoMerge) await this.finishLanding(taskId);

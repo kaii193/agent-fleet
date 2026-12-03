@@ -97,6 +97,8 @@ const source: PullRequestSource = {
 };
 
 const reviewRuns: Array<{ title: string; headAtStart: string; model: string }> = [];
+let isHoldingTaskRuns = false;
+const heldTaskRuns: Array<() => void> = [];
 function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   let finish: (exit: ClaudeRunExit) => void = () => undefined;
   const finished = new Promise<ClaudeRunExit>((done) => {
@@ -104,6 +106,10 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   });
   const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
   const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  if (isHoldingTaskRuns && !worktreeName.startsWith("pr-review")) {
+    heldTaskRuns.push(() => finish({ outcome: "exited", exitCode: 1, stderrTail: "released" }));
+    return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }) };
+  }
   setTimeout(() => {
     const title = /pull request #\d+ "([^"]+)"/.exec(input.prompt)?.[1] ?? "";
     const reportPath = /Write your report to exactly (\S+?\.md)\./.exec(input.prompt)?.[1] ?? "";
@@ -250,6 +256,7 @@ check(
   ["check", "review-started", "review-finished", "merged", "merge-failed"].every((kind) => kinds.has(kind as never)) && activity.some((entry) => entry.kind === "review-finished" && entry.durationMs !== null && entry.runId !== null),
   [...kinds].join(","),
 );
+isHoldingTaskRuns = true;
 const failingSha = commitOn("ci-red", "red.txt");
 openPullRequests = [pullRequest(11, "Red CI", failingSha, { checks: "failing", failingChecks: ["security scan"], headRef: "feat/red" })];
 await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
@@ -267,6 +274,16 @@ await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mod
 openPullRequests = [pullRequest(11, "Red CI", commitOn("ci-red-2", "red2.txt"), { checks: "failing", failingChecks: ["security scan"], headRef: "feat/red" })];
 reviews = await settle();
 check("shadow mode creates no fix task", fixTasks().length === 1, `${fixTasks().length}`);
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
+openPullRequests = [pullRequest(11, "Red CI", commitOn("ci-green", "green.txt"), { headRef: "feat/red" })];
+reviews = await settle();
+check(
+  "merge mode does not merge a pull request while a task that fixes it is still open",
+  !merges.some((merge) => merge.url.endsWith("/11")) && byNumber(reviews, 11)?.decision === "would-merge" && fixTasks().some((task) => !["done", "failed", "rejected"].includes(task.stage)),
+  `${byNumber(reviews, 11)?.decision} fix stages=${fixTasks().map((task) => task.stage).join(",")} merges=${merges.map((merge) => merge.url).join(",")}`,
+);
+isHoldingTaskRuns = false;
+for (const release of heldTaskRuns.splice(0)) release();
 openPullRequests = [pullRequest(12, "Out of date", commitOn("conflict-1", "c1.txt"), { mergeable: "CONFLICTING", headRef: "feat/old" })];
 await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
 reviews = await settle();

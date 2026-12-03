@@ -21,6 +21,7 @@ const CHECK_COMMAND = `node -e "process.exit(require('fs').existsSync('broken.fl
 const TOOL_COMMAND = "node remove-file.mjs";
 const REVIEW_SUMMARY = "Thay đổi ổn, không cần sửa.";
 const ENVIRONMENT_SUMMARY = "Máy chưa bật database nên chưa chạy được kiểm tra; bật database rồi chạy lại.";
+const REOPEN_NOTE = "The database check still fails on CI; add the missing fix.";
 process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -62,6 +63,7 @@ const events = new Map<string, RunEvent[]>();
 const goalPrompts: string[] = [];
 const modelsByRole = new Map<string, Set<string>>();
 const runsSeen: Array<{ role: string; title: string; isRecovery: boolean }> = [];
+const reopenSeen = { devStartedOnPullRequest: false, devSawNote: false, reviewSawNote: false };
 let idCounter = 0;
 
 function instructionsOf(input: StartClaudeRunInput): string {
@@ -73,6 +75,7 @@ function instructionsOf(input: StartClaudeRunInput): string {
 function act(role: string, title: string, text: string, worktree: string): string {
   const isRecovery = text.includes("A diagnosis found the root cause");
   runsSeen.push({ role, title, isRecovery });
+  if (role === "review" && text.includes("A person reopened this task")) reopenSeen.reviewSawNote = text.includes(REOPEN_NOTE);
   if (role === "diagnose") {
     const diagnosisPath = /Write your report to exactly (.+?\.md):/.exec(text)?.[1] ?? "";
     const evidence = /without the task's changes: (\S+)/.exec(text)?.[1] ?? "";
@@ -88,6 +91,12 @@ function act(role: string, title: string, text: string, worktree: string): strin
     return "done";
   }
   if (role !== "dev") return "done";
+  if (text.includes("a person reopened it because")) {
+    reopenSeen.devSawNote = text.includes(REOPEN_NOTE);
+    reopenSeen.devStartedOnPullRequest = existsSync(join(worktree, "env-feature.txt"));
+    writeFileSync(join(worktree, "reopen-fix.txt"), "fixed\n");
+    return "Goal: met";
+  }
   if (title === "Code bug") {
     if (isRecovery) {
       rmSync(join(worktree, "broken.flag"), { force: true });
@@ -259,6 +268,45 @@ const stoppedBeforeEdit = byId(permission.id);
 const edited = await orchestrator.updateTask(permission.id, { title: stoppedBeforeEdit.title, description: stoppedBeforeEdit.description, goal: { condition: "the migration file is valid SQL", rounds: 2 }, mode: stoppedBeforeEdit.mode, risk: stoppedBeforeEdit.risk, priority: stoppedBeforeEdit.priority, dependsOn: stoppedBeforeEdit.dependsOn, targetBranch: stoppedBeforeEdit.targetBranch, integrationBranch: null, parentId: null });
 check("a Stopped task's goal can be fixed and it keeps its finished steps", edited.stage === "failed" && edited.goal?.condition === "the migration file is valid SQL" && edited.devRunIds.length === stoppedBeforeEdit.devRunIds.length, `${edited.stage} goal=${edited.goal?.condition} devRuns=${edited.devRunIds.length}`);
 check("every goal handed to a developer carries the common evidence rules", goalPrompts.length > 0 && goalPrompts.every((prompt) => prompt.includes("How to judge this goal, whoever wrote it") && prompt.includes("never alone makes the goal not met")), `${goalPrompts.length} goal prompt(s)`);
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const waitUntil = async (isReady: () => boolean, ms: number) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until && !isReady()) {
+    orchestrator.pumpTasks();
+    await sleep(300);
+  }
+};
+const ledgerPath = join(WORK, "fake-prs.json");
+const readLedger = (): Array<{ number: number; humanApproved?: boolean }> => JSON.parse(readFileSync(ledgerPath, "utf8"));
+const refusedEmpty = await orchestrator.reopenTask(beforeReview.id, "   ").then(() => "reopened", messageOf);
+const refusedStopped = await orchestrator.reopenTask(permission.id, REOPEN_NOTE).then(() => "reopened", messageOf);
+const codeBugPullRequest = byId(codeBug.id).landings.find((landing) => landing.prUrl)?.prUrl ?? "";
+writeFileSync(ledgerPath, JSON.stringify(readLedger().map((pr) => (codeBugPullRequest.endsWith(`/pr/${pr.number}`) ? { ...pr, humanApproved: true } : pr)), null, 2));
+await waitUntil(() => byId(codeBug.id).landings.some((landing) => landing.state === "merged"), 15_000);
+const refusedMerged = await orchestrator.reopenTask(codeBug.id, REOPEN_NOTE).then(() => "reopened", messageOf);
+check("Reopen is refused without a note, for a task that is not done, and once its pull request is merged", refusedEmpty.includes("Say what is still not done") && refusedStopped.includes("is failed, not done") && refusedMerged.includes("already merged"), `${refusedEmpty} | ${refusedStopped} | ${refusedMerged}`);
+
+const reopenedBefore = byId(beforeReview.id);
+const pullRequestUrl = reopenedBefore.landings.find((landing) => landing.prUrl)?.prUrl ?? null;
+const pullRequestBranch = reopenedBefore.landings.find((landing) => landing.prUrl)?.branch ?? "";
+const pullRequestCount = readLedger().length;
+const reviewsBeforeReopen = runsSeen.filter((run) => run.title === "Needs environment before review" && run.role === "review").length;
+const reopened = await orchestrator.reopenTask(beforeReview.id, REOPEN_NOTE);
+check("Reopen sends a done task back to its developer with the note", reopened.stage === "developing" && reopened.reopenNote === REOPEN_NOTE, `${reopened.stage} note=${JSON.stringify(reopened.reopenNote)}`);
+await waitUntil(() => ["done", "failed"].includes(byId(beforeReview.id).stage), 60_000);
+const afterReopen = byId(beforeReview.id);
+git(REPO, "fetch", "-q", "origin");
+const branchFiles = git(REPO, "ls-tree", "--name-only", `origin/${pullRequestBranch}`).split("\n");
+check("the reopened work starts on the pull request's branch and the developer and reviewer both get the note", reopenSeen.devStartedOnPullRequest && reopenSeen.devSawNote && reopenSeen.reviewSawNote, JSON.stringify(reopenSeen));
+check(
+  "a reopened task is reviewed again and updates the same pull request instead of opening a new one",
+  afterReopen.stage === "done" &&
+    branchFiles.includes("reopen-fix.txt") &&
+    afterReopen.landings.some((landing) => landing.prUrl === pullRequestUrl && landing.state === "open") &&
+    readLedger().length === pullRequestCount &&
+    runsSeen.filter((run) => run.title === "Needs environment before review" && run.role === "review").length === reviewsBeforeReopen + 1,
+  `${afterReopen.stage} branch=${pullRequestBranch} files=${branchFiles.join(",")} landings=${afterReopen.landings.map((landing) => `${landing.prUrl ?? landing.branch}:${landing.state}`).join(",")} prs=${pullRequestCount}->${readLedger().length}`,
+);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

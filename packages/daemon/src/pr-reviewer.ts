@@ -447,6 +447,7 @@ export class PullRequestReviewer {
 
   private async mergeReady(): Promise<void> {
     for (const review of [...this.reviews.values()].filter((candidate) => candidate.decision === "would-merge")) {
+      if (this.host.fixTasksOf(review.url).some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
       if (!repository) continue;
       try {

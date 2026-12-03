@@ -15,12 +15,20 @@ export interface TaskMenuActions {
   remove: (taskId: string) => void;
 }
 
+export function canReopen(task: Task): boolean {
+  if (task.stage !== "done" || !task.steps.some((step) => step.role === "dev")) return false;
+  if (task.landings.some((landing) => landing.state === "merged" && landing.prUrl)) return false;
+  const openPullRequests = task.landings.filter((landing) => landing.state === "open" && landing.prUrl);
+  return openPullRequests.length === 1 && openPullRequests[0]?.projectId === task.homeProjectId;
+}
+
 export function buildTaskMenu(task: Task, actions: TaskMenuActions): ContextMenuItem[] {
   const items: ContextMenuItem[] = [{ label: "Open details", onSelect: () => actions.open(task.id) }];
   if (task.stage === "on-hold") items.push({ label: "Start", onSelect: () => actions.start(task.id) });
   if (task.stage === "backlog") items.push({ label: "Put on hold", onSelect: () => actions.hold(task.id) });
   if (task.stage === "failed") items.push({ label: "Resume", onSelect: () => actions.start(task.id) });
   if (task.stage === "failed" && task.steps.length > 0) items.push({ label: "Pass → Done", onSelect: () => actions.pass(task.id) });
+  if (canReopen(task)) items.push({ label: "Reopen…", onSelect: () => actions.open(task.id) });
   if (task.stage === "done" && task.archivedAt) items.push({ label: "Unarchive", onSelect: () => actions.unarchive(task.id) });
   if (task.stage === "done" && !task.archivedAt) items.push({ label: "Archive", onSelect: () => actions.archive(task.id) });
   const pullRequest = task.landings.find((landing) => landing.prUrl)?.prUrl;

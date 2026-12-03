@@ -870,6 +870,12 @@ export class RunOrchestrator {
     return task;
   }
 
+  async reopenTask(taskId: string, note: string): Promise<Task> {
+    const task = await this.taskCoordinator.reopen(taskId, note);
+    this.pumpTasks();
+    return task;
+  }
+
   async rejectTask(taskId: string): Promise<Task> {
     const task = await this.taskCoordinator.reject(taskId);
     this.pumpTasks();

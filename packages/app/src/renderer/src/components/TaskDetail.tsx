@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
+import { canReopen } from "../task-menu";
 import { Markdown } from "./Markdown";
 import { TaskDocumentTabs } from "./TaskDocumentTabs";
 import { StatusBadge } from "./StatusBadge";
@@ -22,6 +23,7 @@ interface TaskDetailProps {
   onHold: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
+  onReopen: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
   onOpenFile: (path: string) => void;
   onArchive: (taskId: string) => Promise<void>;
@@ -81,9 +83,10 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onReopen, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
+  const [reopenNote, setReopenNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
   const waitingStep = task.stage === "awaiting-approval" ? task.steps[task.stepIndex] : undefined;
@@ -200,6 +203,25 @@ export function TaskDetail(props: TaskDetailProps) {
           <p className="muted">Queued: the supervisor picks it up when a slot is free{task.dependsOn.length > 0 ? " and its dependencies are merged" : ""}.</p>
           <button type="button" data-testid="hold-task-button" disabled={isBusy} onClick={() => act(() => onHold(task.id))}>
             Put on hold
+          </button>
+        </div>
+      )}
+      {canReopen(task) && (
+        <div className="approval" data-testid="task-reopen">
+          <p className="muted">Not really done? Say what is still missing. The developer goes on from the pull request's branch, the work is reviewed again, and the same pull request is updated.</p>
+          <textarea data-testid="task-reopen-input" rows={3} placeholder="What is still not done?" value={reopenNote} onChange={(event) => setReopenNote(event.target.value)} />
+          <button
+            type="button"
+            data-testid="reopen-task-button"
+            disabled={isBusy || !reopenNote.trim()}
+            onClick={() =>
+              act(async () => {
+                await onReopen(task.id, reopenNote);
+                setReopenNote("");
+              })
+            }
+          >
+            Reopen
           </button>
         </div>
       )}

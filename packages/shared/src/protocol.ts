@@ -65,6 +65,7 @@ export interface DaemonMethods {
   holdTasks: { params: { taskIds: string[] }; result: Task[] };
   approveTask: { params: { taskId: string }; result: Task };
   passTask: { params: { taskId: string }; result: Task };
+  reopenTask: { params: { taskId: string; note: string }; result: Task };
   archiveTasks: { params: { taskIds: string[] }; result: Task[] };
   listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
   saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
@@ -191,6 +192,7 @@ export const DAEMON_METHOD_NAMES = [
   "unarchiveTasks",
   "rejectTask",
   "requestTaskChanges",
+  "reopenTask",
   "getTaskDocuments",
   "listWorkspaces",
   "createWorkspace",

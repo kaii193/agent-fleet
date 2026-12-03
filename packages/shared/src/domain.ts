@@ -119,6 +119,7 @@ export interface Task {
   reviewPath: string | null;
   devStepIndex: number;
   revisionNote: string | null;
+  reopenNote: string | null;
   failureReason: string | null;
   isRetryable: boolean;
   retryCount: number;

@@ -406,6 +406,8 @@ export function App() {
       reloadSnapshot();
       if (refused.size > 0) dispatch({ type: "notice-raised", message: `Deleted ${taskIds.length - refused.size}; kept ${refused.size}: ${[...refused.values()].join(" · ")}` });
     });
+  const reopenTask = (taskId: string, note: string) =>
+    runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("reopenTask", { taskId, note }) }));
   const requestTaskChanges = (taskId: string, note: string) =>
     runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
 
@@ -726,6 +728,7 @@ export function App() {
               onHold={holdTask}
               onDelete={deleteTask}
               onRequestChanges={requestTaskChanges}
+              onReopen={reopenTask}
               onSelectRun={selectRun}
               onOpenFile={openTaskFile}
               onArchive={archiveTask}

@@ -82,3 +82,15 @@ before reload: {"title":"GoFind / mvp","tab":"Tasks","time":"today"}
 after reload:  {"title":"GoFind / mvp","tab":"Tasks","time":"today"}
 ```
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
+
+## 0.1.27: a clearer Team tab, and an app icon
+
+The person found the Team tab hard to read, asked why only one shared skill shows, and asked for a Claude-like or agent-workflow icon.
+
+- **How tasks flow** comes first. Each workflow is drawn as a chain of steps with icons: Check (Supervisor) → Plan → Develop (repo developer) → Review → Pull request.
+- Agents are grouped by what they do: Checks new tasks, Plans, Develops (one per repository), Reviews. Each card shows a ✳ mark, the model as a badge, the repositories, the skills, and one short line of allowed commands; Windows paths are shortened to file names, and the full list is in the tooltip and the editor.
+- "Shared skills" is renamed "Skills every agent uses", with a line explaining it. Only `gf-start-coding` shows because it is the only shared skill in `team.json`; the agents' own skills are on their cards.
+- `RoleIcon.tsx` holds inline SVG icons for check, plan, develop, review, worker and pull request.
+- App icon: `packages/app/build/icon.svg`, rendered to a 512 px `icon.png` with Electron, and used by electron-builder for the exe and installer. It shows an orange ✳ branching into parallel agent nodes that meet in a green check.
+
+Checked with screenshots of the Team tab against the live daemon, and of the rendered icon. Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

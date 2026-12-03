@@ -3411,3 +3411,95 @@ tbody.is-expanded {
 .date-range input {
   padding: 6px 8px;
 }
+
+.role-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.role-icon-supervise {
+  color: var(--muted);
+}
+
+.role-icon-plan {
+  color: var(--running);
+}
+
+.role-icon-dev {
+  color: var(--done);
+}
+
+.role-icon-review {
+  color: var(--attention);
+}
+
+.role-icon-worker,
+.role-icon-pull-request {
+  color: #a371f7;
+}
+
+.workflow-card {
+  grid-column: 1 / -1;
+}
+
+.pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pipeline-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+
+.pipeline-step + .pipeline-step::before {
+  content: "→";
+  margin: 0 4px 0 -2px;
+  color: var(--muted);
+}
+
+.pipeline-label {
+  font-weight: 700;
+}
+
+.agent-spark {
+  color: #d97757;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.model-badge {
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agent-scope {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.agent-commands {
+  overflow: hidden;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -8,8 +8,21 @@ import { TeamFileBar } from "./TeamFileBar";
 import { describeModel } from "./models";
 import { SharedSkillsForm } from "./SharedSkillsForm";
 import { WorkflowForm, type WorkflowFormValues } from "./WorkflowForm";
+import { RoleIcon } from "./RoleIcon";
 
 export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review", supervise: "Supervise" };
+const ROLE_ORDER: readonly AgentRole[] = ["supervise", "plan", "dev", "review"];
+const ROLE_SECTION_TITLES: Record<AgentRole, string> = {
+  supervise: "Checks new tasks",
+  plan: "Plans",
+  dev: "Develops (one per repository)",
+  review: "Reviews",
+};
+const COMMAND_PATH_PATTERN = /"?[A-Za-z]:[\\/][^"]*[\\/]([^"\\/]+)"?/g;
+
+function shortCommand(command: string): string {
+  return command.replace(COMMAND_PATH_PATTERN, "$1");
+}
 
 interface TeamViewProps {
   onError: (error: unknown) => void;
@@ -47,8 +60,8 @@ async function fetchTeam(): Promise<Team> {
 
 interface TeamSectionProps {
   title: string;
-  addLabel?: string;
-  addTestId?: string;
+  addLabel?: string | undefined;
+  addTestId?: string | undefined;
   onAdd?: (() => void) | undefined;
   children: ReactNode;
 }
@@ -111,53 +124,85 @@ export function TeamView({ onError }: TeamViewProps) {
   if (!team) return <p className="muted empty">Loading the team…</p>;
   const agentName = (agentId: string) => team.agents.find((agent) => agent.id === agentId)?.name ?? "missing agent";
   const projectName = (projectId: string) => team.projects.find((project) => project.id === projectId)?.name ?? "removed repository";
+  const supervisor = team.agents.find((agent) => agent.role === "supervise");
 
   return (
     <div className="team">
       <TeamFileBar status={team.teamFile} onSetPath={(path) => submit(() => callDaemon("setTeamFile", { path }))} />
-      <TeamSection title="Agents" addLabel="New agent" addTestId="new-agent" onAdd={() => setEditor({ kind: "agent", agent: null })}>
-        {team.agents.map((agent) => (
-          <button type="button" className="team-card" key={agent.id} data-testid="agent-card" onClick={() => setEditor({ kind: "agent", agent })}>
-            <span className="team-card-top">
-              <span className={`role-tag role-${agent.role}`}>{ROLE_LABELS[agent.role]}</span>
-              <strong>{agent.name}</strong>
-              <span className="muted">{describeModel(agent.model)}</span>
-            </span>
-            <span className="chips">
-              <Chips items={agent.projectIds.map(projectName)} className="chip chip-repo" />
-              <Chips items={agent.skills} />
-              <Chips items={agent.commandAllowlist.map((command) => `$ ${command}`)} className="chip chip-command" />
-            </span>
-          </button>
-        ))}
-      </TeamSection>
-
-
       <TeamSection
-        title="Workflows"
+        title="How tasks flow"
         addLabel="New workflow"
         addTestId="new-workflow"
         onAdd={team.agents.length > 0 ? () => setEditor({ kind: "workflow", workflow: null }) : undefined}
       >
         {team.workflows.map((workflow) => (
-          <button type="button" className="team-card" key={workflow.id} data-testid="workflow-card" onClick={() => setEditor({ kind: "workflow", workflow })}>
+          <button type="button" className="team-card workflow-card" key={workflow.id} data-testid="workflow-card" onClick={() => setEditor({ kind: "workflow", workflow })}>
             <strong>{workflow.name}</strong>
-            <span className="workflow-flow">
+            <span className="pipeline">
+              {supervisor && (
+                <span className="pipeline-step">
+                  <RoleIcon kind="supervise" />
+                  <span className="pipeline-label">Check</span>
+                  <span className="muted">{supervisor.name}</span>
+                </span>
+              )}
               {workflow.steps.map((step) => (
-                <span key={step.role} className="flow-step" title={step.waitForApproval ? "Waits for your approval" : undefined}>
-                  <span className={`role-tag role-${step.role}`}>{ROLE_LABELS[step.role]}</span>
-                  <span className="muted">
-                    {agentName(step.agentId)}
+                <span key={step.role} className="pipeline-step" title={step.waitForApproval ? "Waits for your approval" : undefined}>
+                  <RoleIcon kind={step.role} />
+                  <span className="pipeline-label">
+                    {ROLE_LABELS[step.role]}
                     {step.waitForApproval ? " ⏸" : ""}
                   </span>
+                  <span className="muted">{step.role === "dev" ? "repo developer" : agentName(step.agentId)}</span>
                 </span>
               ))}
+              <span className="pipeline-step">
+                <RoleIcon kind="pull-request" />
+                <span className="pipeline-label">Pull request</span>
+                <span className="muted">opened by Agent Fleet</span>
+              </span>
             </span>
           </button>
         ))}
       </TeamSection>
 
-      <TeamSection title="Shared skills">
+      {ROLE_ORDER.map((role) => {
+        const agents = team.agents.filter((agent) => agent.role === role);
+        if (agents.length === 0) return null;
+        return (
+          <TeamSection
+            key={role}
+            title={ROLE_SECTION_TITLES[role]}
+            addLabel={role === "dev" ? "New agent" : undefined}
+            addTestId={role === "dev" ? "new-agent" : undefined}
+            onAdd={role === "dev" ? () => setEditor({ kind: "agent", agent: null }) : undefined}
+          >
+            {agents.map((agent) => (
+              <button type="button" className="team-card agent-card" key={agent.id} data-testid="agent-card" onClick={() => setEditor({ kind: "agent", agent })}>
+                <span className="team-card-top">
+                  <span className="agent-spark" aria-hidden="true">
+                    ✳
+                  </span>
+                  <strong>{agent.name}</strong>
+                  <span className="model-badge">{describeModel(agent.model)}</span>
+                </span>
+                <span className="agent-scope">{agent.projectIds.length > 0 ? agent.projectIds.map(projectName).join(", ") : "all repositories"}</span>
+                <span className="chips">
+                  <Chips items={agent.skills} />
+                  {agent.skills.length === 0 && <span className="muted">no extra skills</span>}
+                </span>
+                {agent.commandAllowlist.length > 0 && (
+                  <span className="muted agent-commands" title={agent.commandAllowlist.join("\n")}>
+                    may run {agent.commandAllowlist.length} command{agent.commandAllowlist.length === 1 ? "" : "s"}: {agent.commandAllowlist.map(shortCommand).join(", ")}
+                  </span>
+                )}
+              </button>
+            ))}
+          </TeamSection>
+        );
+      })}
+
+      <TeamSection title="Skills every agent uses">
         {team.workspaces.map((workspace) => (
           <button
             type="button"
@@ -167,6 +212,7 @@ export function TeamView({ onError }: TeamViewProps) {
             onClick={() => setEditor({ kind: "shared-skills", workspace })}
           >
             <strong>{workspace.name}</strong>
+            <span className="muted">Every agent working in {workspace.name} loads these on top of its own skills.</span>
             <span className="chips">
               {workspace.sharedSkills.length === 0 && <span className="muted">None</span>}
               <Chips items={workspace.sharedSkills} />

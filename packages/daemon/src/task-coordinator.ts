@@ -266,7 +266,7 @@ export class TaskCoordinator {
       const isWaitingOnAgent = task.stage === "planning" || task.stage === "developing" || task.stage === "reviewing";
       const recoveryRunId = task.recovery?.runId ?? "";
       const isRecoveryWaiting = recoveryRunId.length > 0 && ["queued", "running"].includes(this.host.requireRun(recoveryRunId).status);
-      if (task.recovery && !isRecoveryWaiting) this.update(task.id, { recovery: null });
+      if (task.recovery && !isRecoveryWaiting && !isWaitingOnAgent) this.update(task.id, { recovery: null });
       const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? "", recoveryRunId]
         .filter((runId) => runId.length > 0)
         .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
@@ -1247,6 +1247,14 @@ export class TaskCoordinator {
 
   private async resumeCurrentStep(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
+    if (task.recovery) {
+      await this.restartRecovery(taskId, task.recovery);
+      return;
+    }
+    if (task.fixRunIds.length > 0) {
+      await this.restartFixRound(taskId);
+      return;
+    }
     const step = task.steps[task.stepIndex];
     if (!step) {
       await this.complete(taskId);
@@ -1258,6 +1266,22 @@ export class TaskCoordinator {
       await this.startDevStep(taskId);
     }
     if (step.role === "review") await this.startReview(taskId);
+  }
+
+  private async restartRecovery(taskId: string, recovery: TaskRecovery): Promise<void> {
+    if (recovery.runId === null) {
+      await this.startRecoveryRound(taskId, recovery, join(this.taskDirectory(taskId), DIAGNOSIS_FILE));
+      return;
+    }
+    // The interrupted diagnosis never wrote its verdict, so it must not use up one of the task's diagnoses.
+    this.update(taskId, { diagnosisCount: Math.max(0, this.requireTask(taskId).diagnosisCount - 1) });
+    await this.recoverOrPark(taskId, recovery.kind, recovery.reason);
+  }
+
+  private async restartFixRound(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    this.update(taskId, { reviewRound: Math.max(0, task.reviewRound - 1) });
+    await this.startFixRound(taskId, task.reviewPath ?? join(this.taskDirectory(taskId), REVIEW_FILE));
   }
 
   private park(taskId: string, reason: string): void {

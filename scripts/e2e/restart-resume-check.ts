@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Task } from "@agent-fleet/shared";
@@ -34,17 +34,32 @@ const seededTasks = [
   seedTask("interrupted-dev", "Reviewing when the daemon stopped", { stage: "reviewing", steps: [{ role: "plan", agentId: "a", waitForApproval: false }, { role: "dev", agentId: "a", waitForApproval: false }, { role: "review", agentId: "a", waitForApproval: false }], stepIndex: 2, retryCount: 1, reviewRunId: "r1", isChecked: true }),
   seedTask("interrupted-held", "Held while developing", { stage: "developing", steps: [{ role: "plan", agentId: "a", waitForApproval: false }, { role: "dev", agentId: "a", waitForApproval: false }, { role: "review", agentId: "a", waitForApproval: false }], stepIndex: 1, retryCount: 1, devRunIds: ["r2"], isChecked: true, isHeld: true }),
 ];
-const seededRuns = ["r1", "r2"].map((id) => ({
-  id, projectId: "p1", prompt: "x", worktreeName: `run-${id}`, status: "interrupted" as const, createdAt: new Date(START).toISOString(), startedAt: null, finishedAt: null, sessionId: null, worktreePath: null,
+const devThenReview = [{ role: "dev" as const, agentId: "a", waitForApproval: false }, { role: "review" as const, agentId: "a", waitForApproval: false }];
+const recoveryFields = { diagnosisCount: 0, diagnosisNote: null, recovery: null, failureKind: null, failureSummary: null, reviewSummary: null, passedSteps: [], archivedAt: null, isUnclear: false };
+seededTasks.push(
+  seedTask("interrupted-diagnosis", "Diagnosing a goal that was not met when the daemon stopped", { ...recoveryFields, stage: "developing", steps: devThenReview, stepIndex: 1, reviewRound: 1, devRunIds: ["r3"], fixRunIds: ["r3"], diagnosisCount: 1, recovery: { kind: "goal", reason: "The goal was not met after 11 check round(s)", runId: "r4" }, isChecked: true }),
+  seedTask("interrupted-fix", "Fixing review findings when the daemon stopped", { ...recoveryFields, stage: "developing", steps: devThenReview, stepIndex: 1, reviewRound: 1, devRunIds: ["r5"], fixRunIds: ["r5"], isChecked: true }),
+);
+const seededRunSpecs = [
+  { id: "r1", taskId: "interrupted-dev", role: "review" as const, status: "interrupted" as const, goalOutcome: null },
+  { id: "r2", taskId: "interrupted-held", role: "dev" as const, status: "interrupted" as const, goalOutcome: null },
+  { id: "r3", taskId: "interrupted-diagnosis", role: "dev" as const, status: "succeeded" as const, goalOutcome: "not-met" as const },
+  { id: "r4", taskId: "interrupted-diagnosis", role: "diagnose" as const, status: "running" as const, goalOutcome: null },
+  { id: "r5", taskId: "interrupted-fix", role: "dev" as const, status: "running" as const, goalOutcome: null },
+];
+const seededRuns = seededRunSpecs.map(({ id, taskId, role, status, goalOutcome }) => ({
+  id, projectId: "p1", prompt: "x", worktreeName: `${role}-${id}`, status, createdAt: new Date(START).toISOString(), startedAt: null, finishedAt: null, sessionId: null, worktreePath: null,
   baseCommit: null, totalCostUsd: null, permissionDenialCount: 0, failureReason: null, lastActivity: null, mergedInto: null, mergeState: null, mergeNote: null, resolvesRunId: null,
-  taskId: id === "r1" ? "interrupted-dev" : "interrupted-held", role: id === "r1" ? ("review" as const) : ("dev" as const), agentId: null, extraDirs: [], instructions: null, goalRounds: null,
-  goalOutcome: null, goalFeedbackCount: 0, goalFeedback: null,
+  taskId, role, agentId: null, extraDirs: [], instructions: null, goalRounds: null,
+  goalOutcome, goalFeedbackCount: 0, goalFeedback: null,
 }));
+mkdirSync(join(work, "tasks", "interrupted-diagnosis"), { recursive: true });
+mkdirSync(join(work, "tasks", "interrupted-fix"), { recursive: true });
 
 const stopsByRun: string[] = [];
 const deps: OrchestratorDependencies = {
   store: {
-    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: seededRuns, tasks: seededTasks, agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] }),
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: seededRuns, tasks: seededTasks, agents: [{ id: "a", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: [] }], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] }),
     save: async () => undefined,
   },
   runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
@@ -108,7 +123,7 @@ const deps: OrchestratorDependencies = {
   skills: { listSkills: async () => [] },
   tasksRoot: join(work, "tasks"),
   agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
-  maxConcurrentRuns: 2,
+  maxConcurrentRuns: 4,
   notify: () => undefined,
   reportError: (message, error) => console.error("reportError:", message, error instanceof Error ? error.message : error),
   now: () => new Date(nowMs),
@@ -122,4 +137,16 @@ console.log(`interrupted-dev -> stage=${resumed?.stage} retryCount=${resumed?.re
 console.log(`interrupted-held -> stage=${held?.stage} retryCount=${held?.retryCount} stepIndex=${held?.stepIndex}`);
 const ok = resumed?.stage === "backlog" && resumed.retryCount === 1 && resumed.stepIndex === 2 && resumed.isChecked && held?.stage === "on-hold" && held.retryCount === 1;
 console.log(ok ? "PASS a restart puts interrupted tasks back at their step without spending a retry" : "FAIL");
-process.exit(ok ? 0 : 1);
+
+await new Promise((done) => setTimeout(done, 500));
+const seededRunIds = new Set(seededRunSpecs.map((spec) => spec.id));
+const startedRoles = (taskId: string) => orchestrator.listRuns().filter((run) => run.taskId === taskId && !seededRunIds.has(run.id)).map((run) => run.role);
+const diagnosing = orchestrator.listTasks().find((task) => task.id === "interrupted-diagnosis");
+const fixing = orchestrator.listTasks().find((task) => task.id === "interrupted-fix");
+const diagnosisRestarted = startedRoles("interrupted-diagnosis").join(",") === "diagnose" && diagnosing?.diagnosisCount === 1 && diagnosing.recovery?.kind === "goal";
+console.log(`interrupted-diagnosis -> started=${startedRoles("interrupted-diagnosis").join(",") || "nothing"} stage=${diagnosing?.stage} diagnosisCount=${diagnosing?.diagnosisCount} recovery=${diagnosing?.recovery?.kind ?? "none"}`);
+console.log(diagnosisRestarted ? "PASS a diagnosis cut off by a restart runs again instead of moving on to the review" : "FAIL a diagnosis cut off by a restart must run again");
+const fixRestarted = startedRoles("interrupted-fix").join(",") === "dev" && fixing?.reviewRound === 1 && fixing.stage === "developing";
+console.log(`interrupted-fix -> started=${startedRoles("interrupted-fix").join(",") || "nothing"} stage=${fixing?.stage} reviewRound=${fixing?.reviewRound}`);
+console.log(fixRestarted ? "PASS a fix round cut off by a restart runs again before any new review" : "FAIL a fix round cut off by a restart must run again");
+process.exit(ok && diagnosisRestarted && fixRestarted ? 0 : 1);

@@ -47,3 +47,22 @@ PASS a done task can be archived and restored, and a task that is not done canno
 C2, C4: type-checked and wired; not yet seen in the running app.
 
 Gates: typecheck Done for all packages, lint exit 0, Tests 138 passed.
+
+## 0.1.7: Opus where it pays off
+
+The cost report over 202 runs, about $147 at API prices, showed:
+- dev 42%, $0.76 a run on Sonnet;
+- review 36%: Opus $1.64 a run, Sonnet $0.56;
+- plan 15%, mostly the old Architect;
+- diagnose 4%, $0.21 a run.
+
+The person chose Opus for the two cheap steps that decide the most:
+- Diagnosis always runs on `opus`: `ROLE_MODELS` in `orchestrator.ts` takes precedence over the agent's model. One right diagnosis saves a whole dev round.
+- The deep reviewer (the last gate for features and high-risk tasks) is set to `opus` in gofind-method `agent-fleet/team.json`. The running daemon reloaded the file live: `team … no error`, `deep-reviewer opus`.
+- Developers stay on Sonnet.
+
+```
+PASS diagnosis runs on Opus while developers keep their agent's model — dev:default diagnose:opus review:default
+18/18 checks passed
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

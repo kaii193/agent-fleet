@@ -59,6 +59,7 @@ const workflows: Workflow[] = [
 ];
 
 const events = new Map<string, RunEvent[]>();
+const modelsByRole = new Map<string, Set<string>>();
 const runsSeen: Array<{ role: string; title: string; isRecovery: boolean }> = [];
 let idCounter = 0;
 
@@ -120,6 +121,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     finish = done;
   });
   const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
+  modelsByRole.set(worktreeName.split("-")[0] ?? "", new Set([...(modelsByRole.get(worktreeName.split("-")[0] ?? "") ?? []), input.args.includes("--model") ? (input.args[input.args.indexOf("--model") + 1] ?? "") : "default"]));
   const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
   setTimeout(() => {
     mkdirSync(worktree, { recursive: true });
@@ -250,6 +252,7 @@ check("a done task can be archived and restored, and a task that is not done can
 const passedBody = readFileSync(join(WORK, "tasks", environment.id, "pr-body.md"), "utf8");
 check("the pull request lists the step a person passed and why", passedBody.includes("## Passed by a person") && passedBody.includes(`Passed by a person at the Develop step, skipping the steps after it, after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
 
+check("diagnosis runs on Opus while developers keep their agent's model", [...(modelsByRole.get("diagnose") ?? [])].join(",") === "opus" && !(modelsByRole.get("dev") ?? new Set()).has("opus"), [...modelsByRole].map(([role, models]) => `${role}:${[...models].join("/")}`).join(" "));
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

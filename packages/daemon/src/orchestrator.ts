@@ -143,6 +143,7 @@ const GOAL_ROUND_CAP_ENV = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
 const GOAL_ARMED_PREFIX = "Goal set:";
 const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checked the goal";
 const GOAL_NO_VERDICT_FEEDBACK = "The developer stopped without reporting whether the goal was met";
+const ROLE_MODELS: Partial<Record<RunRole, string>> = { diagnose: "opus" };
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   supervise: [...READ_TOOLS, "Skill"],
   plan: [...READ_TOOLS, "Edit", "Write", "Skill"],
@@ -1318,7 +1319,7 @@ export class RunOrchestrator {
 
     const { agent } = this.deps;
     const profile = this.team.listAgents().find((candidate) => candidate.id === run.agentId);
-    const model = profile?.model ?? agent.model;
+    const model = ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
     const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const linkPaths = settings?.linkPaths ?? [];

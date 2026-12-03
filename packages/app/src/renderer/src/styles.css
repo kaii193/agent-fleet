@@ -3234,3 +3234,12 @@ button.skill-option:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.run-step-more {
+  font-style: italic;
+}
+
+.run-counts {
+  flex-basis: 100%;
+  font-size: 12px;
+}

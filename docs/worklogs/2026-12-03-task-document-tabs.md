@@ -44,3 +44,7 @@ The person found the Runs tab hard to read: every run of every task was a full c
 This was checked against the live daemon, read-only, with the built app: 11 task rows, and no cards open while nothing runs. The timeline also shows where the money goes. "Findy trả lời đúng bước tiếp theo" took 47 runs ($21.16) of Develop → Diagnose → Review rounds.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
+
+## 0.1.19: shorter timelines
+
+Reviewing 0.1.18 in a screenshot showed a 47-run task wrapping its timeline over five lines. The timeline now shows the last 8 steps, with a "+N earlier" chip whose tooltip counts the hidden steps. A line above it counts every step by kind, for example "12 Review · 20 Develop · 15 Diagnose". Each task now takes three lines at most. This was checked in a screenshot against the live daemon. Typecheck 0 errors, lint exit 0.

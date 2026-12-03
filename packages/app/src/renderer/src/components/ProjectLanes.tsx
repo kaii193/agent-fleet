@@ -38,11 +38,28 @@ function stepLabel(run: Run): string {
   return pullRequest ? `PR #${pullRequest}` : "PR review";
 }
 
+const MAX_TIMELINE_STEPS = 8;
+
+function countByStep(runs: readonly Run[]): string {
+  const counts = new Map<string, number>();
+  for (const run of runs) {
+    const label = run.role === "pr-review" ? "PR review" : RUN_ROLE_LABELS[run.role];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].map(([label, count]) => `${count} ${label}`).join(" · ");
+}
+
 function RunTimeline({ runs, now }: { runs: readonly Run[]; now: Date }) {
   const oldestFirst = [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const hidden = Math.max(0, oldestFirst.length - MAX_TIMELINE_STEPS);
   return (
     <span className="run-timeline" data-testid="run-timeline">
-      {oldestFirst.map((run) => (
+      {hidden > 0 && (
+        <span className="run-step run-step-more" title={countByStep(oldestFirst.slice(0, hidden))}>
+          +{hidden} earlier
+        </span>
+      )}
+      {oldestFirst.slice(hidden).map((run) => (
         <span key={run.id} className={`run-step status-${run.status}`} title={`${RUN_ROLE_LABELS[run.role]} · ${run.status}${run.failureReason ? ` · ${run.failureReason}` : ""}`}>
           {stepLabel(run)} {formatDuration(run, now)} {STATUS_MARKS[run.status]}
         </span>
@@ -90,6 +107,7 @@ function ProjectLane({ project, runs, tasks, agents, selectedRunId, now, onSelec
               <span className="muted mono">
                 {group.runs.length} run{group.runs.length === 1 ? "" : "s"} · {formatCost(group.totalCostUsd)}
               </span>
+              {group.runs.length > MAX_TIMELINE_STEPS && <span className="run-counts muted">{countByStep(group.runs)}</span>}
               <RunTimeline runs={group.runs} now={now} />
             </button>
             {isExpanded && (

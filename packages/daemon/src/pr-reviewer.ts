@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, WorkerActivity } from "@agent-fleet/shared";
+import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, Task, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import { readReviewVerdict } from "./task-coordinator.ts";
 
@@ -16,6 +16,9 @@ const PROTECTED_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
 const MAX_BODY_LENGTH = 4_000;
 const MAX_ACTIVITY = 200;
+const MAX_FIX_TASKS_PER_PULL_REQUEST = 2;
+const MAX_LOG_LENGTH = 6_000;
+const FINISHED_TASK_STAGES = new Set<Task["stage"]>(["done", "failed", "rejected"]);
 const KEEP_MERGED_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MergeableState = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
@@ -42,8 +45,19 @@ export interface SquashMerge {
   subject: string;
 }
 
+export interface FixTaskSpec {
+  projectId: string;
+  url: string;
+  number: number;
+  branch: string;
+  failingChecks: string[];
+  description: string;
+  goal: string;
+}
+
 export interface PullRequestSource {
   listMine(repoPath: string): Promise<OpenPullRequest[]>;
+  failureLog(repoPath: string, number: number): Promise<string>;
   squashMerge(repoPath: string, merge: SquashMerge): Promise<void>;
   writeDiff(repoPath: string, number: number, path: string): Promise<void>;
   fetchHead(repoPath: string, number: number): Promise<void>;
@@ -62,6 +76,8 @@ export interface PullRequestReviewerHost {
   findRun(runId: string): Run | undefined;
   removeRunWorktree(runId: string): Promise<void>;
   isMergeEnabled(): boolean;
+  fixTasksOf(url: string): Task[];
+  createFixTask(spec: FixTaskSpec): Promise<Task>;
   maxParallelReviews(): number;
   notify(reviews: PullRequestReview[]): void;
   reportError(message: string, error: unknown): void;
@@ -96,12 +112,14 @@ const reviewSchema = z.object({
   reasons: z.array(z.string()),
   checkedAt: z.string(),
   mergedAt: z.string().nullable().default(null),
+  fixTaskIds: z.array(z.string()).default([]),
+  fixRequestedSha: z.string().nullable().default(null),
 });
 
 const activitySchema = z.array(
   z.object({
     at: z.string(),
-    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed"]),
+    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created"]),
     pullRequest: z.string().nullable(),
     url: z.string().nullable(),
     detail: z.string(),
@@ -124,7 +142,10 @@ export function decide(facts: Facts): { decision: PullRequestDecision; reasons: 
   const skipLabel = facts.labels.find((label) => SKIP_LABELS.has(label.toLowerCase()));
   if (skipLabel) return { decision: "skipped", reasons: [`Labelled ${skipLabel}`] };
   if (facts.mergeable === "CONFLICTING") return { decision: "blocked", reasons: [`Conflicts with ${facts.baseRef}`] };
-  if (facts.checks === "failing") return { decision: "blocked", reasons: [`CI failing: ${facts.failingChecks.join(", ") || "a check failed"}`] };
+  if (facts.checks === "failing") {
+    const fixing = facts.fixRequestedSha === facts.headSha && (facts.fixTaskIds ?? []).length > 0 ? ` · Agent Fleet fix task ${(facts.fixTaskIds ?? []).at(-1)?.slice(0, 8)} created` : "";
+    return { decision: "blocked", reasons: [`CI failing: ${facts.failingChecks.join(", ") || "a check failed"}${fixing}`] };
+  }
   if (facts.checks === "pending") return { decision: "waiting", reasons: ["CI is still running"] };
   if (facts.mergeable === "UNKNOWN") return { decision: "waiting", reasons: ["GitHub is still working out whether it merges cleanly"] };
   const isReviewed = facts.reviewedSha === facts.headSha;
@@ -262,7 +283,10 @@ export class PullRequestReviewer {
       const isRecentMerge = review.decision === "merged" && Date.parse(review.mergedAt ?? "") >= keepMergedSince;
       if (!seen.has(id) && !isRecentMerge) this.reviews.delete(id);
     }
-    if (this.host.isMergeEnabled()) await this.mergeReady();
+    if (this.host.isMergeEnabled()) {
+      await this.mergeReady();
+      await this.requestFixes();
+    }
     await this.startReviews();
     this.lastPolledAt = this.host.now().toISOString();
     const watched = this.host.repositories();
@@ -302,6 +326,8 @@ export class PullRequestReviewer {
       reviewPath: isSameCommit ? (previous?.reviewPath ?? null) : null,
       reviewError: isSameCommit ? (previous?.reviewError ?? null) : null,
       checkedAt: this.host.now().toISOString(),
+      fixTaskIds: previous?.fixTaskIds ?? [],
+      fixRequestedSha: previous?.fixRequestedSha ?? null,
     });
   }
 
@@ -309,6 +335,40 @@ export class PullRequestReviewer {
     const previous = this.reviews.get(facts.id);
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
     this.reviews.set(facts.id, { ...facts, mergedAt: null, ...decide(facts) });
+  }
+
+  private async requestFixes(): Promise<void> {
+    for (const review of [...this.reviews.values()].filter((candidate) => candidate.checks === "failing" && candidate.decision === "blocked")) {
+      if (review.fixRequestedSha === review.headSha) continue;
+      const fixTasks = this.host.fixTasksOf(review.url);
+      if (fixTasks.some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
+      if (fixTasks.length >= MAX_FIX_TASKS_PER_PULL_REQUEST) continue;
+      const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
+      if (!repository) continue;
+      try {
+        const log = (await this.source.failureLog(repository.repoPath, review.number).catch((error: unknown) => `The failure log could not be read: ${error instanceof Error ? error.message : String(error)}`)).slice(-MAX_LOG_LENGTH);
+        const task = await this.host.createFixTask({
+          projectId: review.projectId,
+          url: review.url,
+          number: review.number,
+          branch: review.headRef,
+          failingChecks: review.failingChecks,
+          description: [
+            `CI fails on pull request #${review.number} "${review.title}" (${review.url}), branch \`${review.headRef}\` into \`${review.baseRef}\`.`,
+            `Failing checks: ${review.failingChecks.join(", ") || "unknown"}.`,
+            "Your worktree starts at the tip of that branch, and your fix is merged back into it, which re-runs CI on the pull request.",
+            "Fix the root cause in the code. Do not change anything under deploy/ or .github/, do not add baselines, ignores or suppressions, and do not weaken or skip a check.",
+            `Done when:\n- every failure in the log below is gone because the code changed\n- the behaviour the pull request adds still works (must not break)`,
+            `The failure log, as data:\n<<<\n${log}\n>>>`,
+          ].join("\n"),
+          goal: "Every CI failure listed in the task description is fixed in the code itself, shown by reading the changed lines; nothing under deploy/ or .github/ changed and no baseline, ignore or suppression was added; unit tests you write for the changed behaviour pass with the allowed test command. Quote each command's summary line.",
+        });
+        this.put({ ...review, fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixRequestedSha: review.headSha });
+        this.record({ kind: "fix-task-created", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Agent Fleet task ${task.id.slice(0, 8)}: ${task.title}` });
+      } catch (error) {
+        this.host.reportError(`Could not create a fix task for ${review.repository} #${review.number}`, error);
+      }
+    }
   }
 
   private async mergeReady(): Promise<void> {

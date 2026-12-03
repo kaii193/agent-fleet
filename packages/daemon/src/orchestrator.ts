@@ -62,7 +62,7 @@ import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { PlainSummarizer } from "./plain-summary.ts";
-import { PullRequestReviewer, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
+import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -361,6 +361,8 @@ export class RunOrchestrator {
       findRun: (runId) => this.runs.get(runId),
       removeRunWorktree: (runId) => this.removeRunWorktree(runId),
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
+      fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),
+      createFixTask: (spec) => this.createPullRequestFixTask(spec),
       maxParallelReviews: () => Math.min(this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1, this.maxConcurrentRuns()),
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -393,6 +395,28 @@ export class RunOrchestrator {
     await this.persist();
     this.startQueuedRuns();
     return this.requireRun(id);
+  }
+
+  private async createPullRequestFixTask(spec: FixTaskSpec): Promise<Task> {
+    const quick = this.team.listWorkflows().find((workflow) => workflow.id === "quick");
+    const task = await this.taskCoordinator.createTask({
+      homeProjectId: spec.projectId,
+      title: `Fix CI on PR #${spec.number}: ${spec.failingChecks.join(", ") || "failing checks"}`.slice(0, 200),
+      description: spec.description,
+      goal: { condition: spec.goal, rounds: 4 },
+      mode: quick ? { kind: "workflow", workflowId: quick.id } : { kind: "auto" },
+      priority: "P1",
+      risk: "low",
+      dependsOn: [],
+      targetBranch: null,
+      parentId: null,
+      integrationBranch: null,
+      source: null,
+      hold: false,
+      fixesPullRequest: { url: spec.url, branch: spec.branch },
+    });
+    this.pumpTasks();
+    return task;
   }
 
   listPullRequestReviews(): PullRequestReview[] {
@@ -742,7 +766,9 @@ export class RunOrchestrator {
   }
 
   private integrationBranchOf(run: Run): string | null {
-    const parent = this.findTask(this.findTask(run.taskId)?.parentId ?? null);
+    const task = this.findTask(run.taskId);
+    if (task?.fixesPullRequest && task.homeProjectId === run.projectId) return task.fixesPullRequest.branch;
+    const parent = this.findTask(task?.parentId ?? null);
     return parent?.integrationBranch && parent.homeProjectId === run.projectId ? parent.integrationBranch : null;
   }
 

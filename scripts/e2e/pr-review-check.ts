@@ -73,6 +73,10 @@ const sourceCalls: string[] = [];
 const merges: Array<{ url: string; headSha: string; subject: string }> = [];
 let isMergeRefused = false;
 const source: PullRequestSource = {
+  failureLog: async (_repoPath, number) => {
+    sourceCalls.push(`log#${number}`);
+    return "## test\n[FAIL] app/store.py:53 B608 hardcoded_sql_expressions";
+  },
   squashMerge: async (_repoPath, merge) => {
     sourceCalls.push(`merge#${merge.url.split("/").pop()}`);
     if (isMergeRefused) throw new Error("Head branch was modified");
@@ -240,6 +244,23 @@ check(
   ["check", "review-started", "review-finished", "merged", "merge-failed"].every((kind) => kinds.has(kind as never)) && activity.some((entry) => entry.kind === "review-finished" && entry.durationMs !== null && entry.runId !== null),
   [...kinds].join(","),
 );
+const failingSha = commitOn("ci-red", "red.txt");
+openPullRequests = [pullRequest(11, "Red CI", failingSha, { checks: "failing", failingChecks: ["security scan"], headRef: "feat/red" })];
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
+reviews = await settle();
+const fixTasks = () => orchestrator.listTasks().filter((task) => task.fixesPullRequest?.url.endsWith("/11"));
+const firstFix = fixTasks()[0];
+check(
+  "a pull request with failing CI gets an Agent Fleet fix task on its own branch, with the failure log",
+  fixTasks().length === 1 && firstFix?.fixesPullRequest?.branch === "feat/red" && (firstFix?.description ?? "").includes("store.py:53") && (firstFix?.description ?? "").includes("Do not change anything under deploy/") && (byNumber(reviews, 11)?.reasons[0] ?? "").includes("fix task"),
+  `${fixTasks().length} task(s): ${firstFix?.title} · ${byNumber(reviews, 11)?.reasons[0]}`,
+);
+reviews = await settle();
+check("the same failing commit does not get a second fix task", fixTasks().length === 1, `${fixTasks().length}`);
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "shadow", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
+openPullRequests = [pullRequest(11, "Red CI", commitOn("ci-red-2", "red2.txt"), { checks: "failing", failingChecks: ["security scan"], headRef: "feat/red" })];
+reviews = await settle();
+check("shadow mode creates no fix task", fixTasks().length === 1, `${fixTasks().length}`);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

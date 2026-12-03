@@ -59,6 +59,7 @@ export interface NewTask extends TaskDraft {
   homeProjectId: string;
   source: TaskSource | null;
   hold: boolean;
+  fixesPullRequest?: { url: string; branch: string } | null;
 }
 
 export interface TaskHost {
@@ -262,7 +263,7 @@ export class TaskCoordinator {
 
   async createTask(input: NewTask): Promise<Task> {
     this.host.requireProject(input.homeProjectId);
-    const { hold, ...fields } = input;
+    const { hold, fixesPullRequest, ...fields } = input;
     const draft = this.validateDraft(fields, null);
     this.assertValidParent(draft.parentId, input.homeProjectId, null);
     if (!hold) this.assertNoHeldDependency(draft.dependsOn);
@@ -274,6 +275,7 @@ export class TaskCoordinator {
       ...FRESH_PROGRESS,
       stage: "on-hold",
       source: input.source,
+      fixesPullRequest: fixesPullRequest ?? null,
       retryCount: 0,
       isHeld: false,
       createdAt,
@@ -1124,7 +1126,7 @@ export class TaskCoordinator {
   private async land(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
     const title = task.commitTitle ?? fallbackCommitTitle(task.title);
-    const parentBranch = task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null;
+    const parentBranch = task.fixesPullRequest?.branch ?? (task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null);
     const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
     const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
     await writeFile(bodyFile, await this.pullRequestBody(taskId), "utf8");

@@ -99,6 +99,7 @@ export interface Task {
   reviewSummary: string | null;
   passedSteps: string[];
   archivedAt: string | null;
+  fixesPullRequest?: { url: string; branch: string } | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;
   recovery: TaskRecovery | null;
@@ -230,6 +231,8 @@ export interface PullRequestReview {
   reasons: string[];
   checkedAt: string;
   mergedAt?: string | null;
+  fixTaskIds?: string[];
+  fixRequestedSha?: string | null;
 }
 
 export interface SweepTaskNote {

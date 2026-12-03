@@ -21,6 +21,7 @@ const ACTIVITY_LABELS: Record<WorkerActivityKind, string> = {
   "review-finished": "Review finished",
   merged: "Merged",
   "merge-failed": "Merge failed",
+  "fix-task-created": "Fix task created",
 };
 const MODE_LABELS: Record<WorkerMode, string> = {
   shadow: "Shadow: review and say what it would do",

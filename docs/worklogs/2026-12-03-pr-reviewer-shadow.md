@@ -192,3 +192,24 @@ With no repository ticked, Save goes through without a dialog, because nothing w
 The person confirmed that the merges of mvp#1403 and #1404 were intended ("là cho tự merge rồi nên đừng quan tâm"). The worker was set back to the settings they had saved: merge mode, all four repositories, every 30 minutes.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.
+
+## 0.1.21: failing PRs get an Agent Fleet fix task
+
+The person asked: when a pull request's CI fails, create Agent Fleet tasks to fix it.
+
+- In merge mode, a pull request blocked by failing CI gets an Agent Fleet task, "Fix CI on PR #n: <checks>", Quick workflow, P1, with `fixesPullRequest = { url, branch }`.
+  - Its worktree starts at the tip of the pull request's branch, and its work is merged back into that branch. This reuses the code that merges a part into its feature branch. The push re-runs CI, the worker reviews the new commit, and it merges it if it is clear.
+  - The description carries the failure log, read with `gh pr view --json statusCheckRollup` and `gh run view --log-failed`, as data. It ends with the lines that name each finding, for example `app/rolling_summary/store.py:53 B608`.
+  - Rules in the description and the goal: fix the code; change nothing under `deploy/` or `.github/`; add no baseline, ignore or suppression.
+  - There is one fix task per failing commit, at most 2 per pull request, and none while one is still running. Shadow mode creates none.
+- The activity log has a "Fix task created" entry, and the pull request's reason says which task is fixing it.
+
+The real log of gf-assistant-server#47 came out with all three findings, `app/rolling_summary/store.py:53/61/73 B608 hardcoded_sql_expressions`. That log also suggests regenerating the bandit baseline under `deploy/ci/`; the fix task forbids it.
+
+```
+PASS a pull request with failing CI gets an Agent Fleet fix task on its own branch, with the failure log — 1 task(s): Fix CI on PR #11: security scan · CI failing: security scan · Agent Fleet fix task t013-000 created
+PASS the same failing commit does not get a second fix task — 1
+PASS shadow mode creates no fix task — 1
+25/25 checks passed
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, epic-check 25/25, recovery-check 19/19.

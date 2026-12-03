@@ -140,6 +140,11 @@ export function TaskDetail(props: TaskDetailProps) {
       )}
       <FeatureLinks task={task} tasks={tasks} onSelectTask={onSelectTask} />
       {task.description && <Markdown text={task.description} testId="task-description" />}
+      {task.needsPerson && (
+        <p className="failure-summary-detail" data-testid="needs-person">
+          <strong>Needs you:</strong> {task.needsPerson}
+        </p>
+      )}
       {task.failureSummary && <p className="failure-summary-detail" data-testid="failure-summary">{task.failureSummary}</p>}
       {task.failureReason &&
         (task.failureSummary ? (

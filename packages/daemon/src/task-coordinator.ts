@@ -148,6 +148,8 @@ const FRESH_PROGRESS = {
   reviewPath: null,
   revisionNote: null,
   reopenNote: null,
+  needsPerson: null,
+  isStoppedByPerson: false,
   failureReason: null,
   isRetryable: false,
   isChecked: false,
@@ -397,7 +399,7 @@ export class TaskCoordinator {
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
       if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
-      if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false });
+      if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, needsPerson: null, isStoppedByPerson: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
       else {
@@ -1299,7 +1301,20 @@ export class TaskCoordinator {
   }
 
   private stopByPerson(taskId: string, reason: string): void {
-    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false, failureSummary: null });
+    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false, failureSummary: null, isStoppedByPerson: true });
+  }
+
+  async rewriteStoppedGoal(taskId: string, condition: string): Promise<void> {
+    const task = this.requireStage(taskId, "failed");
+    if (!task.goal) throw new TaskError(`Task ${taskId} has no goal to rewrite`);
+    this.update(taskId, { goal: { ...task.goal, condition: condition.trim() } });
+    await this.host.persist();
+  }
+
+  async markNeedsPerson(taskId: string, action: string): Promise<void> {
+    this.requireStage(taskId, "failed");
+    this.update(taskId, { needsPerson: action.trim(), isRetryable: false });
+    await this.host.persist();
   }
 
   private stopForAutomaticFix(taskId: string, reason: string, kind: FailureKind | null = null): void {
@@ -1314,7 +1329,8 @@ export class TaskCoordinator {
       : isPersonOnly
         ? "\nOnly a person can fix this; start the task again once it is done."
         : `\nGave up after ${MAX_AUTOMATIC_RETRIES} automatic retries; it needs a person.`;
-    this.update(taskId, { stage: "failed", checkRunId: null, failureReason: `${reason}${ending}`, isRetryable: canRetry, recovery: null, failureKind: kind });
+    const needsPerson = isPersonOnly && !canRetry ? (NEEDED_PATTERN.exec(reason)?.[1]?.trim() ?? reason) : null;
+    this.update(taskId, { stage: "failed", checkRunId: null, failureReason: `${reason}${ending}`, isRetryable: canRetry, recovery: null, failureKind: kind, needsPerson });
   }
 
   private async resumeCurrentStep(taskId: string): Promise<void> {
@@ -1395,7 +1411,7 @@ export class TaskCoordinator {
       .map((task) => {
         const attempt = task.retryCount + 1;
         const restingStage = task.isHeld ? "on-hold" : "backlog";
-        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null });
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null, needsPerson: null });
         else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });

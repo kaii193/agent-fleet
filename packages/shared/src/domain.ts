@@ -120,6 +120,8 @@ export interface Task {
   devStepIndex: number;
   revisionNote: string | null;
   reopenNote: string | null;
+  needsPerson: string | null;
+  isStoppedByPerson: boolean;
   failureReason: string | null;
   isRetryable: boolean;
   retryCount: number;

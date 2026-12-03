@@ -1,0 +1,146 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Task } from "@agent-fleet/shared";
+import { RunOrchestrator, type OrchestratorDependencies } from "../../packages/daemon/src/orchestrator.ts";
+import type { ClaudeRunExit, ClaudeRunHandle } from "../../packages/daemon/src/run-executor.ts";
+import type { RescueContext, RescueDecision } from "../../packages/daemon/src/task-rescuer.ts";
+
+const START = Date.parse("2026-12-01T08:00:00.000Z");
+const NOW = START + 10 * 60_000;
+const REPO_PATH = "C:/repos/demo";
+const work = mkdtempSync(join(tmpdir(), "agent-fleet-rescue-check-"));
+const tasksRoot = join(work, "tasks");
+const results: Array<{ name: string; passed: boolean }> = [];
+const check = (name: string, passed: boolean, detail: string) => {
+  results.push({ name, passed });
+  console.log(`${passed ? "PASS" : "FAIL"} ${name} — ${detail}`);
+};
+
+const devThenReview = [{ role: "dev" as const, agentId: "a", waitForApproval: false }, { role: "review" as const, agentId: "a", waitForApproval: false }];
+function stoppedTask(id: string, title: string, patch: Partial<Task>): Task {
+  const at = new Date(START).toISOString();
+  return {
+    id, homeProjectId: "p1", title, description: `${title}. Done when: coverage of the parser is at least 90%.`, stage: "failed", workflowName: "Quick", steps: devThenReview, stepIndex: 0,
+    reviewVerdict: null, goal: { condition: "pnpm test exits 0 and coverage is at least 90%", rounds: 4 }, source: null, priority: "P2", risk: "low", dependsOn: [], parentId: null, integrationBranch: null,
+    diagnosisCount: 0, diagnosisNote: null, failureSummary: null, reviewSummary: null, passedSteps: [], archivedAt: null, fixesPullRequest: null, isUnclear: false, failureKind: null, recovery: null,
+    mode: { kind: "auto" }, checkRunId: null, readinessNote: null, reviewRound: 0, fixRunIds: [], commitTitle: null, landings: [], targetBranch: null, planRunIds: [], planPath: null, repoOrder: [["p1"]],
+    devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0, revisionNote: null, reopenNote: null, needsPerson: null, isStoppedByPerson: false,
+    failureReason: "The goal was not met: the developer cannot see an exit code", isRetryable: false, retryCount: 1, isChecked: true, isHeld: false, createdAt: at, updatedAt: at, ...patch,
+  };
+}
+
+const seeded = [
+  stoppedTask("unprovable", "Goal asks for an exit code", {}),
+  stoppedTask("needs-key", "Needs an embedding key", { failureKind: "environment", failureReason: "No OPENAI_API_KEY in the worktree" }),
+  stoppedTask("weakening", "Writer would drop the threshold", {}),
+  stoppedTask("person-stopped", "Stopped by a person", { isStoppedByPerson: true }),
+  stoppedTask("just-stopped", "Stopped a moment ago", { updatedAt: new Date(NOW - 5_000).toISOString() }),
+  stoppedTask("used-up", "Rescued twice already", {}),
+];
+mkdirSync(work, { recursive: true });
+writeFileSync(join(work, "task-rescues.json"), JSON.stringify({ rescues: { "used-up": { count: 2, handledStopAt: null } }, activity: [] }));
+for (const task of seeded) mkdirSync(join(tasksRoot, task.id), { recursive: true });
+
+const asked: string[] = [];
+const decisions: Record<string, RescueDecision> = {
+  "Goal asks for an exit code": { verdict: "rewrite-proof", reason: "Goal đòi exit code mà agent không thấy được.", goal: "Unit tests you write pass and coverage is at least 90%; quote the summary lines" },
+  "Needs an embedding key": { verdict: "needs-person", reason: "Cần đặt OPENAI_API_KEY vào .env của repo.", goal: null },
+  "Writer would drop the threshold": { verdict: "rewrite-proof", reason: "Đổi cách chứng minh.", goal: "Unit tests you write pass; quote the summary line" },
+};
+async function rescueTask(context: RescueContext): Promise<RescueDecision> {
+  asked.push(context.title);
+  return decisions[context.title] ?? { verdict: "leave", reason: "Không có gì để làm.", goal: null };
+}
+
+const deps: OrchestratorDependencies = {
+  store: {
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seeded, agents: [{ id: "a", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: ["*"] }], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] }),
+    save: async () => undefined,
+  },
+  runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
+  git: { resolveRepoRoot: async () => REPO_PATH, readHeadCommit: async () => "abc123" },
+  startRun: (): ClaudeRunHandle => {
+    let finish: (exit: ClaudeRunExit) => void = () => undefined;
+    const finished = new Promise<ClaudeRunExit>((done) => {
+      finish = done;
+    });
+    return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "" }) };
+  },
+  computeWorktreeDiff: async () => "",
+  deleteWorktree: async (location) => ({ outcome: "deleted", branch: `worktree-${location.worktreeName}` }),
+  gather: {
+    mergeRun: async () => ({ outcome: "nothing-to-merge", integrationBranch: "fleet/x" }),
+    prepareResolution: async () => ({ worktreePath: "C:/wt/resolve", baseCommit: "abc", conflictedFiles: [] }),
+    completeResolution: async () => ({ outcome: "resolved", gatherBranch: "fleet/x", commit: "def" }),
+  },
+  autoGather: false,
+  issueReader: { listLabeledIssues: async () => [] },
+  issuePollMinutes: 0,
+  prepareWorktree: async () => [],
+  schedulerIntervalMs: 0,
+  storage: {
+    sizes: async () => ({ dataDir: work, runLogBytes: 0, taskFileBytes: 0, sweepReportBytes: 0, sweepReportCount: 0, daemonLogBytes: 0 }),
+    removeRunFiles: async () => undefined,
+    removeTaskFiles: async () => undefined,
+    clearSweepReports: async () => 0,
+    clearDaemonLog: async () => undefined,
+  },
+  sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: join(work, "sweeps") },
+  landingGit: {
+    fetchTarget: async () => "origin/main",
+    commitAll: async () => false,
+    pushBranch: async () => undefined,
+    createPullRequest: async () => "https://fake.invalid/pr/1",
+    enableAutoMerge: async () => undefined,
+    pullRequestState: async () => "OPEN",
+    ensureRemoteBranch: async () => undefined,
+    mergeIntoBranch: async () => undefined,
+    pullRequestDetails: async () => ({ createdAt: new Date(START).toISOString(), checks: "passing" }),
+  },
+  contextFiles: {
+    isDirectory: async () => true,
+    readWorkspaceContext: async () => null,
+    writeWorkspaceContext: async () => undefined,
+    assertWorkspaceContextReady: async () => undefined,
+    prepareRunContext: async () => null,
+  },
+  skills: { listSkills: async () => [] },
+  tasksRoot,
+  agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
+  maxConcurrentRuns: 4,
+  notify: () => undefined,
+  reportError: (message, error) => console.error("reportError:", message, error instanceof Error ? error.message : error),
+  now: () => new Date(NOW),
+  createId: (() => {
+    let counter = 0;
+    return () => `id${String(++counter).padStart(3, "0")}`;
+  })(),
+  rescueTask,
+};
+
+const orchestrator = await RunOrchestrator.create(deps);
+await orchestrator.runWorkerNow("task-rescuer");
+const task = (id: string) => orchestrator.listTasks().find((candidate) => candidate.id === id);
+const activity = orchestrator.listWorkerActivity("task-rescuer");
+
+const unprovable = task("unprovable");
+check("an unprovable goal is rewritten, keeping its threshold, and the task resumes", unprovable?.goal?.condition.startsWith("Unit tests you write pass and coverage is at least 90%") === true && unprovable.stage !== "failed" && unprovable.description.includes("at least 90%"), `stage=${unprovable?.stage} goal=${unprovable?.goal?.condition}`);
+const needsKey = task("needs-key");
+check("a stop only a person can fix goes to Needs human with what to do, and no automatic retry", needsKey?.stage === "failed" && needsKey.needsPerson === "Cần đặt OPENAI_API_KEY vào .env của repo." && !needsKey.isRetryable, `stage=${needsKey?.stage} needsPerson=${needsKey?.needsPerson}`);
+const weakening = task("weakening");
+check("a rewrite that drops a threshold is refused and handed to a person", weakening?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && (weakening.needsPerson ?? "").includes("ngưỡng"), `goal=${weakening?.goal?.condition} needsPerson=${weakening?.needsPerson}`);
+check("tasks a person stopped, and tasks that stopped a moment ago, are left alone", !asked.includes("Stopped by a person") && !asked.includes("Stopped a moment ago") && task("person-stopped")?.needsPerson === null, `asked=${asked.join(" | ")}`);
+const usedUp = task("used-up");
+check("a task rescued twice already goes to Needs human without asking the writer again", !asked.includes("Rescued twice already") && (usedUp?.needsPerson ?? "").includes("2 lần"), `needsPerson=${usedUp?.needsPerson}`);
+check("the activity log records each decision", activity.some((entry) => entry.kind === "task-rescued" && entry.pullRequest?.startsWith("unprovab")) && activity.filter((entry) => entry.kind === "needs-person").length === 3, activity.map((entry) => `${entry.kind}:${entry.pullRequest ?? "-"}`).join(", "));
+
+const askedBefore = asked.length;
+await orchestrator.runWorkerNow("task-rescuer");
+check("a stop is handled once: the next check asks nothing about the same stops", asked.length === askedBefore, `asked ${askedBefore} then ${asked.length}`);
+const worker = orchestrator.listWorkers().find((candidate) => candidate.id === "task-rescuer");
+check("the Task Rescue Worker is listed, on and acting by default", worker?.name === "Task Rescue Worker" && worker.kind === "tasks" && worker.isEnabled && worker.mode === "merge", JSON.stringify({ name: worker?.name, kind: worker?.kind, isEnabled: worker?.isEnabled, mode: worker?.mode }));
+
+const failed = results.filter((result) => !result.passed);
+console.log(`${results.length - failed.length}/${results.length} checks passed`);
+process.exit(failed.length > 0 ? 1 : 0);

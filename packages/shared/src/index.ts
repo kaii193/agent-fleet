@@ -46,6 +46,7 @@ export type {
   WorkerInfo,
   WorkerSettings,
   WorkerMode,
+  WorkerKind,
   WorkerActivity,
   WorkerActivityKind,
   DaemonMessage,

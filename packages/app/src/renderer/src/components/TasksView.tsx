@@ -18,23 +18,38 @@ interface TasksViewProps {
   now: Date;
 }
 
-export type LaneKey = "on-hold" | "queued" | "in-progress" | "done" | "stopped";
+export type LaneKey = "on-hold" | "queued" | "in-progress" | "needs-human" | "done" | "stopped";
 
 export interface Lane {
   key: LaneKey;
   title: string;
   stages: readonly TaskStage[];
+  matches?: (task: Task) => boolean;
   hint: string | null;
   order: "priority" | "recent";
 }
 
+const PERSON_ONLY_FAILURES: ReadonlySet<NonNullable<Task["failureKind"]>> = new Set(["environment", "permission", "spec"]);
+
+export function needsHuman(task: Task): boolean {
+  if (task.stage === "needs-input" || task.stage === "awaiting-approval") return true;
+  if (task.stage !== "failed") return false;
+  if (task.needsPerson) return true;
+  return !task.isRetryable && !task.isStoppedByPerson && task.failureKind !== null && PERSON_ONLY_FAILURES.has(task.failureKind);
+}
+
 export const LANES: readonly Lane[] = [
-  { key: "on-hold", title: "On hold", stages: ["on-hold", "needs-input", "awaiting-approval"], hint: "Not started, or blocked with a reason. Drag to Queued to check and run", order: "priority" },
+  { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started yet. Drag to Queued to check and run", order: "priority" },
   { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
   { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
+  { key: "needs-human", title: "Needs human", stages: ["needs-input", "awaiting-approval", "failed"], matches: needsHuman, hint: "Only a person can move these on: each says what to do", order: "recent" },
   { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
-  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], hint: "Ran into a problem. \"Fixes itself\" starts again on its own; \"Needs you\" waits for you.", order: "recent" },
+  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], matches: (task) => !needsHuman(task), hint: "Stopped for a reason an agent can still fix: it retries on its own or the Task Rescue Worker picks it up. Stopped by you stays here.", order: "recent" },
 ];
+
+export function isInLane(lane: Lane, task: Task): boolean {
+  return lane.stages.includes(task.stage) && (lane.matches?.(task) ?? true);
+}
 
 const FAILURE_KIND_LABELS: Record<NonNullable<Task["failureKind"]>, string> = {
   code: "code still failing",
@@ -262,7 +277,7 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
       {LANES.map((lane) => {
         const { active: laneTasks, archived } = splitArchived(
           sortForLane(
-            tasks.filter((task) => !task.integrationBranch && lane.stages.includes(task.stage)),
+            tasks.filter((task) => !task.integrationBranch && isInLane(lane, task)),
             lane.order,
           ),
           tasks,

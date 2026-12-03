@@ -3,7 +3,7 @@ import type { Project, Task } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
-import { LANES, TaskStageBadge, type LaneKey } from "./TasksView";
+import { isInLane, LANES, TaskStageBadge, type LaneKey } from "./TasksView";
 import { splitArchived } from "../task-archive";
 
 function FeatureCell({ task, tasks }: { task: Task; tasks: readonly Task[] }) {
@@ -44,10 +44,10 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
   const [isDeleting, setIsDeleting] = useState(false);
 
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
-  const laneStages = lane === ALL || lane === ARCHIVED ? null : (LANES.find((candidate) => candidate.key === lane)?.stages ?? []);
+  const chosenLane = lane === ALL || lane === ARCHIVED ? null : (LANES.find((candidate) => candidate.key === lane) ?? null);
   const needle = query.trim().toLowerCase();
   const visible = [...tasks]
-    .filter((task) => (lane === ARCHIVED ? archivedIds.has(task.id) : !laneStages || laneStages.includes(task.stage)))
+    .filter((task) => (lane === ARCHIVED ? archivedIds.has(task.id) : !chosenLane || isInLane(chosenLane, task)))
     .filter((task) => !needle || task.title.toLowerCase().includes(needle) || projectName(task.homeProjectId).toLowerCase().includes(needle))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const selectable = visible.filter((task) => DELETABLE_STAGES.has(task.stage));

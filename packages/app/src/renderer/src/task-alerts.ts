@@ -17,6 +17,7 @@ function hasPullRequestToMerge(task: Task): boolean {
 
 export function alertFor(previous: Task | undefined, next: Task): TaskAlert | null {
   if (!previous) return null;
+  if (next.needsPerson && next.needsPerson !== previous.needsPerson) return { title: `Task needs you: ${next.title}`, body: next.needsPerson };
   if (wasStoppedWhileWorking(previous, next)) {
     return { title: `Task stopped and needs you: ${next.title}`, body: next.readinessNote ?? next.failureReason ?? "Open Agent Fleet to see why." };
   }

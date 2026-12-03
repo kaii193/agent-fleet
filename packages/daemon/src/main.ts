@@ -23,6 +23,7 @@ import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
 import { createPlainSummarizer } from "./plain-summary.ts";
 import { createFixTaskWriter } from "./fix-task-writer.ts";
+import { createRescueWriter } from "./rescue-writer.ts";
 import { ghPullRequestSource } from "./pr-source.ts";
 
 process.env.PATH = preferGitBash(process.env.PATH, process.platform);
@@ -138,6 +139,7 @@ async function startDaemon(): Promise<void> {
     createId: randomUUID,
     summarizePlainly: createPlainSummarizer(config.agent.executable),
     writeFixTask: createFixTaskWriter(config.agent.executable),
+    rescueTask: createRescueWriter(config.agent.executable),
     pullRequests: { source: ghPullRequestSource, intervalMinutes: config.pullRequestReviewMinutes, dataDir: config.dataDir },
   });
   orchestratorForShutdown = orchestrator;

@@ -1,6 +1,6 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
   CreateTaskParams,
@@ -42,6 +42,7 @@ import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
 import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
+import { TaskRescuer, type RescueWriter, type TaskRescuerHost } from "./task-rescuer.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
@@ -108,6 +109,7 @@ export interface OrchestratorDependencies {
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
   writeFixTask?: FixTaskWriter;
+  rescueTask?: RescueWriter;
   pullRequests?: PullRequestReviewSettings;
 }
 
@@ -167,6 +169,7 @@ const GOAL_NOT_ARMED_FEEDBACK = "The /goal loop never started, so nothing checke
 const GOAL_NO_VERDICT_FEEDBACK = "The developer stopped without reporting whether the goal was met";
 const ROLE_MODELS: Partial<Record<RunRole, string>> = { diagnose: "opus" };
 const PR_REVIEWER_ID = "pr-reviewer";
+const TASK_RESCUER_ID = "task-rescuer";
 const DEFAULT_WORKER_INTERVAL_MINUTES = 5;
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   supervise: [...READ_TOOLS, "Skill"],
@@ -266,6 +269,8 @@ export class RunOrchestrator {
   private readonly pullRequestReviewer: PullRequestReviewer | null;
   private readonly workerSettings = new Map<string, WorkerSettings>();
   private pullRequestTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly taskRescuer: TaskRescuer | null;
+  private taskRescueTimer: ReturnType<typeof setInterval> | null = null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -290,6 +295,10 @@ export class RunOrchestrator {
     });
     this.pullRequestReviewer = deps.pullRequests ? new PullRequestReviewer(this.createPullRequestReviewerHost(), deps.pullRequests.source, deps.pullRequests.dataDir) : null;
     for (const settings of state.workerSettings ?? []) this.workerSettings.set(settings.id, settings);
+    this.taskRescuer = deps.rescueTask ? new TaskRescuer(this.createTaskRescuerHost(), deps.rescueTask, dirname(deps.tasksRoot)) : null;
+    if (this.taskRescuer && !this.workerSettings.has(TASK_RESCUER_ID)) {
+      this.workerSettings.set(TASK_RESCUER_ID, { id: TASK_RESCUER_ID, isEnabled: true, mode: "merge", projectIds: [], intervalMinutes: DEFAULT_WORKER_INTERVAL_MINUTES, agentId: null, maxParallelReviews: 1 });
+    }
     if (deps.pullRequests && !this.workerSettings.has(PR_REVIEWER_ID)) {
       const intervalMinutes = deps.pullRequests.intervalMinutes;
       this.workerSettings.set(PR_REVIEWER_ID, {
@@ -302,6 +311,56 @@ export class RunOrchestrator {
         maxParallelReviews: 1,
       });
     }
+  }
+
+  private taskRescuerSettings(): WorkerSettings | null {
+    return this.workerSettings.get(TASK_RESCUER_ID) ?? null;
+  }
+
+  private scheduleTaskRescues(): void {
+    if (this.taskRescueTimer) clearInterval(this.taskRescueTimer);
+    this.taskRescueTimer = null;
+    const settings = this.taskRescuerSettings();
+    const rescuer = this.taskRescuer;
+    if (!rescuer || !settings?.isEnabled) return;
+    const pollRescues = () => rescuer.poll().catch((error: unknown) => this.deps.reportError("Rescuing stopped tasks failed", error));
+    this.taskRescueTimer = setInterval(pollRescues, settings.intervalMinutes * MS_PER_MINUTE);
+    this.taskRescueTimer.unref();
+    void pollRescues();
+  }
+
+  private createTaskRescuerHost(): TaskRescuerHost {
+    return {
+      listTasks: () => this.taskCoordinator.listTasks(),
+      documentsOf: (taskId) => this.taskCoordinator.getDocuments(taskId),
+      developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
+      rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
+      resume: async (taskId) => {
+        await this.startTasks([taskId]);
+      },
+      markNeedsPerson: (taskId, action) => this.taskCoordinator.markNeedsPerson(taskId, action),
+      isActing: () => this.taskRescuerSettings()?.mode === "merge",
+      now: () => this.deps.now(),
+      reportError: (message, error) => this.deps.reportError(message, error),
+    };
+  }
+
+  private describeTaskRescuer(settings: WorkerSettings): WorkerInfo | null {
+    if (!this.taskRescuer) return null;
+    return {
+      ...settings,
+      projectIds: [],
+      agentId: null,
+      kind: "tasks",
+      name: "Task Rescue Worker",
+      team: "Workers",
+      description:
+        settings.mode === "merge"
+          ? "Looks at tasks that stopped on their own. When the goal asks for proof the developer can never give, it rewrites how the goal is proven (never the acceptance criteria or a threshold) and resumes the task. When only a person can unblock it, it moves the task to Needs human with what to do. Tasks a person stopped are left alone; each task is rescued at most twice."
+          : "Looks at tasks that stopped on their own and says what it would do: rewrite how the goal is proven and resume, resume as it is, or hand it to a person. Shadow mode: it changes nothing.",
+      lastCheckedAt: this.taskRescuer.lastCheckedAt(),
+      activeReviews: [],
+    };
   }
 
   private pullRequestReviewerSettings(): WorkerSettings | null {
@@ -321,6 +380,12 @@ export class RunOrchestrator {
   }
 
   listWorkers(): WorkerInfo[] {
+    const rescuerSettings = this.taskRescuerSettings();
+    const rescuer = rescuerSettings ? this.describeTaskRescuer(rescuerSettings) : null;
+    return [...this.listPullRequestWorkers(), ...(rescuer ? [rescuer] : [])];
+  }
+
+  private listPullRequestWorkers(): WorkerInfo[] {
     const settings = this.pullRequestReviewerSettings();
     if (!this.pullRequestReviewer || !settings) return [];
     const knownProjects = new Set(this.projects.map((project) => project.id));
@@ -329,6 +394,7 @@ export class RunOrchestrator {
         ...settings,
         projectIds: settings.projectIds.filter((projectId) => knownProjects.has(projectId)),
         agentId: this.pullRequestReviewAgentId(),
+        kind: "pull-requests",
         name: "PR Reviewer Worker",
         team: "Workers",
         description:
@@ -341,12 +407,28 @@ export class RunOrchestrator {
     ];
   }
 
+  async runWorkerNow(id: string): Promise<WorkerInfo[]> {
+    if (id === TASK_RESCUER_ID && this.taskRescuer) await this.taskRescuer.poll();
+    else if (id === PR_REVIEWER_ID && this.pullRequestReviewer) await this.pullRequestReviewer.poll();
+    else throw new OrchestratorError(`Unknown worker ${id}`);
+    return this.listWorkers();
+  }
+
   listWorkerActivity(id: string): WorkerActivity[] {
+    if (id === TASK_RESCUER_ID && this.taskRescuer) return this.taskRescuer.listActivity();
     if (id !== PR_REVIEWER_ID || !this.pullRequestReviewer) throw new OrchestratorError(`Unknown worker ${id}`);
     return this.pullRequestReviewer.listActivity();
   }
 
   async saveWorkerSettings(settings: WorkerSettings): Promise<WorkerInfo> {
+    if (settings.id === TASK_RESCUER_ID && this.taskRescuer) {
+      this.workerSettings.set(settings.id, { ...settings, projectIds: [], agentId: null });
+      await this.persist();
+      this.scheduleTaskRescues();
+      const saved = this.listWorkers().find((worker) => worker.id === settings.id);
+      if (!saved) throw new OrchestratorError(`Worker ${settings.id} disappeared after saving`);
+      return saved;
+    }
     if (settings.id !== PR_REVIEWER_ID || !this.pullRequestReviewer) throw new OrchestratorError(`Unknown worker ${settings.id}`);
     for (const projectId of settings.projectIds) this.requireProject(projectId);
     if (settings.agentId) {
@@ -488,6 +570,10 @@ export class RunOrchestrator {
     if (orchestrator.pullRequestReviewer) {
       await orchestrator.pullRequestReviewer.load();
       orchestrator.schedulePullRequestReviews();
+    }
+    if (orchestrator.taskRescuer) {
+      await orchestrator.taskRescuer.load();
+      orchestrator.scheduleTaskRescues();
     }
     return orchestrator;
   }

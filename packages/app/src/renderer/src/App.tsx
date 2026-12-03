@@ -685,9 +685,10 @@ export function App() {
                     reportError(error);
                   }
                 }}
-                onRunNow={async () => {
+                onRunNow={async (workerId) => {
                   try {
-                    dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
+                    if (workerId === "pr-reviewer") dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
+                    else await callDaemon("runWorkerNow", { id: workerId });
                     dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
                   } catch (error) {
                     reportError(error);

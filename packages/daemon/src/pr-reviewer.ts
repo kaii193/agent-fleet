@@ -126,7 +126,7 @@ const reviewSchema = z.object({
 const activitySchema = z.array(
   z.object({
     at: z.string(),
-    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created", "needs-person"]),
+    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created", "needs-person", "task-rescued", "task-retried"]),
     pullRequest: z.string().nullable(),
     url: z.string().nullable(),
     detail: z.string(),

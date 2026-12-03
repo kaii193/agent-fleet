@@ -72,6 +72,7 @@ export interface DaemonMethods {
   saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
   listWorkerActivity: { params: { id: string }; result: WorkerActivity[] };
   reviewPullRequestsNow: { params: { id?: string }; result: PullRequestReview[] };
+  runWorkerNow: { params: { id: string }; result: WorkerInfo[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
@@ -136,7 +137,7 @@ export interface WorkerSettings {
   maxParallelReviews: number;
 }
 
-export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed" | "fix-task-created" | "needs-person";
+export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed" | "fix-task-created" | "needs-person" | "task-rescued" | "task-retried";
 
 export interface WorkerActivity {
   at: string;
@@ -149,7 +150,10 @@ export interface WorkerActivity {
   costUsd: number | null;
 }
 
+export type WorkerKind = "pull-requests" | "tasks";
+
 export interface WorkerInfo extends WorkerSettings {
+  kind: WorkerKind;
   name: string;
   team: string;
   description: string;
@@ -191,6 +195,7 @@ export const DAEMON_METHOD_NAMES = [
   "saveWorkerSettings",
   "listWorkerActivity",
   "reviewPullRequestsNow",
+  "runWorkerNow",
   "unarchiveTasks",
   "rejectTask",
   "requestTaskChanges",

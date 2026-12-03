@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AgentProfile, Project, WorkerActivity, WorkerActivityKind, WorkerInfo, WorkerMode, WorkerSettings } from "@agent-fleet/shared";
+import type { AgentProfile, Project, WorkerActivity, WorkerActivityKind, WorkerInfo, WorkerKind, WorkerMode, WorkerSettings } from "@agent-fleet/shared";
 
 interface WorkersViewProps {
   workers: readonly WorkerInfo[];
@@ -7,7 +7,7 @@ interface WorkersViewProps {
   agents: readonly AgentProfile[];
   now: Date;
   onSave: (settings: WorkerSettings) => Promise<void>;
-  onRunNow: () => Promise<void>;
+  onRunNow: (workerId: string) => Promise<void>;
   onLoadActivity: (id: string) => Promise<WorkerActivity[]>;
   maxSlots: number;
 }
@@ -23,10 +23,16 @@ const ACTIVITY_LABELS: Record<WorkerActivityKind, string> = {
   "merge-failed": "Merge failed",
   "fix-task-created": "Fix task created",
   "needs-person": "Needs you",
+  "task-rescued": "Proof rewritten, resumed",
+  "task-retried": "Resumed",
 };
-const MODE_LABELS: Record<WorkerMode, string> = {
-  shadow: "Shadow: review and say what it would do",
-  merge: "Merge: squash-merge what passes",
+const MODE_LABELS: Record<WorkerKind, Record<WorkerMode, string>> = {
+  "pull-requests": { shadow: "Shadow: review and say what it would do", merge: "Merge: squash-merge what passes" },
+  tasks: { shadow: "Shadow: say what it would do", merge: "Act: rewrite the proof and resume, or hand to a person" },
+};
+const MODE_CHIPS: Record<WorkerKind, Record<WorkerMode, string>> = {
+  "pull-requests": { shadow: "Shadow mode", merge: "Merge mode" },
+  tasks: { shadow: "Shadow mode", merge: "Acting" },
 };
 
 function repositoryName(project: Project): string {
@@ -79,7 +85,7 @@ function ActivityLog({ workerId, now, version, onLoadActivity }: { workerId: str
           <tr>
             <th>Time</th>
             <th>Event</th>
-            <th>Pull request</th>
+            <th>Item</th>
             <th>Detail</th>
             <th>Took</th>
             <th>Cost</th>
@@ -116,6 +122,7 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
   const [isExpanded, setIsExpanded] = useState(false);
   const [isShowingActivity, setIsShowingActivity] = useState(false);
   const reviewAgents = agents.filter((agent) => agent.role === "review");
+  const isPullRequestWorker = worker.kind === "pull-requests";
   const saved = toSettings(worker);
   const isChanged = JSON.stringify(draft) !== JSON.stringify(saved);
   const isIntervalValid =
@@ -140,12 +147,12 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
         <span className="role-tag role-worker">{worker.team}</span>
         <strong>{worker.name}</strong>
         <span className={`chip ${worker.isEnabled ? "worker-on" : "worker-off"}`}>{worker.isEnabled ? "On" : "Off"}</span>
-        <span className={`chip worker-mode-${worker.mode}`}>{worker.mode === "merge" ? "Merge mode" : "Shadow mode"}</span>
+        <span className={`chip worker-mode-${worker.mode}`}>{MODE_CHIPS[worker.kind][worker.mode]}</span>
         <span className="muted worker-summary">
-          {worker.projectIds.length > 0 ? worker.projectIds.map((id) => projects.find((project) => project.id === id)).filter((project): project is Project => Boolean(project)).map(repositoryName).join(", ") : "no repository"} · every {worker.intervalMinutes} min · {describeLastCheck(worker.lastCheckedAt, now)}
+          {!isPullRequestWorker ? "stopped tasks in every repository" : worker.projectIds.length > 0 ? worker.projectIds.map((id) => projects.find((project) => project.id === id)).filter((project): project is Project => Boolean(project)).map(repositoryName).join(", ") : "no repository"} · every {worker.intervalMinutes} min · {describeLastCheck(worker.lastCheckedAt, now)}
         </span>
         <span className="worker-head-actions">
-          <button type="button" data-testid="worker-run-now" disabled={isBusy} onClick={() => act(onRunNow)}>
+          <button type="button" data-testid="worker-run-now" disabled={isBusy} onClick={() => act(() => onRunNow(worker.id))}>
             Run now
           </button>
           <button type="button" data-testid="worker-activity" aria-expanded={isShowingActivity} onClick={() => setIsShowingActivity((value) => !value)}>
@@ -156,11 +163,11 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
           </button>
         </span>
       </header>
-      <p className="worker-running" data-testid="worker-running">
+      {isPullRequestWorker && <p className="worker-running" data-testid="worker-running">
         {worker.activeReviews.length === 0
           ? `Idle · up to ${worker.maxParallelReviews} review(s) at a time`
           : `Reviewing now (${worker.activeReviews.length}/${worker.maxParallelReviews}): ${worker.activeReviews.map((review) => `${review.pullRequest} · ${formatElapsed(review.startedAt, now)}`).join(", ")}`}
-      </p>
+      </p>}
       {isShowingActivity && <ActivityLog workerId={worker.id} now={now} version={`${worker.lastCheckedAt ?? ""}:${worker.activeReviews.length}`} onLoadActivity={onLoadActivity} />}
 
       {isExpanded && (
@@ -174,15 +181,15 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
 
             <fieldset className="worker-field">
               <legend>Mode</legend>
-              {(Object.keys(MODE_LABELS) as WorkerMode[]).map((mode) => (
+              {(Object.keys(MODE_LABELS[worker.kind]) as WorkerMode[]).map((mode) => (
                 <label key={mode} className="inline">
                   <input type="radio" name={`${worker.id}-mode`} checked={draft.mode === mode} onChange={() => setDraft({ ...draft, mode })} />
-                  {MODE_LABELS[mode]}
+                  {MODE_LABELS[worker.kind][mode]}
                 </label>
               ))}
             </fieldset>
 
-            <fieldset className="worker-field">
+            {isPullRequestWorker && <fieldset className="worker-field">
               <legend>Repositories it watches</legend>
               {projects.map((project) => (
                 <label key={project.id} className="inline">
@@ -190,7 +197,7 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
                   <span className="mono">{repositoryName(project)}</span>
                 </label>
               ))}
-            </fieldset>
+            </fieldset>}
 
             <label className="worker-field">
               <span>Check every (minutes)</span>
@@ -203,12 +210,12 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
               />
             </label>
 
-            <label className="worker-field">
+            {isPullRequestWorker && <label className="worker-field">
               <span>Parallel reviews (1–{maxSlots}; shares slots with tasks)</span>
               <input type="number" min={1} max={maxSlots} value={draft.maxParallelReviews} onChange={(event) => setDraft({ ...draft, maxParallelReviews: Number(event.target.value) })} />
-            </label>
+            </label>}
 
-            <label className="worker-field">
+            {isPullRequestWorker && <label className="worker-field">
               <span>Reviews with</span>
               <select value={draft.agentId ?? ""} onChange={(event) => setDraft({ ...draft, agentId: event.target.value || null })}>
                 <option value="">Default reviewer</option>
@@ -219,10 +226,14 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
                   </option>
                 ))}
               </select>
-            </label>
+            </label>}
           </div>
 
-          {draft.mode === "merge" && draft.projectIds.length > 0 && (
+          {!isPullRequestWorker && draft.mode === "merge" && (
+            <p className="worker-warning">It rewrites how a stopped task's goal is proven (never its acceptance criteria or thresholds) and resumes it without asking. Tasks only a person can unblock move to Needs human.</p>
+          )}
+
+          {isPullRequestWorker && draft.mode === "merge" && draft.projectIds.length > 0 && (
             <p className="worker-warning">
               It will squash-merge, without asking, pull requests in {draft.projectIds.map((id) => projects.find((project) => project.id === id)).filter(Boolean).map((project) => repositoryName(project as Project)).join(", ")} whose review is clear and whose CI passed or did not run.
             </p>

@@ -19,7 +19,7 @@ const MAX_INSTRUCTIONS_LENGTH = 10_000;
 const MODEL_PATTERN = /^[A-Za-z0-9._[\]-]+$/;
 const MAX_ALLOWED_COMMANDS = 20;
 const MAX_COMMAND_LENGTH = 120;
-const ALLOWED_COMMAND_PATTERN = /^[A-Za-z0-9._/:@=+-]+( [A-Za-z0-9._/:@=+-]+)+$/;
+const ALLOWED_COMMAND_PATTERN = /^[A-Za-z0-9._/:@=+-]+( (?:[A-Za-z0-9._/:@=+-]+|"[A-Za-z0-9._/:@=+ -]+"))+$/;
 const STEP_POSITION: Record<StepRole, number> = { plan: 0, dev: 1, review: 2 };
 const FRONTMATTER_PATTERN = /^﻿?---\r?\n([\s\S]*?)\r?\n---/;
 
@@ -88,7 +88,7 @@ function normalizeAllowlist(commands: readonly string[]): string[] {
   const invalid = normalized.filter((command) => command.length > MAX_COMMAND_LENGTH || !ALLOWED_COMMAND_PATTERN.test(command));
   if (invalid.length > 0) {
     throw new TeamError(
-      `Allowed commands must be a program plus at least one subcommand or flag (e.g. "pnpm test"), without shell characters like ; & | $ > < or quotes: ${invalid.join(", ")}`,
+      `Allowed commands must be a program plus at least one subcommand or flag (e.g. "pnpm test"), without shell characters like ; & | $ > <, and with double quotes only around a whole argument such as a path with spaces: ${invalid.join(", ")}`,
     );
   }
   return normalized;

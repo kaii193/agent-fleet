@@ -13,6 +13,7 @@ export interface TeamFileWorkspace {
   name: string;
   contextPath: string | null;
   sharedSkills: string[];
+  claudeMdExcludes: string[];
 }
 
 export interface ResolvedTeam {
@@ -52,7 +53,16 @@ const teamFileSchema = z.object({
       steps: z.array(z.object({ role: stepRoleSchema, agent: z.string(), waitForApproval: z.boolean().default(false) })),
     }),
   ),
-  workspaces: z.array(z.object({ name: z.string(), context: z.string().optional(), sharedSkills: z.array(z.string()).default([]) })).default([]),
+  workspaces: z
+    .array(
+      z.object({
+        name: z.string(),
+        context: z.string().optional(),
+        sharedSkills: z.array(z.string()).default([]),
+        claudeMdExcludes: z.array(z.string().min(1)).default([]),
+      }),
+    )
+    .default([]),
   repositories: z
     .array(
       z.object({
@@ -128,6 +138,7 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
     name: workspace.name,
     contextPath: workspace.context ? (isAbsolute(workspace.context) ? workspace.context : resolve(dirname(filePath), workspace.context)) : null,
     sharedSkills: workspace.sharedSkills,
+    claudeMdExcludes: workspace.claudeMdExcludes,
   }));
   const repositories: RepositorySettings[] = parsed.data.repositories.map((repository) => {
     const projectId = projectIdByName.get(repository.name.toLowerCase());
@@ -182,6 +193,7 @@ export function serializeTeam(
       name: workspace.name,
       ...(workspace.contextPath ? { context: toPortable(relative(dirname(filePath), workspace.contextPath)) } : {}),
       sharedSkills: workspace.sharedSkills,
+      ...(workspace.claudeMdExcludes.length > 0 ? { claudeMdExcludes: workspace.claudeMdExcludes } : {}),
     })),
     repositories: team.repositories.map((repository) => ({
       name: projectName(repository.projectId),

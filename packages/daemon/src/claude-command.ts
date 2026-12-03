@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 
 export interface ClaudeRunOptions {
@@ -9,6 +10,7 @@ export interface ClaudeRunOptions {
   model?: string;
   appendSystemPromptFile?: string;
   addDirs?: readonly string[];
+  claudeMdExcludes?: readonly string[];
 }
 
 export class InvalidRunOptionsError extends Error {
@@ -38,6 +40,18 @@ const ENFORCED_SETTINGS = {
   },
   worktree: { baseRef: "head" },
 };
+
+// Claude Code matches claudeMdExcludes with picomatch, which treats a backslash as an
+// escape: a Windows path with backslashes silently excludes nothing.
+function toExcludePattern(path: string): string {
+  const expanded = path === "~" || path.startsWith("~/") || path.startsWith("~\\") ? homedir() + path.slice(1) : path;
+  return expanded.replaceAll("\\", "/");
+}
+
+function buildSettings(claudeMdExcludes: readonly string[]): string {
+  if (claudeMdExcludes.length === 0) return JSON.stringify(ENFORCED_SETTINGS);
+  return JSON.stringify({ ...ENFORCED_SETTINGS, claudeMdExcludes: claudeMdExcludes.map(toExcludePattern) });
+}
 
 function assertValidRunOptions(options: ClaudeRunOptions): void {
   if (!WORKTREE_NAME_PATTERN.test(options.worktreeName)) {
@@ -77,7 +91,7 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
     "dontAsk",
     "--strict-mcp-config",
     "--settings",
-    JSON.stringify(ENFORCED_SETTINGS),
+    buildSettings(options.claudeMdExcludes ?? []),
     "--allowedTools",
     options.allowedTools.join(","),
   ];

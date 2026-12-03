@@ -549,7 +549,7 @@ export class RunOrchestrator {
       for (const entry of resolved.workspaces) {
         await this.team.assertSkillsInstalled(entry.sharedSkills);
         this.workspaces = this.workspaces.map((workspace) =>
-          workspace.name.toLowerCase() === entry.name.toLowerCase() ? { ...workspace, sharedSkills: entry.sharedSkills, contextPath: entry.contextPath } : workspace,
+          workspace.name.toLowerCase() === entry.name.toLowerCase() ? { ...workspace, sharedSkills: entry.sharedSkills, contextPath: entry.contextPath, claudeMdExcludes: entry.claudeMdExcludes } : workspace,
         );
       }
       this.teamFile = { path, loadedAt: this.deps.now().toISOString(), error: null };
@@ -1542,6 +1542,7 @@ export class RunOrchestrator {
       worktreeName: run.worktreeName,
       allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...allowedCommands],
       addDirs: run.extraDirs,
+      claudeMdExcludes: workspace?.claudeMdExcludes ?? [],
       maxTurns: agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
       ...(model ? { model } : {}),

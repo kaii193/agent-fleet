@@ -56,12 +56,12 @@ log(`1 export: loaded=${Boolean(exported.loadedAt)} error=${exported.error} agen
 log(`  daemon agents now: ${await agentLine()}`);
 
 file.agents.find((agent) => agent.id === "planner").model = "opus";
-file.workspaces = [{ name: "Demo", context: "workspaces/demo/AGENTS.md", sharedSkills: ["gf-start-coding"] }];
+file.workspaces = [{ name: "Demo", context: "workspaces/demo/AGENTS.md", sharedSkills: ["gf-start-coding"], claudeMdExcludes: ["~/.claude/CLAUDE.md"] }];
 writeFileSync(TEAM_FILE, `${JSON.stringify(file, null, 2)}\n`);
 const reloaded = await waitFor("external edit to load", async () => ((await daemon("listAgents")).find((agent) => agent.id === "planner")?.model === "opus" ? await agentLine() : null));
 const context = await daemon("getWorkspaceContext", { workspaceId: workspace.id });
 log(`2 hand edit picked up: ${reloaded}`);
-log(`  workspace context now from: ${context.path} -> "${context.content.trim()}" · shared skills=${(await daemon("listWorkspaces"))[0].sharedSkills}`);
+log(`  workspace context now from: ${context.path} -> "${context.content.trim()}" · shared skills=${(await daemon("listWorkspaces"))[0].sharedSkills} · claudeMdExcludes=${JSON.stringify((await daemon("listWorkspaces"))[0].claudeMdExcludes)}`);
 
 const broken = JSON.parse(readFileSync(TEAM_FILE, "utf8"));
 broken.agents[0].skills = ["no-such-skill"];
@@ -75,11 +75,11 @@ await waitFor("fixed file to load", async () => !(await daemon("getTeamFile")).e
 const webDev = (await daemon("listAgents")).find((agent) => agent.id === "web-dev");
 await daemon("saveAgent", { agent: { ...webDev, model: "sonnet" } });
 const afterSave = JSON.parse(readFileSync(TEAM_FILE, "utf8")).agents.find((agent) => agent.id === "web-dev");
-log(`4 saved in the app -> file says web-dev model=${afterSave.model} commands=${JSON.stringify(afterSave.allowedCommands)}`);
+log(`4 saved in the app -> file says web-dev model=${afterSave.model} commands=${JSON.stringify(afterSave.allowedCommands)} · workspace claudeMdExcludes=${JSON.stringify(JSON.parse(readFileSync(TEAM_FILE, "utf8")).workspaces[0].claudeMdExcludes)}`);
 
 await stopDaemon();
 await startDaemon();
 const afterRestart = await daemon("getTeamFile");
-log(`5 after restart: path=${afterRestart.path === TEAM_FILE} loaded=${Boolean(afterRestart.loadedAt)} agents=${await agentLine()}`);
+log(`5 after restart: path=${afterRestart.path === TEAM_FILE} loaded=${Boolean(afterRestart.loadedAt)} agents=${await agentLine()} claudeMdExcludes=${JSON.stringify((await daemon("listWorkspaces"))[0].claudeMdExcludes)}`);
 log(`6 context after restart: ${(await daemon("getWorkspaceContext", { workspaceId: workspace.id })).path}`);
 await stopDaemon();

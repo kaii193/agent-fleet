@@ -147,6 +147,7 @@ export interface Workspace {
   repos: WorkspaceRepo[];
   sharedSkills: string[];
   contextPath: string | null;
+  claudeMdExcludes: string[];
 }
 
 export type LandingMode = "local" | "pr" | "pr-auto-merge";

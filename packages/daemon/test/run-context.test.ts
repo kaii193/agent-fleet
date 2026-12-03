@@ -15,7 +15,7 @@ beforeEach(async () => {
   workspaceRoot = await mkdtemp(join(tmpdir(), "agent-fleet-ws-"));
   repoPath = await mkdtemp(join(tmpdir(), "agent-fleet-repo-"));
   writer = new RunContextWriter(await mkdtemp(join(tmpdir(), "agent-fleet-contexts-")));
-  workspace = { id: "w1", name: "GoFind", rootPath: workspaceRoot, repos: [], sharedSkills: [], contextPath: null };
+  workspace = { id: "w1", name: "GoFind", rootPath: workspaceRoot, repos: [], sharedSkills: [], contextPath: null, claudeMdExcludes: [] };
   project = { id: "p1", name: "mvp", repoPath };
 });
 

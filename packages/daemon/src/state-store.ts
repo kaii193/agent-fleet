@@ -63,6 +63,7 @@ const workspaceSchema = z.object({
   repos: z.array(z.object({ projectId: z.string(), role: z.string(), hint: z.string() })),
   sharedSkills: z.array(z.string()).default([]),
   contextPath: z.string().nullable().default(null),
+  claudeMdExcludes: z.array(z.string()).default([]),
 });
 
 const agentRoleSchema = z.enum(["plan", "dev", "review", "supervise"]);

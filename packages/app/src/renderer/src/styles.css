@@ -2771,3 +2771,113 @@ button.skill-option:hover {
   gap: inherit;
   opacity: 0.7;
 }
+
+.confirm-backdrop {
+  z-index: 30;
+  place-items: center;
+  padding: 16px;
+}
+
+.confirm-dialog {
+  width: min(440px, 100%);
+  padding: 22px 22px 18px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 60px color-mix(in srgb, #000 35%, transparent);
+  animation: confirm-in 140ms ease-out;
+}
+
+.confirm-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.confirm-dialog p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.confirm-dialog.tone-danger h2 {
+  color: var(--failed);
+}
+
+.confirm-items {
+  max-height: 160px;
+  overflow-y: auto;
+  margin: 12px 0 0;
+  padding: 8px 12px 8px 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  font-size: 13px;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.danger-solid {
+  background: var(--failed);
+  border-color: var(--failed);
+  color: #fff;
+  font-weight: 600;
+}
+
+@keyframes confirm-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 200px;
+  max-width: 320px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 14px 40px color-mix(in srgb, #000 30%, transparent);
+}
+
+.context-menu-title {
+  padding: 4px 10px 6px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  outline: none;
+}
+
+.context-menu-item.separated {
+  margin-top: 5px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  padding-top: 9px;
+}
+
+.context-menu-item.danger {
+  color: var(--failed);
+}

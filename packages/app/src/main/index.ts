@@ -90,6 +90,10 @@ async function createMainWindow(): Promise<void> {
       nodeIntegration: false,
     },
   });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
 
   const rendererDevServerUrl = process.env["ELECTRON_RENDERER_URL"];
   if (rendererDevServerUrl) {

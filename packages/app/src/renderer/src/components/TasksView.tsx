@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type DragEvent } from "react";
+import { useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
 import { featureHue, featureIdOf } from "../feature-tasks";
@@ -14,6 +14,7 @@ interface TasksViewProps {
   onSelectTask: (taskId: string) => void;
   onStartTask: (taskId: string) => void;
   onHoldTask: (taskId: string) => void;
+  onTaskContextMenu: (task: Task, event: MouseEvent) => void;
   now: Date;
 }
 
@@ -136,9 +137,10 @@ interface TaskCardProps {
   onSelect: () => void;
   onDragStart: (event: DragEvent<HTMLButtonElement>) => void;
   onDragEnd: () => void;
+  onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
-function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd }: TaskCardProps) {
+function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, showsStage, isSelected, isDraggable, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
   const progress = describeProgress(task);
   const { text, reference } = splitTitle(task.title);
   const featureId = featureIdOf(task);
@@ -151,6 +153,7 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
       draggable={isDraggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
+      onContextMenu={onContextMenu}
       className={["task-card", isSelected ? "selected" : "", featureId ? "in-feature" : ""].filter(Boolean).join(" ")}
       style={featureStyle}
       onClick={onSelect}
@@ -198,7 +201,7 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
   );
 }
 
-export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, now }: TasksViewProps) {
+export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onTaskContextMenu, now }: TasksViewProps) {
   const [dragged, setDragged] = useState<Task | null>(null);
   const [isShowingArchived, setIsShowingArchived] = useState(false);
   const dropTargetFor = (task: Task | null) => (task ? DROP_TARGETS[task.stage] : undefined);
@@ -256,6 +259,7 @@ export function TasksView({ activeAgentsByTask, tasks, projects, selectedTaskId,
             onSelect={() => onSelectTask(task.id)}
             onDragStart={(event) => beginDrag(event, task)}
             onDragEnd={() => setDragged(null)}
+            onContextMenu={(event) => onTaskContextMenu(task, event)}
           />
         );
         const classes = ["task-column", `lane-${lane.key}`, acceptsDrop(lane.key) ? "drop-target" : "", laneTasks.length === 0 ? "is-empty" : ""].filter(Boolean).join(" ");

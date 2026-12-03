@@ -1,0 +1,32 @@
+import type { Task } from "@agent-fleet/shared";
+import type { ContextMenuItem } from "./components/ContextMenu";
+
+const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+
+export interface TaskMenuActions {
+  open: (taskId: string) => void;
+  start: (taskId: string) => void;
+  hold: (taskId: string) => void;
+  pass: (taskId: string) => void;
+  archive: (taskId: string) => void;
+  unarchive: (taskId: string) => void;
+  openUrl: (url: string) => void;
+  copy: (text: string) => void;
+  remove: (taskId: string) => void;
+}
+
+export function buildTaskMenu(task: Task, actions: TaskMenuActions): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [{ label: "Open details", onSelect: () => actions.open(task.id) }];
+  if (task.stage === "on-hold") items.push({ label: "Start", onSelect: () => actions.start(task.id) });
+  if (task.stage === "backlog") items.push({ label: "Put on hold", onSelect: () => actions.hold(task.id) });
+  if (task.stage === "failed") items.push({ label: "Resume", onSelect: () => actions.start(task.id) });
+  if (task.stage === "failed" && task.steps.length > 0) items.push({ label: "Pass → Done", onSelect: () => actions.pass(task.id) });
+  if (task.stage === "done" && task.archivedAt) items.push({ label: "Unarchive", onSelect: () => actions.unarchive(task.id) });
+  if (task.stage === "done" && !task.archivedAt) items.push({ label: "Archive", onSelect: () => actions.archive(task.id) });
+  const pullRequest = task.landings.find((landing) => landing.prUrl)?.prUrl;
+  if (pullRequest) items.push({ label: "Open pull request", onSelect: () => actions.openUrl(pullRequest), separatorBefore: true });
+  if (task.source) items.push({ label: `Open issue #${task.source.number}`, onSelect: () => actions.openUrl(task.source?.url ?? ""), separatorBefore: !pullRequest });
+  items.push({ label: "Copy task id", onSelect: () => actions.copy(task.id), separatorBefore: !pullRequest && !task.source });
+  if (DELETABLE_STAGES.has(task.stage)) items.push({ label: "Delete task", onSelect: () => actions.remove(task.id), tone: "danger", separatorBefore: true });
+  return items;
+}

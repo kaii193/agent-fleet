@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import type { AgentProfile, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
@@ -29,6 +29,9 @@ import { callDaemon } from "./daemon-api";
 import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
 import { alertFor } from "./task-alerts";
 import { splitArchived } from "./task-archive";
+import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
+import { useConfirm } from "./components/ConfirmDialog";
+import { buildTaskMenu } from "./task-menu";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
@@ -171,6 +174,9 @@ export function App() {
     void refreshWorkspaces();
   }, [state.connectionStatus, reloadSnapshot, refreshWorkspaces]);
 
+  const { confirm, dialog: confirmDialog } = useConfirm();
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const runSafely = async (action: () => Promise<void>) => {
     try {
       await action();
@@ -254,7 +260,14 @@ export function App() {
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
   const passTask = (taskId: string) =>
     runSafely(async () => {
-      if (!window.confirm("Mark this task Done? The remaining steps are skipped and the pull request is opened with the work as it is; it will say that you passed it.")) return;
+      const isConfirmed = await confirm({
+        title: "Pass → Done?",
+        message: "The remaining steps are skipped and the pull request is opened with the work as it is. The pull request will say that you passed it.",
+        items: [state.tasks.find((task) => task.id === taskId)?.title ?? taskId],
+        confirmLabel: "Pass → Done",
+        tone: "default",
+      });
+      if (!isConfirmed) return;
       dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
     });
   const archiveTask = (taskId: string) =>
@@ -265,6 +278,21 @@ export function App() {
     runSafely(async () => {
       for (const task of await callDaemon("unarchiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
     });
+  const openTaskMenu = (task: Task, event: MouseEvent) => {
+    event.preventDefault();
+    const items = buildTaskMenu(task, {
+      open: (taskId) => dispatch({ type: "task-selected", taskId }),
+      start: startTask,
+      hold: holdTask,
+      pass: passTask,
+      archive: archiveTask,
+      unarchive: unarchiveTask,
+      openUrl: (url) => window.open(url, "_blank"),
+      copy: (text) => void navigator.clipboard.writeText(text).catch(reportError),
+      remove: deleteTask,
+    });
+    setMenu({ x: event.clientX, y: event.clientY, title: task.title, items });
+  };
   const openTaskFile = (path: string) =>
     runSafely(async () => {
       const opened = await window.agentFleet.openTaskFile(path);
@@ -274,7 +302,7 @@ export function App() {
   const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
     runSafely(async () => {
       if (group.length === 0) return;
-      if (group.length > 1 && !window.confirm(`${question}\n\n${group.map((task) => `• ${task.title}`).join("\n")}`)) return;
+      if (group.length > 1 && !(await confirm({ title: method === "startTasks" ? "Start together?" : "Hold together?", message: question, items: group.map((task) => task.title), confirmLabel: method === "startTasks" ? `Start ${group.length} tasks` : `Hold ${group.length} tasks`, tone: "default" }))) return;
       const moved = await callDaemon(method, { taskIds: group.map((task) => task.id) });
       for (const task of moved) dispatch({ type: "task-updated", task });
     });
@@ -294,16 +322,28 @@ export function App() {
     });
   const deleteTask = (taskId: string) =>
     runSafely(async () => {
-      const question = "Delete this task with its run logs, plan, review, proof and leftover worktrees? Its pull request and issue on GitHub are not touched.";
-      if (!window.confirm(question)) return;
+      const isConfirmed = await confirm({
+        title: "Delete task?",
+        message: "Its run logs, plan, review, proof and leftover worktrees are deleted. Its pull request and issue on GitHub are not touched.",
+        items: [state.tasks.find((task) => task.id === taskId)?.title ?? taskId],
+        confirmLabel: "Delete",
+        tone: "danger",
+      });
+      if (!isConfirmed) return;
       await callDaemon("deleteTask", { taskId });
       dispatch({ type: "task-deselected" });
       reloadSnapshot();
     });
   const deleteTasks = (taskIds: readonly string[]) =>
     runSafely(async () => {
-      const question = `Delete ${taskIds.length} task(s) with their run logs, plans, reviews, proofs and leftover worktrees? Pull requests and issues on GitHub are not touched.`;
-      if (!window.confirm(question)) return;
+      const isConfirmed = await confirm({
+        title: `Delete ${taskIds.length} task(s)?`,
+        message: "Their run logs, plans, reviews, proofs and leftover worktrees are deleted. Pull requests and issues on GitHub are not touched.",
+        items: taskIds.map((taskId) => state.tasks.find((task) => task.id === taskId)?.title ?? taskId),
+        confirmLabel: "Delete",
+        tone: "danger",
+      });
+      if (!isConfirmed) return;
       let remaining = [...taskIds];
       let refused = new Map<string, string>();
       for (let pass = 0; pass < taskIds.length && remaining.length > 0; pass++) {
@@ -350,11 +390,11 @@ export function App() {
 
   const deleteWorktree = (runId: string) =>
     runSafely(async () => {
-      if (!window.confirm("Delete this run's worktree? Uncommitted changes in it will be lost.")) return;
+      if (!(await confirm({ title: "Delete worktree?", message: "Uncommitted changes in this run's worktree will be lost.", confirmLabel: "Delete", tone: "danger" }))) return;
       const firstAttempt = await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: false });
       if (firstAttempt.outcome === "deleted") return;
       const confirmation = `Branch ${firstAttempt.branch} has commits that are not merged. Delete the branch and its commits anyway?`;
-      if (!window.confirm(confirmation)) return;
+      if (!(await confirm({ title: "Delete unmerged branch?", message: confirmation, confirmLabel: "Delete branch", tone: "danger" }))) return;
       await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: true });
     });
 
@@ -510,6 +550,7 @@ export function App() {
                     onStart={startFeature}
                     onHold={holdFeature}
                     onPass={passTask}
+                    onContextMenu={openTaskMenu}
                   />
                 )}
                 {filteredTasks.length === 0 && visibleTasks.length > 0 ? (
@@ -523,6 +564,7 @@ export function App() {
                     activeAgentsByTask={groupByTask(activeAgents)}
                     onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onDeleteTasks={deleteTasks}
+                    onTaskContextMenu={openTaskMenu}
                     now={now}
                   />
                 ) : (
@@ -534,6 +576,7 @@ export function App() {
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                   onStartTask={startTask}
                   onHoldTask={holdTask}
+                  onTaskContextMenu={openTaskMenu}
                   now={now}
                 />
                 )}
@@ -602,6 +645,8 @@ export function App() {
           )}
         </div>
       </section>
+      {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
+      {confirmDialog}
     </div>
   );
 }

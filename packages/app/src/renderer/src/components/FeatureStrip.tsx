@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import type { Task } from "@agent-fleet/shared";
 import { describeFeatureStatus, featureHue, featureParts, featureProgress, type FeatureStatus } from "../feature-tasks";
 import { FailureBox } from "./TasksView";
@@ -10,6 +10,7 @@ interface FeatureStripProps {
   onStart: (taskIds: string[]) => void;
   onHold: (taskId: string) => void;
   onPass: (taskId: string) => void;
+  onContextMenu: (task: Task, event: MouseEvent) => void;
 }
 
 const STATUS_TONE: Record<FeatureStatus["tone"], string> = {
@@ -19,14 +20,14 @@ const STATUS_TONE: Record<FeatureStatus["tone"], string> = {
   done: "feature-status done",
 };
 
-function FeatureRow({ feature, tasks, onOpen, onStart, onHold, onPass }: Omit<FeatureStripProps, "features"> & { feature: Task }) {
+function FeatureRow({ feature, tasks, onOpen, onStart, onHold, onPass, onContextMenu }: Omit<FeatureStripProps, "features"> & { feature: Task }) {
   const { merged, total } = featureProgress(feature, tasks);
   const parts = featureParts(feature, tasks);
   const status = describeFeatureStatus(feature, tasks);
   const percent = total === 0 ? 0 : Math.round((merged / total) * 100);
   const pullRequest = feature.landings.find((landing) => landing.prUrl);
   return (
-    <article className="feature-row" data-testid="feature-row" style={{ "--feature-hue": featureHue(feature.id) } as CSSProperties}>
+    <article className="feature-row" data-testid="feature-row" style={{ "--feature-hue": featureHue(feature.id) } as CSSProperties} onContextMenu={(event) => onContextMenu(feature, event)}>
       <button type="button" className="feature-row-main" onClick={() => onOpen(feature.id)} title="Open the feature and its parts">
         <span className="feature-row-title">
           <span className="feature-kicker">Feature</span>
@@ -80,12 +81,12 @@ function FeatureRow({ feature, tasks, onOpen, onStart, onHold, onPass }: Omit<Fe
   );
 }
 
-export function FeatureStrip({ features, tasks, onOpen, onStart, onHold, onPass }: FeatureStripProps) {
+export function FeatureStrip({ features, tasks, onOpen, onStart, onHold, onPass, onContextMenu }: FeatureStripProps) {
   if (features.length === 0) return null;
   return (
     <section className="feature-strip" data-testid="feature-strip" aria-label="Features">
       {features.map((feature) => (
-        <FeatureRow key={feature.id} feature={feature} tasks={tasks} onOpen={onOpen} onStart={onStart} onHold={onHold} onPass={onPass} />
+        <FeatureRow key={feature.id} feature={feature} tasks={tasks} onOpen={onOpen} onStart={onStart} onHold={onHold} onPass={onPass} onContextMenu={onContextMenu} />
       ))}
     </section>
   );

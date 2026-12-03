@@ -158,7 +158,7 @@ const FRESH_PROGRESS = {
   archivedAt: null,
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
-const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
+const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "failed"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
 
@@ -310,7 +310,7 @@ export class TaskCoordinator {
 
   async updateTask(taskId: string, draft: TaskDraft): Promise<Task> {
     const task = this.requireTask(taskId);
-    if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks in the backlog or waiting for input can be edited`);
+    if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks On hold, in the backlog, waiting for input or Stopped can be edited`);
     const validated = this.validateDraft(draft, taskId);
     this.assertValidParent(validated.parentId, task.homeProjectId, taskId);
     if (task.integrationBranch && !validated.integrationBranch) throw new TaskError("A parent task keeps its integration branch");

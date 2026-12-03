@@ -253,6 +253,9 @@ const passedBody = readFileSync(join(WORK, "tasks", environment.id, "pr-body.md"
 check("the pull request lists the step a person passed and why", passedBody.includes("## Passed by a person") && passedBody.includes(`Passed by a person at the Develop step, skipping the steps after it, after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
 
 check("diagnosis runs on Opus while developers keep their agent's model", [...(modelsByRole.get("diagnose") ?? [])].join(",") === "opus" && !(modelsByRole.get("dev") ?? new Set()).has("opus"), [...modelsByRole].map(([role, models]) => `${role}:${[...models].join("/")}`).join(" "));
+const stoppedBeforeEdit = byId(permission.id);
+const edited = await orchestrator.updateTask(permission.id, { title: stoppedBeforeEdit.title, description: stoppedBeforeEdit.description, goal: { condition: "the migration file is valid SQL", rounds: 2 }, mode: stoppedBeforeEdit.mode, risk: stoppedBeforeEdit.risk, priority: stoppedBeforeEdit.priority, dependsOn: stoppedBeforeEdit.dependsOn, targetBranch: stoppedBeforeEdit.targetBranch, integrationBranch: null, parentId: null });
+check("a Stopped task's goal can be fixed and it keeps its finished steps", edited.stage === "failed" && edited.goal?.condition === "the migration file is valid SQL" && edited.devRunIds.length === stoppedBeforeEdit.devRunIds.length, `${edited.stage} goal=${edited.goal?.condition} devRuns=${edited.devRunIds.length}`);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

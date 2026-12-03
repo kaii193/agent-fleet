@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useState, type CSSProperties, type MouseEvent } from "react";
 import type { Project, Task } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
 import { featureHue, featureIdOf } from "../feature-tasks";
@@ -24,6 +24,7 @@ interface TaskListProps {
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
   onSelectTask: (taskId: string) => void;
   onDeleteTasks: (taskIds: readonly string[]) => Promise<void>;
+  onTaskContextMenu: (task: Task, event: MouseEvent) => void;
   now: Date;
 }
 
@@ -35,7 +36,7 @@ function formatWhen(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, onDeleteTasks, now }: TaskListProps) {
+export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, onDeleteTasks, onTaskContextMenu, now }: TaskListProps) {
   const [query, setQuery] = useState("");
   const [lane, setLane] = useState<LaneKey | typeof ALL | typeof ARCHIVED>(ALL);
   const archivedIds = new Set(splitArchived(tasks, tasks, now).archived.map((task) => task.id));
@@ -111,7 +112,7 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
               const isDeletable = DELETABLE_STAGES.has(task.stage);
               const pullRequest = task.landings.find((landing) => landing.prUrl);
               return (
-                <tr key={task.id} data-testid="task-list-row" data-task-id={task.id} className={selected.has(task.id) ? "selected" : undefined}>
+                <tr key={task.id} data-testid="task-list-row" data-task-id={task.id} className={selected.has(task.id) ? "selected" : undefined} onContextMenu={(event) => onTaskContextMenu(task, event)}>
                   <td className="check">
                     <input
                       type="checkbox"

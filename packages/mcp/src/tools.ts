@@ -264,9 +264,9 @@ export const TOOLS: readonly McpTool[] = [
   }),
   defineTool({
     name: "update_task",
-    title: "Fix a task in the backlog",
+    title: "Fix a task that has not run or has stopped",
     description:
-      "Change a task that is still in the backlog or was sent back as 'needs input' by the supervisor. Only the fields you pass change. A 'needs input' task goes back to the backlog to be checked again.",
+      "Change a task that is On hold, in the backlog, sent back as 'needs input' by the supervisor, or Stopped. Only the fields you pass change. A 'needs input' task goes back to the backlog to be checked again. A Stopped task keeps its finished steps; fix its goal or description here, then resume it with start_tasks.",
     input: z.object({
       task_id: z.string().min(1).describe("Task id or unique prefix."),
       title: z.string().min(1).max(200).optional(),

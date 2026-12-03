@@ -134,7 +134,7 @@ export interface WorkerSettings {
   maxParallelReviews: number;
 }
 
-export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed" | "fix-task-created";
+export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed" | "fix-task-created" | "needs-person";
 
 export interface WorkerActivity {
   at: string;

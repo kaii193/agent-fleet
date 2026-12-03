@@ -163,6 +163,11 @@ const orchestrator = await RunOrchestrator.create({
   now: () => new Date(),
   createId: () => `t${String(++idCounter).padStart(3, "0")}-0000-0000-0000-000000000000`,
   pullRequests: { source, intervalMinutes: 0, dataDir: WORK },
+  writeFixTask: async (context) =>
+    context.title === "Needs deploy change"
+      ? { canFix: false, blocker: "Phải sinh lại file trong deploy/, agent không được sửa ở đó.", title: "", description: "", goal: null }
+      : { canFix: true, blocker: null, title: `Fix ${context.failingChecks.join(", ")} on #${context.number}`, description: `Fix it. Log:
+${context.log}`, goal: null },
 });
 
 const byNumber = (reviews: readonly PullRequestReview[], number: number) => reviews.find((review) => review.number === number);
@@ -267,6 +272,14 @@ await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mod
 reviews = await settle();
 const conflictTask = orchestrator.listTasks().find((task) => task.fixesPullRequest?.url.endsWith("/12"));
 check("a pull request that conflicts with its base gets a task that merges the base in and resolves it", conflictTask?.fixesPullRequest?.mergeBase === "main" && conflictTask.fixesPullRequest.branch === "feat/old" && (byNumber(reviews, 12)?.reasons[0] ?? "").includes("resolving"), `${conflictTask?.title} · ${byNumber(reviews, 12)?.reasons[0]}`);
+openPullRequests = [pullRequest(13, "Needs deploy change", commitOn("deploy-red", "dr.txt"), { checks: "failing", failingChecks: ["build-sync"], headRef: "feat/dr" })];
+reviews = await settle();
+const unfixable = byNumber(reviews, 13);
+check(
+  "a failure the worker agent cannot fix under the rules goes to Needs you with the reason, and no fix task is created",
+  unfixable?.decision === "needs-human" && (unfixable.reasons[0] ?? "").includes("deploy/") && !orchestrator.listTasks().some((task) => task.fixesPullRequest?.url.endsWith("/13")) && orchestrator.listWorkerActivity("pr-reviewer").some((entry) => entry.kind === "needs-person" && entry.pullRequest?.endsWith("#13")),
+  JSON.stringify(unfixable?.reasons),
+);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

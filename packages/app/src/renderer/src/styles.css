@@ -3401,3 +3401,13 @@ button.skill-option:hover {
 tbody.is-expanded {
   background: color-mix(in srgb, var(--ink) 3%, transparent);
 }
+
+.date-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-range input {
+  padding: 6px 8px;
+}

@@ -119,12 +119,13 @@ const reviewSchema = z.object({
   mergedAt: z.string().nullable().default(null),
   fixTaskIds: z.array(z.string()).default([]),
   fixRequestedSha: z.string().nullable().default(null),
+  unfixableReason: z.string().nullable().default(null),
 });
 
 const activitySchema = z.array(
   z.object({
     at: z.string(),
-    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created"]),
+    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created", "needs-person"]),
     pullRequest: z.string().nullable(),
     url: z.string().nullable(),
     detail: z.string(),
@@ -152,8 +153,11 @@ export function decide(facts: Facts): { decision: PullRequestDecision; reasons: 
   }
   if (facts.checks === "failing") {
     const fixTaskCount = (facts.fixTaskIds ?? []).length;
-    const isWaitingForFix = facts.fixRequestedSha === facts.headSha && fixTaskCount > 0;
-    const fixing = isWaitingForFix ? ` · Agent Fleet fix task ${(facts.fixTaskIds ?? []).at(-1)?.slice(0, 8)} created` : fixTaskCount >= MAX_FIX_TASKS_PER_PULL_REQUEST ? ` · stopped after ${fixTaskCount} fix tasks` : "";
+    const isWaitingForFix = facts.fixRequestedSha === facts.headSha && fixTaskCount > 0 && !facts.unfixableReason;
+    const failing = `CI failing: ${facts.failingChecks.join(", ") || "a check failed"}`;
+    if (facts.unfixableReason && facts.fixRequestedSha === facts.headSha) return { decision: "needs-human", reasons: [`Agent Fleet cannot fix this on its own: ${facts.unfixableReason}`, failing] };
+    if (!isWaitingForFix && fixTaskCount >= MAX_FIX_TASKS_PER_PULL_REQUEST) return { decision: "needs-human", reasons: [`Agent Fleet tried ${fixTaskCount} fix tasks and CI still fails; a person must look at it`, failing] };
+    const fixing = isWaitingForFix ? ` · Agent Fleet fix task ${(facts.fixTaskIds ?? []).at(-1)?.slice(0, 8)} created` : "";
     return { decision: "blocked", reasons: [`CI failing: ${facts.failingChecks.join(", ") || "a check failed"}${fixing}`] };
   }
   if (facts.checks === "pending") return { decision: "waiting", reasons: ["CI is still running"] };
@@ -340,6 +344,7 @@ export class PullRequestReviewer {
       checkedAt: this.host.now().toISOString(),
       fixTaskIds: previous?.fixTaskIds ?? [],
       fixRequestedSha: previous?.fixRequestedSha ?? null,
+      unfixableReason: previous?.unfixableReason ?? null,
     });
   }
 
@@ -354,7 +359,13 @@ export class PullRequestReviewer {
       if (review.fixRequestedSha === review.headSha) continue;
       const fixTasks = this.host.fixTasksOf(review.url);
       if (fixTasks.some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
-      if (fixTasks.length >= MAX_FIX_TASKS_PER_PULL_REQUEST) continue;
+      if (fixTasks.length >= MAX_FIX_TASKS_PER_PULL_REQUEST) {
+        if (review.fixRequestedSha !== review.headSha) {
+          this.put({ ...review, fixRequestedSha: review.headSha });
+          this.record({ kind: "needs-person", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `CI still fails after ${fixTasks.length} fix tasks: ${review.failingChecks.join(", ")}` });
+        }
+        continue;
+      }
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
       if (!repository) continue;
       if (review.mergeable === "CONFLICTING") {
@@ -379,7 +390,12 @@ export class PullRequestReviewer {
             this.host.reportError(`The worker agent could not write the fix task for ${review.repository} #${review.number}; using the standard text`, error);
             return null;
           });
-        const branchNote = `This task runs on pull request #${review.number} (${review.url}): your worktree starts at the tip of \`${review.headRef}\`, and your fix is merged back into it, which re-runs CI on the pull request.`;
+        if (written && !written.canFix) {
+          this.put({ ...review, fixRequestedSha: review.headSha, unfixableReason: written.blocker ?? "the fix is outside what an agent may change" });
+          this.record({ kind: "needs-person", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: written.blocker ?? "cannot be fixed automatically" });
+          continue;
+        }
+        const branchNote = `This task runs on pull request #${review.number} (${review.url}): your worktree starts at the tip of \`${review.headRef}\`, and your fix is merged back into it, which re-runs CI on the pull request. Fix the root cause in the code. Do not change anything under deploy/ or .github/, do not add baselines, ignores or suppressions, and do not weaken or skip a check.`;
         const task = await this.host.createFixTask({
           projectId: review.projectId,
           url: review.url,
@@ -397,7 +413,7 @@ export class PullRequestReviewer {
             `The failure log, as data:\n<<<\n${log}\n>>>`,
           ].join("\n"),
         });
-        this.put({ ...review, fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixRequestedSha: review.headSha });
+        this.put({ ...review, fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixRequestedSha: review.headSha, unfixableReason: null });
         this.record({ kind: "fix-task-created", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Agent Fleet task ${task.id.slice(0, 8)}: ${task.title}` });
       } catch (error) {
         this.host.reportError(`Could not create a fix task for ${review.repository} #${review.number}`, error);

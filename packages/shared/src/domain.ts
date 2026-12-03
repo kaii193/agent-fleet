@@ -233,6 +233,7 @@ export interface PullRequestReview {
   mergedAt?: string | null;
   fixTaskIds?: string[];
   fixRequestedSha?: string | null;
+  unfixableReason?: string | null;
 }
 
 export interface SweepTaskNote {

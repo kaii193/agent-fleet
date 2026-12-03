@@ -34,7 +34,7 @@ import { useConfirm } from "./components/ConfirmDialog";
 import { buildTaskMenu } from "./task-menu";
 import { PullRequestsView } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
-import { filterByTime, TIME_RANGE_LABELS, type TimeRange } from "./task-time";
+import { filterByTime, TIME_RANGE_LABELS, toDateInput, type CustomRange, type TimeRange } from "./task-time";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
@@ -42,6 +42,8 @@ const ALL_FEATURES = "all";
 const STANDALONE_TASKS = "standalone";
 const FEATURE_FILTER_KEY = "agent-fleet.feature-filter";
 const TIME_RANGE_KEY = "agent-fleet.time-range";
+const CUSTOM_FROM_KEY = "agent-fleet.time-from";
+const CUSTOM_TO_KEY = "agent-fleet.time-to";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
@@ -120,6 +122,14 @@ export function App() {
   }, [state.filter, state.projects, state.workspaces]);
   useEffect(() => saveItem(FEATURE_FILTER_KEY, featureFilterValue), [featureFilterValue]);
   useEffect(() => saveItem(TIME_RANGE_KEY, timeRange), [timeRange]);
+  const [customRange, setCustomRange] = useState<CustomRange>(() => {
+    const today = toDateInput(new Date());
+    return { from: readSavedText(CUSTOM_FROM_KEY, (value): value is string => /^\d{4}-\d{2}-\d{2}$/.test(value), today), to: readSavedText(CUSTOM_TO_KEY, (value): value is string => /^\d{4}-\d{2}-\d{2}$/.test(value), today) };
+  });
+  useEffect(() => {
+    saveItem(CUSTOM_FROM_KEY, customRange.from);
+    saveItem(CUSTOM_TO_KEY, customRange.to);
+  }, [customRange]);
   const [isNewRunOpen, setIsNewRunOpen] = useState(false);
   const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
@@ -131,6 +141,8 @@ export function App() {
   }, []);
 
   const tasksRef = useRef(state.tasks);
+  const pullRequestReviewsRef = useRef(state.pullRequestReviews);
+  pullRequestReviewsRef.current = state.pullRequestReviews;
   tasksRef.current = state.tasks;
 
   const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
@@ -138,6 +150,13 @@ export function App() {
   useEffect(() => {
     const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
     const unsubscribeNotifications = window.agentFleet.onNotification((notification) => {
+      if (notification.notification === "pull-request-reviews-updated" && "Notification" in window) {
+        for (const review of notification.reviews) {
+          const before = pullRequestReviewsRef.current.find((candidate) => candidate.id === review.id);
+          if (review.decision !== "needs-human" || before?.decision === "needs-human") continue;
+          new Notification(`PR cần bạn: ${review.repository} #${review.number}`, { body: review.reasons[0] ?? review.title });
+        }
+      }
       if (notification.notification === "task-updated") {
         const alert = alertFor(tasksRef.current.find((task) => task.id === notification.task.id), notification.task);
         if (alert && "Notification" in window) new Notification(alert.title, { body: alert.body });
@@ -446,7 +465,7 @@ export function App() {
       : visibleTasks.some((task) => task.id === featureFilterValue && task.integrationBranch)
         ? { kind: "feature", id: featureFilterValue }
         : { kind: "all" };
-  const filteredTasks = filterByTime(filterByFeature(visibleTasks, featureFilter), state.runs, timeRange, now);
+  const filteredTasks = filterByTime(filterByFeature(visibleTasks, featureFilter), state.runs, timeRange, now, customRange);
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
@@ -577,6 +596,13 @@ export function App() {
                     </option>
                   ))}
                 </select>
+                {timeRange === "custom" && (
+                  <span className="date-range" data-testid="date-range">
+                    <input type="date" aria-label="From" value={customRange.from} max={customRange.to} onChange={(event) => setCustomRange({ ...customRange, from: event.target.value })} />
+                    <span className="muted">→</span>
+                    <input type="date" aria-label="To" value={customRange.to} min={customRange.from} onChange={(event) => setCustomRange({ ...customRange, to: event.target.value })} />
+                  </span>
+                )}
                 </div>
                 {taskLayout === "board" && (
                   <FeatureStrip

@@ -11,7 +11,8 @@ const SYSTEM_PROMPT = [
   "Title: what will be true afterwards, under 80 characters.",
   "Description: one to three sentences on the end state; the constraints (change nothing under deploy/ or .github/, add no baseline, ignore or suppression, never weaken or skip a check); a 'Done when' list with one line per finding, naming its file and line, plus one 'must not break' line; then only the log lines that matter.",
   "Goal: the proof the developer can give in its session, using only the developer's allowed commands listed below and by reading files, with unit tests it writes for its change and the summary lines of those commands. Never ask for exit codes, git or a diff, the full output, a tool that is not in the allowed commands, or a real environment. When no allowed command can prove the fix, set goal to null: the pull request's CI checks it after the push.",
-  'Reply with JSON only: {"title": string, "description": string, "goal": string | null}. Write it in English.',
+  "First decide whether a developer agent can fix it at all under those rules. It cannot when the fix needs a change under deploy/ or .github/, a regenerated baseline or generated file kept under deploy/, a secret or credential, a change to a server or another repository, or a person's decision. Then set canFix to false and say in blocker, in one or two short Vietnamese sentences, why and exactly what a person must do; title, description and goal may then be empty strings and null.",
+  'Reply with JSON only: {"canFix": boolean, "blocker": string | null, "title": string, "description": string, "goal": string | null}. Write title, description and goal in English.',
 ].join("\n");
 
 export class FixTaskWriterError extends Error {
@@ -31,6 +32,8 @@ export interface FixTaskContext {
 }
 
 export interface WrittenFixTask {
+  canFix: boolean;
+  blocker: string | null;
   title: string;
   description: string;
   goal: string | null;
@@ -38,7 +41,10 @@ export interface WrittenFixTask {
 
 export type FixTaskWriter = (context: FixTaskContext) => Promise<WrittenFixTask>;
 
-const writtenSchema = z.object({ title: z.string().min(1).max(200), description: z.string().min(1), goal: z.string().min(1).nullable() });
+const writtenSchema = z
+  .object({ canFix: z.boolean().default(true), blocker: z.string().nullable().default(null), title: z.string().max(200), description: z.string(), goal: z.string().nullable() })
+  .refine((written) => !written.canFix || (written.title.length > 0 && written.description.length > 0), "a fixable task needs a title and a description")
+  .refine((written) => written.canFix || Boolean(written.blocker), "an unfixable failure needs a blocker");
 
 export function createFixTaskWriter(claudeExecutable: string): FixTaskWriter {
   return (context) =>

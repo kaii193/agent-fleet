@@ -268,3 +268,22 @@ PASS a pull request that conflicts with its base gets a task that merges the bas
 26/26 checks passed
 ```
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 20/20, epic-check 25/25.
+
+## 0.1.26: say when a pull request cannot be fixed, and a custom date range
+
+The person: a pull request the worker cannot fix must be reported. Their example is gf-assistant-server#47. After the conflict was resolved, `deploy/migration/build-sync.spec.mjs` failed with "con 4 migration chua sync". Fixing that means regenerating files under `deploy/`, which fix tasks must not touch.
+
+- The fix-task writer first decides `canFix`. When the fix needs `deploy/` or `.github/`, a regenerated baseline or generated file under `deploy/`, a secret, a server or another repository, or a person's decision, it returns `canFix: false` with a short Vietnamese blocker. The worker then creates no task and sets the pull request to **Needs you** with that reason.
+- After 3 fix tasks with CI still failing, the pull request also goes to **Needs you**.
+- Both cases add a "Needs you" entry to the activity log. The app shows a Windows notification "PR cần bạn: <repo> #n" with the reason when a pull request newly needs the person.
+- Every written fix task now ends with the fixed rules (no `deploy/` or `.github/` changes, no baselines or suppressions), whatever the writer produced.
+- The time filter has **Active between…** with From and To dates. A task matches when any of its activity times falls within those days. The dates are remembered across reloads.
+
+```
+PASS a failure the worker agent cannot fix under the rules goes to Needs you with the reason, and no fix task is created
+27/27 checks passed
+custom 12/02..12/02 -> dec2-only,dec2-and-today
+custom 11/01..11/30 -> nov
+list rows: any time 22 | 12/02 only 17   (built app, live daemon)
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

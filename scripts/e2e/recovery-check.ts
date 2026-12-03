@@ -22,6 +22,7 @@ const TOOL_COMMAND = "node remove-file.mjs";
 const REVIEW_SUMMARY = "Thay đổi ổn, không cần sửa.";
 const ENVIRONMENT_SUMMARY = "Máy chưa bật database nên chưa chạy được kiểm tra; bật database rồi chạy lại.";
 const REOPEN_NOTE = "The database check still fails on CI; add the missing fix.";
+const SECRET = "sk-e2e-secret-0123456789abcdef";
 process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -39,13 +40,14 @@ git(WORK, "init", "-q", "--bare", "-b", "main", BARE);
 const seed = join(WORK, "seed");
 mkdirSync(seed);
 git(seed, "init", "-q", "-b", "main");
-writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
+writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n.env\n");
 writeFileSync(join(seed, "shared.txt"), "base\n");
 git(seed, "add", "-A");
 git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
 git(seed, "remote", "add", "origin", BARE);
 git(seed, "push", "-q", "origin", "main", "main:dev");
 git(WORK, "clone", "-q", BARE, REPO);
+writeFileSync(join(REPO, ".env"), `# local keys\nAPI_KEY="${SECRET}"\nPORT=8080\n`);
 
 const agents: AgentProfile[] = [
   { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: [CHECK_COMMAND, TOOL_COMMAND] },
@@ -64,6 +66,7 @@ const goalPrompts: string[] = [];
 const modelsByRole = new Map<string, Set<string>>();
 const runsSeen: Array<{ role: string; title: string; isRecovery: boolean }> = [];
 const reopenSeen = { devStartedOnPullRequest: false, devSawNote: false, reviewSawNote: false };
+let sawLinkedEnv = false;
 let idCounter = 0;
 
 function instructionsOf(input: StartClaudeRunInput): string {
@@ -141,6 +144,10 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     const resultText = act(role, title, text, worktree);
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
+    if (role === "dev" && title === "Code bug" && existsSync(join(worktree, ".env"))) {
+      sawLinkedEnv = true;
+      input.onEvent({ kind: "assistant-text", text: `The test printed the environment: ${readFileSync(join(worktree, ".env"), "utf8")}` });
+    }
     if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: fake" });
     input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText });
     finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
@@ -152,7 +159,7 @@ const orchestrator = await RunOrchestrator.create({
   store: {
     load: async () => ({
       workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
-      repositorySettings: [{ projectId: "p1", linkPaths: [], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash" }],
+      repositorySettings: [{ projectId: "p1", linkPaths: [".env"], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash" }],
     }),
     save: async () => undefined,
   },
@@ -306,6 +313,14 @@ check(
     readLedger().length === pullRequestCount &&
     runsSeen.filter((run) => run.title === "Needs environment before review" && run.role === "review").length === reviewsBeforeReopen + 1,
   `${afterReopen.stage} branch=${pullRequestBranch} files=${branchFiles.join(",")} landings=${afterReopen.landings.map((landing) => `${landing.prUrl ?? landing.branch}:${landing.state}`).join(",")} prs=${pullRequestCount}->${readLedger().length}`,
+);
+const loggedText = JSON.stringify([...events.values()]);
+const codeBugBody = readFileSync(join(WORK, "tasks", codeBug.id, "pr-body.md"), "utf8");
+const committedEnv = orchestrator.listTasks().flatMap((task) => task.landings).filter((landing) => landing.prUrl).some((landing) => git(REPO, "ls-tree", "--name-only", `origin/${landing.branch}`).split("\n").includes(".env"));
+check(
+  "a linked .env reaches the worktree, but its values never reach the run log, the pull request or git",
+  sawLinkedEnv && !loggedText.includes(SECRET) && loggedText.includes("[redacted]") && !codeBugBody.includes(SECRET) && !committedEnv,
+  `sawEnv=${sawLinkedEnv} inLog=${loggedText.includes(SECRET)} masked=${loggedText.includes("[redacted]")} inBody=${codeBugBody.includes(SECRET)} committed=${committedEnv}`,
 );
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);

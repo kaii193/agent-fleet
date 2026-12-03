@@ -64,6 +64,7 @@ export interface NewTask extends TaskDraft {
 
 export interface TaskHost {
   requireProject(projectId: string): Project;
+  maskSecrets(text: string): string;
   requireAgent(agentId: string): AgentProfile;
   supervisorAgent(): AgentProfile | undefined;
   workflowFor(task: Task, risk: TaskRisk): Workflow;
@@ -974,7 +975,7 @@ export class TaskCoordinator {
 
   private async finishReview(taskId: string): Promise<void> {
     const reviewPath = join(this.taskDirectory(taskId), REVIEW_FILE);
-    const review = await readOptional(reviewPath);
+    const review = await this.readMasked(reviewPath);
     const reviewVerdict = review ? readReviewVerdict(review) : null;
     const reviewSummary = review ? (SUMMARY_PATTERN.exec(review)?.[1]?.trim() ?? null) : null;
     this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict, reviewSummary: reviewSummary || null });
@@ -1086,7 +1087,7 @@ export class TaskCoordinator {
     if (!recovery || recovery.runId !== run.id) return;
     await this.host.removeRunWorktree(run.id);
     const diagnosisPath = join(this.taskDirectory(taskId), DIAGNOSIS_FILE);
-    const report = (await readOptional(diagnosisPath)) ?? "";
+    const report = (await this.readMasked(diagnosisPath)) ?? "";
     const diagnosis = (DIAGNOSIS_PATTERN.exec(report)?.[1]?.toLowerCase() ?? null) as FailureKind | null;
     const needed = NEEDED_PATTERN.exec(report)?.[1]?.trim() ?? "";
     const summary = summarizeDiagnosis(report);
@@ -1232,7 +1233,7 @@ export class TaskCoordinator {
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
     const passed = task.passedSteps.length > 0 ? `## Passed by a person\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet after a person passed the steps listed above; check them before merging." : "Opened by Agent Fleet after the goal was met and the review was clear.";
-    return `${header}${subTasks}${passed}${proof}\n---\n${ending} Testing: see the checks above.\n`;
+    return this.host.maskSecrets(`${header}${subTasks}${passed}${proof}\n---\n${ending} Testing: see the checks above.\n`);
   }
 
   private async finishLanding(taskId: string): Promise<void> {
@@ -1275,10 +1276,15 @@ export class TaskCoordinator {
     for (const runId of helperRunIds) await this.host.removeRunWorktree(runId);
   }
 
+  private async readMasked(path: string): Promise<string | null> {
+    const content = await readOptional(path);
+    return content === null ? null : this.host.maskSecrets(content);
+  }
+
   private async readDocument(path: string | null): Promise<TaskDocument | null> {
     if (!path) return null;
     const content = await readOptional(path);
-    return content === null ? null : { path, content };
+    return content === null ? null : { path, content: this.host.maskSecrets(content) };
   }
 
   private taskDirectory(taskId: string): string {

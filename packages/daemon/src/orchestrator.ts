@@ -40,6 +40,7 @@ import { describeRunActivity } from "./run-activity.ts";
 import { readGoalVerdict, type GoalVerdict } from "./goal-verdict.ts";
 import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
+import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
@@ -248,6 +249,7 @@ export class RunOrchestrator {
   private teamFile: TeamFileStatus = { path: null, loadedAt: null, error: null };
   private teamFileHash: string | null = null;
   private repositorySettings = new Map<string, RepositorySettings>();
+  private readonly secrets = new SecretMask();
   private riskWorkflows: RiskWorkflows = {};
   private pumping: Promise<void> = Promise.resolve();
   private latestSweep: SweepReport | null = null;
@@ -545,6 +547,7 @@ export class RunOrchestrator {
       const resolved = resolveTeamFile(text, path, this.projects);
       await this.team.replaceAll(resolved, new Set(this.projects.map((project) => project.id)));
       this.repositorySettings = new Map(resolved.repositories.map((settings) => [settings.projectId, settings]));
+      await this.refreshSecrets().catch((error: unknown) => this.deps.reportError("Could not read the linked .env files to mask their values; runs read them again before they start", error));
       this.riskWorkflows = resolved.riskWorkflows;
       for (const entry of resolved.workspaces) {
         await this.team.assertSkillsInstalled(entry.sharedSkills);
@@ -903,6 +906,7 @@ export class RunOrchestrator {
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
+      maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
@@ -1543,6 +1547,7 @@ export class RunOrchestrator {
         throw error;
       }
     }
+    await this.refreshSecrets();
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
@@ -1566,7 +1571,16 @@ export class RunOrchestrator {
     await this.finishRun(runId, await active.handle.finished);
   }
 
-  private recordEvent(runId: string, event: RunEvent): void {
+  private async refreshSecrets(): Promise<void> {
+    const values: string[] = [];
+    for (const project of this.projects) {
+      values.push(...(await readLinkedEnvValues(project.repoPath, this.repositorySettings.get(project.id)?.linkPaths ?? [])));
+    }
+    this.secrets.replace(values);
+  }
+
+  private recordEvent(runId: string, rawEvent: RunEvent): void {
+    const event = this.secrets.maskStrings(rawEvent);
     this.deps.runLog.append(runId, event);
     const activeRun = this.activeRuns.get(runId);
     if (activeRun) activeRun.lastEventAt = this.deps.now().getTime();

@@ -7,6 +7,8 @@ export type {
   MergeMethod,
   Project,
   PullRequestChecks,
+  PullRequestDecision,
+  PullRequestReview,
   RepositorySettings,
   ReviewVerdict,
   Run,

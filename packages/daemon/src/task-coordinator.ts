@@ -1110,7 +1110,7 @@ export class TaskCoordinator {
             this.host.reportError(`Checking ${landing.prUrl} failed`, error);
             return "OPEN" as const;
           });
-          return state === "OPEN" ? landing : { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null };
+          return state === "OPEN" ? landing : { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString() };
         }),
       );
       this.update(task.id, { landings });
@@ -1133,7 +1133,8 @@ export class TaskCoordinator {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
       const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" });
-      landings.push({ projectId: run.projectId, branch, ...outcome });
+      const at = this.host.now().toISOString();
+      landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at });
     }
     this.update(taskId, { stage: "landing", landings });
     await this.host.persist();

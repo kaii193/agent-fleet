@@ -2,7 +2,7 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "stopped
 
 export type RunMergeState = "waiting" | "resolving" | "merged" | "needs-you";
 
-export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve" | "supervise" | "diagnose";
+export type RunRole = "adhoc" | "plan" | "dev" | "review" | "resolve" | "supervise" | "diagnose" | "pr-review";
 
 export type TaskStage =
   | "on-hold"
@@ -178,6 +178,8 @@ export interface TaskLanding {
   autoMerge: boolean;
   state: "local" | "open" | "merged" | "closed";
   note: string | null;
+  openedAt?: string | null;
+  settledAt?: string | null;
 }
 
 export interface StorageUsage {
@@ -199,6 +201,35 @@ export interface StorageClearResult {
 }
 
 export type PullRequestChecks = "passing" | "failing" | "pending" | "none";
+
+export type PullRequestDecision = "waiting" | "reviewing" | "blocked" | "needs-human" | "would-merge" | "skipped";
+
+export interface PullRequestReview {
+  id: string;
+  projectId: string;
+  repository: string;
+  number: number;
+  title: string;
+  url: string;
+  baseRef: string;
+  headRef: string;
+  headSha: string;
+  isDraft: boolean;
+  labels: string[];
+  checks: PullRequestChecks;
+  failingChecks: string[];
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  protectedPaths: string[];
+  reviewedSha: string | null;
+  reviewRunId: string | null;
+  reviewVerdict: ReviewVerdict | null;
+  reviewSummary: string | null;
+  reviewPath: string | null;
+  reviewError: string | null;
+  decision: PullRequestDecision;
+  reasons: string[];
+  checkedAt: string;
+}
 
 export interface SweepTaskNote {
   taskId: string;

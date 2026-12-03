@@ -1,0 +1,92 @@
+# PR Reviewer, phase 1 (shadow mode) and the PRs tab
+
+**Status:** DONE for phase 1. Nothing is written to GitHub yet.
+
+## Goal
+
+A reviewer for the person's own pull requests, separate from Agent Fleet's task flow, which ends at opening a PR. In phase 1 it only says what it would do: merge, block, or hand to a person. The person checks its judgement before it may act.
+
+Decisions by the person:
+- Squash merge, into the PR's own base branch.
+- Only the person's own PRs, which includes the PRs Agent Fleet opens.
+- No branch protection for now.
+- PR size is not a rule.
+
+The same change adds a PRs tab: "what finished today, and which PRs wait for me". On the board, the feature strip now shows only features still in progress.
+
+Not in scope for phase 1: merging, commenting, labelling, opening issues, reproducing CI failures, and an automatic fix loop for fleet PRs.
+
+## Success criteria
+
+- C1 Every `AGENT_FLEET_PR_REVIEW_MINUTES` (default 5; 0 turns it off), the open pull requests of the `gh` user are listed for every registered repository. No model runs when nothing changed.
+- C2 Rules that need no model:
+  - a draft, or a PR labelled `wip` or `do-not-merge`, is skipped;
+  - a conflict, or failing CI (named), blocks;
+  - pending CI, or a mergeable state GitHub has not worked out yet, waits;
+  - a PR touching `deploy/`, `.github/`, migrations, `openapi.yaml`, `ERD.md`, or auth/payments needs a person;
+  - a PR on which no CI ran needs a person.
+- C3 When CI passes or there is none, the reviewer agent reviews each head commit once:
+  - Sonnet, `gf-review-diff`;
+  - a worktree at the PR head, with no `pnpm install`;
+  - the PR description passed as data.
+  It writes a report with a `Summary:` line and a verdict. A new commit is reviewed again. At most one review runs at a time.
+- C4 Nothing is written to GitHub, the review worktree is removed, and nothing is gathered into the local repository.
+- C5 A PRs tab lists the open PRs with CI, decision, reasons and summary, and the PRs merged or closed in the last 7 days. A "today" line counts finished tasks, opened PRs and merges. There are "Review again" and "Check PRs now" buttons.
+
+## Changes
+
+- `pr-reviewer.ts`: the rules (`decide`, `protectedAreasOf`), state in `pr-reviews.json`, and review runs.
+- `pr-source.ts`: `gh pr list --author @me`, `gh pr diff`, and `git fetch origin pull/N/head` (under the repository lock). For a PR whose mergeable state GitHub has not worked out yet, it asks `gh pr view` once.
+- Orchestrator:
+  - a `pr-review` run role (read tools, `Write`, `Skill`);
+  - the worktree is built at the head commit, with no setup commands;
+  - the finished run goes to the reviewer and is never gathered;
+  - `listPullRequestReviews` and `reviewPullRequestsNow`.
+- Task landings record `openedAt` and `settledAt`, so "today" and "merged" have real times.
+- App:
+  - a PRs tab (`PullRequestsView`), with a live update through the `pull-request-reviews-updated` notification;
+  - the "PR review" run label;
+  - the feature strip hides features that are done.
+
+## Result
+
+C1–C4 (`node scripts/e2e/pr-review-check.ts`: real git; fake GitHub source and fake Claude):
+```
+PASS a draft is skipped without a review — #6:blocked #5:needs-human #4:would-merge #3:waiting #2:blocked #1:skipped
+PASS failing CI blocks and names the check, without a review
+PASS pending CI waits without a review
+PASS a clean pull request with a clear review would be squash-merged — ["Would squash-merge into main"]
+PASS a pull request touching deploy/ needs a person even when the review is clear — ["Touches deploy/"]
+PASS a blocking review blocks with its plain summary — ["Review: Có lỗi crash khi input rỗng."]
+PASS the review runs in a worktree at the pull request's head commit, on the reviewer's model — …"model":"sonnet"…
+PASS an unchanged commit is not reviewed again — 3 -> 3
+PASS a new commit is reviewed again — 4 0001edce484ef18be96f26eb02a6b57a215866d4
+PASS a pull request that is no longer open drops out
+PASS review worktrees are removed and nothing is gathered into the repository — worktrees=0
+PASS shadow mode only reads from GitHub — list,fetch,diff
+PASS the review state is saved to pr-reviews.json
+13/13 checks passed
+```
+
+The "nothing is gathered" half of that check is weak: the fake reviewer writes no change into the worktree, so a gather would move nothing either way.
+
+The real `gh` source was run read-only against the person's repositories, with the rules applied and no model call:
+```
+mvp#1404 base=main ci=passing mergeable=MERGEABLE files=2 protected=[] -> reviewing
+mvp#1403 base=main ci=passing mergeable=MERGEABLE files=7 protected=[] -> reviewing   (UNKNOWN before the gh pr view refresh)
+gf-assistant-server#48 base=dev ci=failing(3 · Quét bảo mật) -> blocked: CI failing: 3 · Quét bảo mật
+gf-assistant-server#47 base=dev ci=failing(3 · Quét bảo mật) protected=[database migrations] -> blocked
+gofind-method: no open PRs of yours
+gofind-brd#12 base=main ci=none -> reviewing
+```
+
+Gates:
+```
+typecheck: 0 errors
+lint 0
+      Tests  138 passed (138)
+recovery-check 19/19 checks passed
+epic-check 25/25 checks passed
+```
+
+C5: type-checked; checked in the running app after installing (see the hand-over).

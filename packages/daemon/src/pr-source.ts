@@ -1,0 +1,92 @@
+import { execFile } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import { z } from "zod";
+import { runGit } from "./git.ts";
+import type { MergeableState, OpenPullRequest, PullRequestSource } from "./pr-reviewer.ts";
+import { summarizeChecks } from "./task-sweep.ts";
+
+const GH_TIMEOUT_MS = 120_000;
+const MAX_LISTED = 50;
+const LIST_FIELDS = "number,title,url,body,headRefName,headRefOid,baseRefName,isDraft,labels,mergeable,statusCheckRollup,files";
+const FAILING_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
+const MERGEABLE_STATES: Record<string, MergeableState> = { MERGEABLE: "MERGEABLE", CONFLICTING: "CONFLICTING" };
+
+export class PullRequestSourceError extends Error {
+  override name = "PullRequestSourceError";
+}
+
+const checkSchema = z
+  .object({ name: z.string().nullish(), context: z.string().nullish(), status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() })
+  .loose();
+const listSchema = z.array(
+  z.object({
+    number: z.number().int(),
+    title: z.string(),
+    url: z.string(),
+    body: z.string().nullish(),
+    headRefName: z.string(),
+    headRefOid: z.string(),
+    baseRefName: z.string(),
+    isDraft: z.boolean(),
+    labels: z.array(z.object({ name: z.string() }).loose()).nullish(),
+    mergeable: z.string().nullish(),
+    statusCheckRollup: z.array(checkSchema).nullish(),
+    files: z.array(z.object({ path: z.string() }).loose()).nullish(),
+  }),
+);
+
+function ghCommand(): { file: string; prefix: string[] } {
+  const configured = process.env.AGENT_FLEET_GH;
+  if (configured && /\.(mjs|js)$/.test(configured)) return { file: process.execPath, prefix: [configured] };
+  return { file: configured ?? "gh", prefix: [] };
+}
+
+function runGh(args: readonly string[], cwd: string): Promise<string> {
+  const { file, prefix } = ghCommand();
+  return new Promise((resolve, reject) => {
+    execFile(file, [...prefix, ...args], { cwd, timeout: GH_TIMEOUT_MS, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) {
+        reject(new PullRequestSourceError(`gh ${args.slice(0, 2).join(" ")} failed in ${cwd}: ${(stderr || error.message).trim().slice(0, 400)}`));
+        return;
+      }
+      resolve(stdout);
+    });
+  });
+}
+
+export const ghPullRequestSource: PullRequestSource = {
+  async listMine(repoPath) {
+    const output = await runGh(["pr", "list", "--author", "@me", "--state", "open", "--limit", String(MAX_LISTED), "--json", LIST_FIELDS], repoPath);
+    const parsed = listSchema.safeParse(JSON.parse(output));
+    if (!parsed.success) throw new PullRequestSourceError(`Unexpected gh pr list output in ${repoPath}: ${parsed.error.message}`);
+    for (const entry of parsed.data) {
+      if (entry.mergeable === "MERGEABLE" || entry.mergeable === "CONFLICTING") continue;
+      entry.mergeable = (await runGh(["pr", "view", String(entry.number), "--json", "mergeable", "--jq", ".mergeable"], repoPath)).trim();
+    }
+    return parsed.data.map(
+      (entry): OpenPullRequest => ({
+        number: entry.number,
+        title: entry.title,
+        url: entry.url,
+        body: entry.body ?? "",
+        headRef: entry.headRefName,
+        headSha: entry.headRefOid,
+        baseRef: entry.baseRefName,
+        isDraft: entry.isDraft,
+        labels: (entry.labels ?? []).map((label) => label.name),
+        mergeable: MERGEABLE_STATES[entry.mergeable ?? ""] ?? "UNKNOWN",
+        checks: summarizeChecks(entry.statusCheckRollup ?? []),
+        failingChecks: (entry.statusCheckRollup ?? [])
+          .filter((check) => FAILING_CONCLUSIONS.has(check.conclusion ?? "") || FAILING_CONCLUSIONS.has(check.state ?? ""))
+          .map((check) => check.name ?? check.context ?? "unnamed check"),
+        files: (entry.files ?? []).map((file) => file.path),
+      }),
+    );
+  },
+  async writeDiff(repoPath, number, path) {
+    await writeFile(path, await runGh(["pr", "diff", String(number)], repoPath), "utf8");
+  },
+  async fetchHead(repoPath, number) {
+    await runGit(["fetch", "-q", "origin", `+pull/${number}/head:refs/agent-fleet/pr-${number}`], repoPath);
+  },
+};

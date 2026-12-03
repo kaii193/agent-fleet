@@ -1,4 +1,4 @@
-import type { AgentProfile, IssueSource, Project, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
+import type { AgentProfile, IssueSource, Project, PullRequestReview, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -66,6 +66,8 @@ export interface DaemonMethods {
   approveTask: { params: { taskId: string }; result: Task };
   passTask: { params: { taskId: string }; result: Task };
   archiveTasks: { params: { taskIds: string[] }; result: Task[] };
+  listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
+  reviewPullRequestsNow: { params: { id?: string }; result: PullRequestReview[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
@@ -146,6 +148,8 @@ export const DAEMON_METHOD_NAMES = [
   "approveTask",
   "passTask",
   "archiveTasks",
+  "listPullRequestReviews",
+  "reviewPullRequestsNow",
   "unarchiveTasks",
   "rejectTask",
   "requestTaskChanges",
@@ -191,7 +195,8 @@ export type DaemonNotification =
   | { notification: "run-updated"; run: Run }
   | { notification: "run-event"; runId: string; event: RunEvent }
   | { notification: "task-updated"; task: Task }
-  | { notification: "task-deleted"; taskId: string; runIds: string[] };
+  | { notification: "task-deleted"; taskId: string; runIds: string[] }
+  | { notification: "pull-request-reviews-updated"; reviews: PullRequestReview[] };
 
 export type DaemonMessage = DaemonResponse | DaemonNotification;
 

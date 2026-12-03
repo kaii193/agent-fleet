@@ -1,0 +1,173 @@
+import type { Project, PullRequestDecision, PullRequestReview, Task, TaskLanding } from "@agent-fleet/shared";
+
+interface PullRequestsViewProps {
+  tasks: readonly Task[];
+  projects: readonly Project[];
+  reviews: readonly PullRequestReview[];
+  now: Date;
+  onOpenTask: (taskId: string) => void;
+  onReviewAgain: (id: string) => void;
+  onCheckNow: () => void;
+}
+
+interface DeliveryRow {
+  key: string;
+  url: string;
+  number: string;
+  title: string;
+  repository: string;
+  task: Task | null;
+  landing: TaskLanding | null;
+  review: PullRequestReview | null;
+  state: "open" | "merged" | "closed";
+  openedAt: string | null;
+  settledAt: string | null;
+}
+
+const DECISION_LABELS: Record<PullRequestDecision, string> = {
+  waiting: "Waiting for CI",
+  reviewing: "Being reviewed",
+  blocked: "Blocked",
+  "needs-human": "Needs you",
+  "would-merge": "Would merge",
+  skipped: "Skipped",
+};
+const RECENT_DAYS = 7;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+function isSameDay(iso: string | null, now: Date): boolean {
+  if (!iso) return false;
+  const date = new Date(iso);
+  return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+}
+
+function formatWhen(iso: string | null, now: Date): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return isSameDay(iso, now) ? `today ${time}` : `${date.toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${time}`;
+}
+
+function buildRows(tasks: readonly Task[], projects: readonly Project[], reviews: readonly PullRequestReview[]): DeliveryRow[] {
+  const reviewByUrl = new Map(reviews.map((review) => [review.url, review]));
+  const repositoryOf = (projectId: string) => projects.find((project) => project.id === projectId)?.repoPath.split(/[\\/]/).pop() ?? "unknown";
+  const rows: DeliveryRow[] = [];
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    for (const landing of task.landings) {
+      if (!landing.prUrl || landing.state === "local") continue;
+      seen.add(landing.prUrl);
+      rows.push({
+        key: `${task.id}:${landing.prUrl}`,
+        url: landing.prUrl,
+        number: landing.prUrl.split("/").pop() ?? "",
+        title: task.title,
+        repository: repositoryOf(landing.projectId),
+        task,
+        landing,
+        review: reviewByUrl.get(landing.prUrl) ?? null,
+        state: landing.state,
+        openedAt: landing.openedAt ?? null,
+        settledAt: landing.settledAt ?? null,
+      });
+    }
+  }
+  for (const review of reviews) {
+    if (seen.has(review.url)) continue;
+    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, state: "open", openedAt: null, settledAt: null });
+  }
+  return rows;
+}
+
+function DeliveryItem({ row, now, onOpenTask, onReviewAgain }: { row: DeliveryRow; now: Date; onOpenTask: (taskId: string) => void; onReviewAgain: (id: string) => void }) {
+  const kind = row.task ? (row.task.integrationBranch ? "Feature" : "Task") : "Your PR";
+  const when = row.state === "open" ? formatWhen(row.openedAt, now) : formatWhen(row.settledAt, now);
+  return (
+    <li className={`delivery-row state-${row.state}`} data-testid="delivery-row">
+      <div className="delivery-main">
+        <span className={`delivery-kind kind-${kind.toLowerCase().replace(" ", "-")}`}>{kind}</span>
+        {row.task ? (
+          <button type="button" className="link-button delivery-title" onClick={() => row.task && onOpenTask(row.task.id)}>
+            {row.title}
+          </button>
+        ) : (
+          <span className="delivery-title">{row.title}</span>
+        )}
+        <span className="delivery-meta">
+          <span className="mono">{row.repository}</span>
+          {row.review && <span> → {row.review.baseRef}</span>}
+          {when && <span> · {row.state === "open" ? "opened" : row.state} {when}</span>}
+        </span>
+      </div>
+      <div className="delivery-side">
+        {row.review && row.state === "open" && (
+          <>
+            <span className={`chip checks-${row.review.checks}`}>CI {row.review.checks}</span>
+            <span className={`chip decision-${row.review.decision}`} title={row.review.reasons.join("\n")}>
+              {DECISION_LABELS[row.review.decision]}
+            </span>
+          </>
+        )}
+        <a className={`pr-chip pr-${row.state}`} href={row.url} target="_blank" rel="noreferrer">
+          PR #{row.number} ↗
+        </a>
+      </div>
+      {row.review && row.state === "open" && (row.review.reviewSummary || row.review.reasons.length > 0) && (
+        <p className="delivery-note">
+          {row.review.reviewSummary ?? row.review.reasons.join(" · ")}
+          {(row.review.decision === "blocked" || row.review.decision === "would-merge" || row.review.decision === "needs-human") && (
+            <button type="button" className="ghost" onClick={() => row.review && onReviewAgain(row.review.id)}>
+              Review again
+            </button>
+          )}
+        </p>
+      )}
+    </li>
+  );
+}
+
+export function PullRequestsView({ tasks, projects, reviews, now, onOpenTask, onReviewAgain, onCheckNow }: PullRequestsViewProps) {
+  const rows = buildRows(tasks, projects, reviews);
+  const recentCutoff = now.getTime() - RECENT_DAYS * MS_PER_DAY;
+  const waiting = rows.filter((row) => row.state === "open").sort((left, right) => (right.openedAt ?? "").localeCompare(left.openedAt ?? ""));
+  const settled = rows
+    .filter((row) => row.state !== "open" && Date.parse(row.settledAt ?? row.task?.updatedAt ?? "") >= recentCutoff)
+    .sort((left, right) => (right.settledAt ?? "").localeCompare(left.settledAt ?? ""));
+  const doneToday = tasks.filter((task) => task.stage === "done" && !task.parentId && task.landings.some((landing) => isSameDay(landing.openedAt ?? null, now) || isSameDay(landing.settledAt ?? null, now))).length;
+  const openedToday = rows.filter((row) => isSameDay(row.openedAt, now)).length;
+  const mergedToday = rows.filter((row) => row.state === "merged" && isSameDay(row.settledAt, now)).length;
+  const section = (title: string, hint: string, items: readonly DeliveryRow[], testId: string) => (
+    <section className="delivery-section" data-testid={testId}>
+      <header>
+        <h2>{title}</h2>
+        <span className="count">{items.length}</span>
+        <span className="muted">{hint}</span>
+      </header>
+      {items.length === 0 ? (
+        <p className="muted empty">Nothing here.</p>
+      ) : (
+        <ul className="delivery-list">
+          {items.map((row) => (
+            <DeliveryItem key={row.key} row={row} now={now} onOpenTask={onOpenTask} onReviewAgain={onReviewAgain} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+  return (
+    <div className="delivery" data-testid="pull-requests-view">
+      <div className="delivery-today">
+        <strong>Today</strong>
+        <span>{doneToday} task(s) finished</span>
+        <span>{openedToday} PR(s) opened</span>
+        <span>{mergedToday} merged</span>
+        <span className="muted">PR Reviewer is in shadow mode: it reviews and says what it would do, but never merges or comments.</span>
+        <button type="button" onClick={onCheckNow}>
+          Check PRs now
+        </button>
+      </div>
+      {section("Waiting for your merge", "open pull requests, newest first", waiting, "delivery-waiting")}
+      {section(`Merged or closed in the last ${RECENT_DAYS} days`, "", settled, "delivery-settled")}
+    </div>
+  );
+}

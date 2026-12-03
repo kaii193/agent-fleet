@@ -2907,3 +2907,141 @@ button.skill-option:hover {
 .pr-chip.pr-closed {
   color: var(--muted);
 }
+
+.delivery {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.delivery-today {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.delivery-today > span:not(.muted) {
+  font-weight: 600;
+}
+
+.delivery-today .muted {
+  flex: 1 1 260px;
+  font-size: 12.5px;
+}
+
+.delivery-section > header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.delivery-section h2 {
+  margin: 0;
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.delivery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.delivery-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.delivery-row.state-merged,
+.delivery-row.state-closed {
+  opacity: 0.8;
+}
+
+.delivery-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.delivery-title {
+  font-weight: 600;
+  text-align: left;
+}
+
+.delivery-kind {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.delivery-kind.kind-feature {
+  color: var(--running);
+  border-color: currentColor;
+}
+
+.delivery-meta {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.delivery-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.delivery-side .pr-chip {
+  margin-left: 0;
+  text-decoration: none;
+}
+
+.delivery-note {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  font-size: 13px;
+}
+
+.chip.checks-failing,
+.chip.decision-blocked {
+  color: var(--failed);
+}
+
+.chip.checks-passing,
+.chip.decision-would-merge {
+  color: var(--done);
+}
+
+.chip.decision-needs-human,
+.chip.checks-pending {
+  color: var(--attention);
+}

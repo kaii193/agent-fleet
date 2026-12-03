@@ -44,7 +44,7 @@ const runSchema = z.object({
   mergeNote: z.string().nullable().default(null),
   resolvesRunId: z.string().nullable().default(null),
   taskId: z.string().nullable().default(null),
-  role: z.enum(["adhoc", "plan", "dev", "review", "resolve", "supervise", "diagnose"]).default("adhoc"),
+  role: z.enum(["adhoc", "plan", "dev", "review", "resolve", "supervise", "diagnose", "pr-review"]).default("adhoc"),
   agentId: z.string().nullable().default(null),
   instructions: z.string().nullable().default(null),
   goalRounds: z.number().nullable().default(null),
@@ -124,6 +124,8 @@ const taskSchema = z.object({
         autoMerge: z.boolean(),
         state: z.enum(["local", "open", "merged", "closed"]),
         note: z.string().nullable(),
+        openedAt: z.string().nullable().default(null),
+        settledAt: z.string().nullable().default(null),
       }),
     )
     .default([]),

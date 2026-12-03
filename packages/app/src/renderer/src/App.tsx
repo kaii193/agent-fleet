@@ -32,6 +32,7 @@ import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
 import { buildTaskMenu } from "./task-menu";
+import { PullRequestsView } from "./components/PullRequestsView";
 
 const CLOCK_TICK_MS = 15_000;
 const TASK_LAYOUT_KEY = "agent-fleet.task-layout";
@@ -41,6 +42,7 @@ const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
   ["tasks", "Tasks"],
+  ["prs", "PRs"],
   ["agents", "Agents"],
   ["team", "Team"],
 ];
@@ -49,6 +51,7 @@ function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "run-updated") return { type: "run-updated", run: notification.run };
   if (notification.notification === "task-updated") return { type: "task-updated", task: notification.task };
   if (notification.notification === "task-deleted") return { type: "task-deleted", taskId: notification.taskId, runIds: notification.runIds };
+  if (notification.notification === "pull-request-reviews-updated") return { type: "pull-request-reviews-loaded", reviews: notification.reviews };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
 }
 
@@ -144,6 +147,9 @@ export function App() {
       .then((tasks) => dispatch({ type: "tasks-loaded", tasks }))
       .catch(reportError);
     callDaemon("listAgents", {}).then(setAgentProfiles, reportError);
+    callDaemon("listPullRequestReviews", {})
+      .then((reviews) => dispatch({ type: "pull-request-reviews-loaded", reviews }))
+      .catch(reportError);
   }, [reportError]);
 
   const setMaxConcurrentRuns = (count: number) =>
@@ -544,7 +550,7 @@ export function App() {
                 </div>
                 {taskLayout === "board" && (
                   <FeatureStrip
-                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active}
+                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active.filter((feature) => feature.stage !== "done")}
                     tasks={state.tasks}
                     onOpen={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onStart={startFeature}
@@ -581,6 +587,16 @@ export function App() {
                 />
                 )}
               </>
+            ) : state.view === "prs" ? (
+              <PullRequestsView
+                tasks={state.tasks}
+                projects={state.projects}
+                reviews={state.pullRequestReviews}
+                now={now}
+                onOpenTask={(taskId) => dispatch({ type: "task-selected", taskId })}
+                onReviewAgain={(id) => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", { id }) }))}
+                onCheckNow={() => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) }))}
+              />
             ) : state.view === "team" ? (
               <TeamView key={refreshCount} onError={reportError} />
             ) : (

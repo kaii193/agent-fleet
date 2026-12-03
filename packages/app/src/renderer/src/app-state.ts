@@ -1,8 +1,8 @@
-import type { DaemonInfo, Project, Run, RunEvent, Task, Workspace } from "@agent-fleet/shared";
+import type { DaemonInfo, Project, PullRequestReview, Run, RunEvent, Task, Workspace } from "@agent-fleet/shared";
 import type { DaemonConnectionStatus } from "../../ipc-contract";
 
 export type BoardFilter = { kind: "all" } | { kind: "workspace"; id: string } | { kind: "project"; id: string };
-export type BoardView = "fleet" | "tasks" | "agents" | "team";
+export type BoardView = "fleet" | "tasks" | "prs" | "agents" | "team";
 
 export interface ContextStatus {
   path: string;
@@ -17,6 +17,7 @@ export interface AppState {
   projects: Project[];
   runs: Run[];
   tasks: Task[];
+  pullRequestReviews: PullRequestReview[];
   selectedTaskId: string | null;
   filter: BoardFilter;
   view: BoardView;
@@ -37,6 +38,7 @@ export type AppAction =
   | { type: "run-updated"; run: Run }
   | { type: "tasks-loaded"; tasks: Task[] }
   | { type: "task-updated"; task: Task }
+  | { type: "pull-request-reviews-loaded"; reviews: PullRequestReview[] }
   | { type: "daemon-info-loaded"; daemonInfo: DaemonInfo }
   | { type: "task-deleted"; taskId: string; runIds: string[] }
   | { type: "task-selected"; taskId: string }
@@ -59,6 +61,7 @@ export const INITIAL_APP_STATE: AppState = {
   projects: [],
   runs: [],
   tasks: [],
+  pullRequestReviews: [],
   selectedTaskId: null,
   filter: { kind: "all" },
   view: "fleet",
@@ -101,6 +104,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, daemonInfo: action.daemonInfo };
     case "task-updated":
       return { ...state, tasks: upsertById(state.tasks, action.task) };
+    case "pull-request-reviews-loaded":
+      return { ...state, pullRequestReviews: action.reviews };
     case "task-deleted":
       return {
         ...state,

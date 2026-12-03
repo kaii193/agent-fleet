@@ -7,6 +7,7 @@ import type {
   StorageClearResult,
   StorageTarget,
   StorageUsage,
+  PullRequestReview,
   SweepPullRequest,
   SweepReport,
   SweepStoppedRun,
@@ -58,6 +59,7 @@ import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { PlainSummarizer } from "./plain-summary.ts";
+import { PullRequestReviewer, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -99,6 +101,13 @@ export interface OrchestratorDependencies {
   now: () => Date;
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
+  pullRequests?: PullRequestReviewSettings;
+}
+
+export interface PullRequestReviewSettings {
+  source: PullRequestSource;
+  intervalMinutes: number;
+  dataDir: string;
 }
 
 export class OrchestratorError extends Error {
@@ -150,6 +159,7 @@ const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   dev: [...READ_TOOLS, "Edit", "Write", "Skill"],
   review: [...READ_TOOLS, "Edit", "Write", "Skill"],
   diagnose: [...READ_TOOLS, "Write", "Skill"],
+  "pr-review": [...READ_TOOLS, "Write", "Skill"],
 };
 
 function summarizeForCommit(prompt: string): string {
@@ -237,6 +247,7 @@ export class RunOrchestrator {
   private maxConcurrentRunsOverride: number | null = null;
   private pausedUntil: Date | null = null;
   private sweepInFlight: Promise<SweepReport> | null = null;
+  private readonly pullRequestReviewer: PullRequestReviewer | null;
 
   private constructor(deps: OrchestratorDependencies, state: DaemonState) {
     this.deps = deps;
@@ -259,6 +270,52 @@ export class RunOrchestrator {
       reportError: (message, error) => this.deps.reportError(message, error),
       now: () => this.deps.now(),
     });
+    this.pullRequestReviewer = deps.pullRequests ? new PullRequestReviewer(this.createPullRequestReviewerHost(), deps.pullRequests.source, deps.pullRequests.dataDir) : null;
+  }
+
+  private createPullRequestReviewerHost(): PullRequestReviewerHost {
+    return {
+      repositories: () => this.projects.map((project) => ({ projectId: project.id, name: basename(project.repoPath), repoPath: project.repoPath })),
+      startReviewRun: (spec) => this.startPullRequestReviewRun(spec),
+      findRun: (runId) => this.runs.get(runId),
+      removeRunWorktree: (runId) => this.removeRunWorktree(runId),
+      notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
+      reportError: (message, error) => this.deps.reportError(message, error),
+      now: () => this.deps.now(),
+    };
+  }
+
+  private async startPullRequestReviewRun(spec: ReviewRunSpec): Promise<Run> {
+    const agents = this.team.listAgents();
+    const reviewer = agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review");
+    const id = this.deps.createId();
+    const run = createRunRecord({
+      id,
+      projectId: spec.projectId,
+      prompt: spec.prompt,
+      worktreeName: `pr-review-${id}`,
+      baseCommit: spec.headSha,
+      createdAt: this.deps.now().toISOString(),
+      role: "pr-review",
+      agentId: reviewer?.id ?? null,
+      extraDirs: spec.extraDirs,
+    });
+    this.runs.set(id, run);
+    this.deps.notify({ notification: "run-updated", run });
+    await this.persist();
+    this.startQueuedRuns();
+    return this.requireRun(id);
+  }
+
+  listPullRequestReviews(): PullRequestReview[] {
+    return this.pullRequestReviewer?.list() ?? [];
+  }
+
+  async reviewPullRequestsNow(id: string | undefined): Promise<PullRequestReview[]> {
+    if (!this.pullRequestReviewer) throw new OrchestratorError("The pull request reviewer is turned off (AGENT_FLEET_PR_REVIEW_MINUTES=0)");
+    if (id) await this.pullRequestReviewer.reviewAgain(id);
+    else await this.pullRequestReviewer.poll();
+    return this.pullRequestReviewer.list();
   }
 
   static async create(unlockedDeps: OrchestratorDependencies): Promise<RunOrchestrator> {
@@ -268,6 +325,17 @@ export class RunOrchestrator {
       prepareWorktree: (repoPath, ...rest) => lock.run(repoPath, () => unlockedDeps.prepareWorktree(repoPath, ...rest)),
       deleteWorktree: (location, isUnmergedBranchConfirmed) => lock.run(location.repoPath, () => unlockedDeps.deleteWorktree(location, isUnmergedBranchConfirmed)),
       landingGit: lockLandingGit(unlockedDeps.landingGit, lock),
+      ...(unlockedDeps.pullRequests
+        ? {
+            pullRequests: {
+              ...unlockedDeps.pullRequests,
+              source: {
+                ...unlockedDeps.pullRequests.source,
+                fetchHead: (repoPath: string, pullNumber: number) => lock.run(repoPath, () => (unlockedDeps.pullRequests as PullRequestReviewSettings).source.fetchHead(repoPath, pullNumber)),
+              },
+            },
+          }
+        : {}),
     };
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
     await orchestrator.markActiveRunsInterrupted();
@@ -281,6 +349,13 @@ export class RunOrchestrator {
       setInterval(() => orchestrator.runSweep().catch((error: unknown) => deps.reportError("The sweep failed", error)), deps.sweep.intervalMinutes * MS_PER_MINUTE).unref();
     }
     orchestrator.pumpTasks();
+    const reviewer = orchestrator.pullRequestReviewer;
+    if (reviewer && deps.pullRequests && deps.pullRequests.intervalMinutes > 0) {
+      await reviewer.load();
+      const pollReviews = () => reviewer.poll().catch((error: unknown) => deps.reportError("Reviewing pull requests failed", error));
+      setInterval(pollReviews, deps.pullRequests.intervalMinutes * MS_PER_MINUTE).unref();
+      void pollReviews();
+    }
     return orchestrator;
   }
 
@@ -1302,6 +1377,7 @@ export class RunOrchestrator {
     const project = this.requireProject(run.projectId);
     const settings = this.repositorySettings.get(project.id);
     const usesPullRequests = Boolean(run.taskId) && !run.resolvesRunId && (settings?.landing ?? "local") !== "local";
+    const isPullRequestReview = run.role === "pr-review";
     let startCommit = run.baseCommit;
     const isIntegrationRun = Boolean(this.findTask(run.taskId)?.integrationBranch);
     if (usesPullRequests && (!run.baseCommit || isIntegrationRun)) {
@@ -1325,8 +1401,9 @@ export class RunOrchestrator {
     const linkPaths = settings?.linkPaths ?? [];
     if (!run.resolvesRunId) {
       try {
-        const baseRef = usesPullRequests ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
-        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef, settings?.setupCommands ?? []);
+        const baseRef = usesPullRequests || isPullRequestReview ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
+        const setupCommands = isPullRequestReview ? [] : (settings?.setupCommands ?? []);
+        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef, setupCommands);
       } catch (error) {
         if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
         throw error;
@@ -1424,6 +1501,10 @@ export class RunOrchestrator {
 
   private continueGathering(runId: string): void {
     const run = this.requireRun(runId);
+    if (run.role === "pr-review") {
+      this.pullRequestReviewer?.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Finishing pull request review run ${runId} failed`, error));
+      return;
+    }
     if (run.taskId) {
       this.taskCoordinator
         .onRunFinished(run)

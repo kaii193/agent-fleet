@@ -13,6 +13,7 @@ export interface DaemonConfig {
   issuePollMinutes: number;
   sweepMinutes: number;
   stuckMinutes: number;
+  pullRequestReviewMinutes: number;
   agent: AgentSettings;
 }
 
@@ -25,6 +26,7 @@ const MAX_CONCURRENT_RUNS_LIMIT = 16;
 const DEFAULT_ISSUE_POLL_MINUTES = 5;
 const MAX_ISSUE_POLL_MINUTES = 1440;
 const DEFAULT_SWEEP_MINUTES = 5;
+const DEFAULT_PR_REVIEW_MINUTES = 5;
 const DEFAULT_STUCK_MINUTES = 20;
 const MAX_SWEEP_MINUTES = 1440;
 const DEFAULT_CLAUDE_EXECUTABLE = "claude";
@@ -43,6 +45,7 @@ const environmentSchema = z.object({
   AGENT_FLEET_AUTO_GATHER: z.enum(["0", "1"]).optional(),
   AGENT_FLEET_ISSUE_POLL_MINUTES: z.coerce.number().int().min(0).max(MAX_ISSUE_POLL_MINUTES).optional(),
   AGENT_FLEET_SWEEP_MINUTES: z.coerce.number().int().min(0).max(MAX_SWEEP_MINUTES).optional(),
+  AGENT_FLEET_PR_REVIEW_MINUTES: z.coerce.number().int().min(0).max(MAX_SWEEP_MINUTES).optional(),
   AGENT_FLEET_STUCK_MINUTES: z.coerce.number().int().min(1).max(MAX_SWEEP_MINUTES).optional(),
 });
 
@@ -60,6 +63,7 @@ export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
     autoGather: env.AGENT_FLEET_AUTO_GATHER !== "0",
     issuePollMinutes: env.AGENT_FLEET_ISSUE_POLL_MINUTES ?? DEFAULT_ISSUE_POLL_MINUTES,
     sweepMinutes: env.AGENT_FLEET_SWEEP_MINUTES ?? DEFAULT_SWEEP_MINUTES,
+    pullRequestReviewMinutes: env.AGENT_FLEET_PR_REVIEW_MINUTES ?? DEFAULT_PR_REVIEW_MINUTES,
     stuckMinutes: env.AGENT_FLEET_STUCK_MINUTES ?? DEFAULT_STUCK_MINUTES,
     agent: {
       executable: env.AGENT_FLEET_CLAUDE ?? DEFAULT_CLAUDE_EXECUTABLE,

@@ -91,3 +91,14 @@ restart-resume-check: PASS a restart puts interrupted tasks back at their step w
 sweep-check: exit 0
 recovery-check: 12/12 checks passed
 ```
+
+## 0.1.8: developers prove their change with their own unit tests
+
+Decision by the person: agents verify their work themselves with unit tests they write, and run only unit tests. They do not run the repository's existing test files, suites, or integration and end-to-end tests. As before, the tests they write are deleted once they pass, unless the task asks to keep one. Lint and type checks are not tests and are still allowed.
+
+- Developer prompts, both the first run and recovery runs: write unit tests for exactly the behaviour changed, including edge and failure cases, and run only those. Mocking collaborators inside a unit test is allowed. Faking services to make an integration or live check look passed is not.
+- gofind-method `agent-fleet/team.json` (four dev agents; the daemon reloaded it with no error) and the `gf-fleet-task` skill say the same. Goals ask for the developer's own unit tests and for an exit code plus summary line. They never ask for existing suites, real services, the full output, or a branch name.
+
+Trade-off accepted: a change that breaks an existing test is caught by the pull request's CI, not by the agent.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 18/18.

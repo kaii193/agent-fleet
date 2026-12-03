@@ -819,7 +819,7 @@ export class TaskCoordinator {
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         describeFeatureWorktree(task),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
-        "Verify with only the tests that cover the code you changed (their files or a name filter on the allowed test command), never the repository's whole suite, and report the exit code and the summary line, not the full output. If no test covers the change, write a temporary test, run it, then delete it, unless the task asks for a new test. Do not build fake services, mocks of real infrastructure or simulated environments just to make a check pass. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
+        "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Report the exit code and the summary line, not the full output. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -1045,7 +1045,7 @@ export class TaskCoordinator {
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
         describeFeatureWorktree(task),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
-        "Verify with only the tests that cover the code you changed (their files or a name filter on the allowed test command), never the repository's whole suite, and report the exit code and the summary line, not the full output. If no test covers the change, write a temporary test, run it, then delete it, unless the task asks for a new test. Do not build fake services or simulated environments just to make a check pass.",
+        "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Report the exit code and the summary line, not the full output. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");

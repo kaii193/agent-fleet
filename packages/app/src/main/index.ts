@@ -1,7 +1,7 @@
-import { userInfo } from "node:os";
-import { join } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { buildDaemonPipePath, isDaemonMethodName, type DaemonNotification } from "@agent-fleet/shared";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { IPC_CHANNELS, type DaemonConnectionStatus, type IpcResult } from "../ipc-contract";
 import type { DaemonClient } from "./daemon-client";
 import { connectOrLaunchDaemon } from "./daemon-connection";
@@ -14,6 +14,9 @@ const pipePath = process.env["AGENT_FLEET_PIPE"] ?? buildDaemonPipePath(userInfo
 const daemonEntryPath = app.isPackaged
   ? join(process.resourcesPath, "services", "daemon.mjs")
   : join(app.getAppPath(), "..", "daemon", "src", "main.ts");
+
+const tasksDirectory = join(process.env["AGENT_FLEET_DATA_DIR"] ?? join(process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local"), "agent-fleet"), "tasks");
+const OPENABLE_EXTENSIONS = [".md", ".diff"];
 
 let mainWindow: BrowserWindow | null = null;
 let daemonClient: DaemonClient | null = null;
@@ -58,10 +61,21 @@ async function forwardRequest(method: unknown, params: unknown): Promise<IpcResu
   }
 }
 
+async function openTaskFile(path: unknown): Promise<IpcResult<null>> {
+  if (typeof path !== "string") return { ok: false, error: "The file path must be a string" };
+  const target = resolve(path);
+  const inside = relative(tasksDirectory, target);
+  const isTaskFile = inside !== "" && !inside.startsWith("..") && !isAbsolute(inside) && OPENABLE_EXTENSIONS.some((extension) => target.toLowerCase().endsWith(extension));
+  if (!isTaskFile) return { ok: false, error: `Only task documents under ${tasksDirectory} can be opened, not ${path}` };
+  const failure = await shell.openPath(target);
+  return failure ? { ok: false, error: `Could not open ${target}: ${failure}` } : { ok: true, result: null };
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.request, (_event, method: unknown, params: unknown) => forwardRequest(method, params));
   ipcMain.handle(IPC_CHANNELS.getStatus, () => connectionStatus);
   ipcMain.handle(IPC_CHANNELS.reconnect, () => connectToDaemon());
+  ipcMain.handle(IPC_CHANNELS.openTaskFile, (_event, path: unknown) => openTaskFile(path));
 }
 
 async function createMainWindow(): Promise<void> {

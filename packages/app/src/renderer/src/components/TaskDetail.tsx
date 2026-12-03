@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
 import { Markdown } from "./Markdown";
+import { TaskDocumentTabs } from "./TaskDocumentTabs";
 import { StatusBadge } from "./StatusBadge";
 import { TaskStageBadge } from "./TasksView";
 import { ROLE_LABELS } from "./TeamView";
@@ -22,6 +23,7 @@ interface TaskDetailProps {
   onDelete: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
+  onOpenFile: (path: string) => void;
   onClose: () => void;
 }
 
@@ -77,7 +79,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onSelectRun, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onSelectRun, onOpenFile, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -102,7 +104,7 @@ export function TaskDetail(props: TaskDetailProps) {
     return () => {
       isCurrent = false;
     };
-  }, [task.id, task.stage, task.planPath, task.reviewPath, onLoadDocuments]);
+  }, [task.id, task.stage, task.planPath, task.reviewPath, task.failureReason, onLoadDocuments]);
 
   const act = async (action: () => Promise<void>) => {
     setIsBusy(true);
@@ -323,25 +325,7 @@ export function TaskDetail(props: TaskDetailProps) {
           </ul>
         </>
       )}
-      {documents?.proof && (
-        <>
-          <h3 className="section-title">Proof</h3>
-          <Markdown text={documents.proof.content} testId="task-proof" />
-        </>
-      )}
-      {documents?.review && (
-        <>
-          <h3 className="section-title">Review</h3>
-          <Markdown text={documents.review.content} testId="task-review" />
-        </>
-      )}
-      {documents?.plan && (
-        <>
-          <h3 className="section-title">Plan</h3>
-          <p className="muted wrap">{documents.plan.path}</p>
-          <Markdown text={documents.plan.content} testId="task-plan" />
-        </>
-      )}
+      {documents && <TaskDocumentTabs key={task.id} task={task} documents={documents} onOpenFile={onOpenFile} />}
       </div>
     </div>
     </div>

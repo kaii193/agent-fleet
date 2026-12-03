@@ -14,6 +14,9 @@ export interface TaskDocument {
 export interface TaskDocuments {
   plan: TaskDocument | null;
   review: TaskDocument | null;
+  diagnosis: TaskDocument | null;
+  checks: TaskDocument | null;
+  pullRequest: TaskDocument | null;
   proof: TaskDocument | null;
 }
 

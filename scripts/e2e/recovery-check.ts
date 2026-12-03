@@ -241,6 +241,8 @@ const passedTask = await orchestrator.passTask(environment.id);
 check("Pass makes a stopped task Done with a pull request at once, without starting any agent", runsSeen.length === runsBeforePass && passedTask.stage === "done" && passedTask.landings[0]?.state === "open" && environmentDevRuns() === devRunsBeforePass && passedTask.failureSummary === null, `${passedTask.stage} landings=${passedTask.landings.map((landing) => landing.state).join(",")} devRuns=${devRunsBeforePass}->${environmentDevRuns()}`);
 const skipped = await orchestrator.passTask(beforeReview.id);
 check("Pass at Develop skips the Review step and goes straight to Done", skipped.stage === "done" && skipped.landings[0]?.state === "open" && !runsSeen.some((run) => run.title === "Needs environment before review" && run.role === "review"), `${skipped.stage} reviews=${runsSeen.filter((run) => run.title === "Needs environment before review" && run.role === "review").length}`);
+const documents = await orchestrator.getTaskDocuments(environment.id);
+check("the task's diagnosis, checks and pull request body can be read for review", Boolean(documents.diagnosis?.content.includes("Diagnosis: environment") && documents.checks?.content.includes("base commit") && documents.pullRequest?.content.includes("## Passed by a person")), Object.entries(documents).map(([key, value]) => `${key}:${value ? "yes" : "no"}`).join(" "));
 const passedBody = readFileSync(join(WORK, "tasks", environment.id, "pr-body.md"), "utf8");
 check("the pull request lists the step a person passed and why", passedBody.includes("## Passed by a person") && passedBody.includes(`Passed by a person at the Develop step, skipping the steps after it, after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
 

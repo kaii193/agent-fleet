@@ -11,6 +11,7 @@ const agentFleetApi: AgentFleetApi = {
   request: (method, params) => ipcRenderer.invoke(IPC_CHANNELS.request, method, params),
   getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getStatus),
   reconnect: () => ipcRenderer.invoke(IPC_CHANNELS.reconnect),
+  openTaskFile: (path) => ipcRenderer.invoke(IPC_CHANNELS.openTaskFile, path),
   onNotification: (listener) => subscribe(IPC_CHANNELS.notification, listener),
   onStatus: (listener) => subscribe(IPC_CHANNELS.status, listener),
 };

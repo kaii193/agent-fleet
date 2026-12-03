@@ -256,6 +256,11 @@ export function App() {
       if (!window.confirm("Mark this task Done? The remaining steps are skipped and the pull request is opened with the work as it is; it will say that you passed it.")) return;
       dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
     });
+  const openTaskFile = (path: string) =>
+    runSafely(async () => {
+      const opened = await window.agentFleet.openTaskFile(path);
+      if (!opened.ok) throw new Error(opened.error);
+    });
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
   const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
     runSafely(async () => {
@@ -495,6 +500,7 @@ export function App() {
                     onOpen={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onStart={startFeature}
                     onHold={holdFeature}
+                    onPass={passTask}
                   />
                 )}
                 {filteredTasks.length === 0 && visibleTasks.length > 0 ? (
@@ -556,6 +562,7 @@ export function App() {
               onDelete={deleteTask}
               onRequestChanges={requestTaskChanges}
               onSelectRun={selectRun}
+              onOpenFile={openTaskFile}
               onClose={() => dispatch({ type: "task-deselected" })}
             />
           )}

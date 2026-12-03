@@ -588,10 +588,14 @@ export class TaskCoordinator {
 
   async getDocuments(taskId: string): Promise<TaskDocuments> {
     const task = this.requireTask(taskId);
+    const directory = this.taskDirectory(taskId);
     return {
       plan: await this.readDocument(task.planPath),
       review: await this.readDocument(task.reviewPath),
-      proof: await this.readDocument(join(this.taskDirectory(taskId), PROOF_FILE)),
+      diagnosis: await this.readDocument(join(directory, DIAGNOSIS_FILE)),
+      checks: await this.readDocument(join(directory, CHECK_EVIDENCE_FILE)),
+      pullRequest: await this.readDocument(join(directory, PR_BODY_FILE)),
+      proof: await this.readDocument(join(directory, PROOF_FILE)),
     };
   }
 

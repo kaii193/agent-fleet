@@ -9,6 +9,7 @@ interface FeatureStripProps {
   onOpen: (taskId: string) => void;
   onStart: (taskIds: string[]) => void;
   onHold: (taskId: string) => void;
+  onPass: (taskId: string) => void;
 }
 
 const STATUS_TONE: Record<FeatureStatus["tone"], string> = {
@@ -18,7 +19,7 @@ const STATUS_TONE: Record<FeatureStatus["tone"], string> = {
   done: "feature-status done",
 };
 
-function FeatureRow({ feature, tasks, onOpen, onStart, onHold }: Omit<FeatureStripProps, "features"> & { feature: Task }) {
+function FeatureRow({ feature, tasks, onOpen, onStart, onHold, onPass }: Omit<FeatureStripProps, "features"> & { feature: Task }) {
   const { merged, total } = featureProgress(feature, tasks);
   const parts = featureParts(feature, tasks);
   const status = describeFeatureStatus(feature, tasks);
@@ -64,6 +65,11 @@ function FeatureRow({ feature, tasks, onOpen, onStart, onHold }: Omit<FeatureStr
             {status.startLabel}
           </button>
         )}
+        {feature.stage === "failed" && feature.steps.length > 0 && (
+          <button type="button" data-testid="feature-pass" onClick={() => onPass(feature.id)} title="Skip the remaining steps and open the pull request with the work as it is">
+            Pass → Done
+          </button>
+        )}
         {status.canHold && (
           <button type="button" data-testid="feature-hold" onClick={() => onHold(feature.id)}>
             Hold feature
@@ -74,12 +80,12 @@ function FeatureRow({ feature, tasks, onOpen, onStart, onHold }: Omit<FeatureStr
   );
 }
 
-export function FeatureStrip({ features, tasks, onOpen, onStart, onHold }: FeatureStripProps) {
+export function FeatureStrip({ features, tasks, onOpen, onStart, onHold, onPass }: FeatureStripProps) {
   if (features.length === 0) return null;
   return (
     <section className="feature-strip" data-testid="feature-strip" aria-label="Features">
       {features.map((feature) => (
-        <FeatureRow key={feature.id} feature={feature} tasks={tasks} onOpen={onOpen} onStart={onStart} onHold={onHold} />
+        <FeatureRow key={feature.id} feature={feature} tasks={tasks} onOpen={onOpen} onStart={onStart} onHold={onHold} onPass={onPass} />
       ))}
     </section>
   );

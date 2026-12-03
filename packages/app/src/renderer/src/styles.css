@@ -2735,3 +2735,26 @@ button.skill-option:hover {
 .feature-row-meta .failure-box {
   flex: 1 1 100%;
 }
+
+.task-documents {
+  display: flex;
+  flex-direction: column;
+  margin-top: 18px;
+}
+
+.task-documents .tabs {
+  flex-wrap: wrap;
+}
+
+.task-document-path {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 8px;
+}
+
+.task-document-path button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

@@ -1116,7 +1116,7 @@ export class TaskCoordinator {
       this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
       if (closed) this.stopByPerson(task.id, `The pull request ${closed.prUrl} was closed without merging`);
-      else if (task.stage === "landing" && landings.every((landing) => landing.state !== "open")) await this.finishLanding(task.id);
+      else if (task.stage === "landing" && !landings.some((landing) => landing.state === "open" && landing.autoMerge)) await this.finishLanding(task.id);
     }
     await this.host.persist();
   }

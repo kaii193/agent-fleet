@@ -147,3 +147,13 @@ PASS a worker with no repositories chosen lists nothing, and keeps recent merges
 `workerSettings` is optional in the state schema, so state files written before this change load exactly as before. The persistence tests caught that it had first been given a default.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 19/19.
+
+## 0.1.15: a compact worker card, and the "landing" fix
+
+- The worker card shows one summary line: team, name, on/off, mode, repositories, interval and last check. It has Run now and Configure; the settings form opens under Configure.
+- Bug: task d312bf3f (mvp#1403) stayed "In progress · Landing" with its pull request open.
+  - The daemon restarted for the 0.1.10 install right after the pull request was opened, before `finishLanding` ran.
+  - `checkLandings` only finished a landing task once every pull request had merged, so the task stayed there.
+  - It now finishes a landing task whose open pull requests do not wait for an auto-merge, which the fleet never uses. Such a task moves to Done on the next check.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, pr-review-check 20/20, recovery-check 19/19, restart-resume PASS.

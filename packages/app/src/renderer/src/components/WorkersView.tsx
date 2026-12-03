@@ -34,6 +34,7 @@ function toSettings(worker: WorkerInfo): WorkerSettings {
 function WorkerCard({ worker, projects, agents, now, onSave, onRunNow }: Omit<WorkersViewProps, "workers"> & { worker: WorkerInfo }) {
   const [draft, setDraft] = useState<WorkerSettings>(() => toSettings(worker));
   const [isBusy, setIsBusy] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
   const reviewAgents = agents.filter((agent) => agent.role === "review");
   const saved = toSettings(worker);
   const isChanged = JSON.stringify(draft) !== JSON.stringify(saved);
@@ -59,78 +60,89 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow }: Omit<Wo
         <strong>{worker.name}</strong>
         <span className={`chip ${worker.isEnabled ? "worker-on" : "worker-off"}`}>{worker.isEnabled ? "On" : "Off"}</span>
         <span className={`chip worker-mode-${worker.mode}`}>{worker.mode === "merge" ? "Merge mode" : "Shadow mode"}</span>
-        <span className="muted">{describeLastCheck(worker.lastCheckedAt, now)}</span>
+        <span className="muted worker-summary">
+          {worker.projectIds.length > 0 ? worker.projectIds.map((id) => projects.find((project) => project.id === id)).filter((project): project is Project => Boolean(project)).map(repositoryName).join(", ") : "no repository"} · every {worker.intervalMinutes} min · {describeLastCheck(worker.lastCheckedAt, now)}
+        </span>
+        <span className="worker-head-actions">
+          <button type="button" data-testid="worker-run-now" disabled={isBusy} onClick={() => act(onRunNow)}>
+            Run now
+          </button>
+          <button type="button" data-testid="worker-configure" aria-expanded={isExpanded} onClick={() => setIsExpanded((value) => !value)}>
+            {isExpanded ? "Close" : "Configure"}
+          </button>
+        </span>
       </header>
-      <p className="muted">{worker.description}</p>
 
-      <div className="worker-form">
-        <label className="worker-field inline">
-          <input type="checkbox" checked={draft.isEnabled} onChange={(event) => setDraft({ ...draft, isEnabled: event.target.checked })} />
-          Runs on its own schedule
-        </label>
-
-        <fieldset className="worker-field">
-          <legend>Mode</legend>
-          {(Object.keys(MODE_LABELS) as WorkerMode[]).map((mode) => (
-            <label key={mode} className="inline">
-              <input type="radio" name={`${worker.id}-mode`} checked={draft.mode === mode} onChange={() => setDraft({ ...draft, mode })} />
-              {MODE_LABELS[mode]}
+      {isExpanded && (
+        <>
+          <p className="muted">{worker.description}</p>
+          <div className="worker-form">
+            <label className="worker-field inline">
+              <input type="checkbox" checked={draft.isEnabled} onChange={(event) => setDraft({ ...draft, isEnabled: event.target.checked })} />
+              Runs on its own schedule
             </label>
-          ))}
-        </fieldset>
 
-        <fieldset className="worker-field">
-          <legend>Repositories it watches</legend>
-          {projects.map((project) => (
-            <label key={project.id} className="inline">
-              <input type="checkbox" checked={draft.projectIds.includes(project.id)} onChange={() => toggleProject(project.id)} />
-              <span className="mono">{repositoryName(project)}</span>
+            <fieldset className="worker-field">
+              <legend>Mode</legend>
+              {(Object.keys(MODE_LABELS) as WorkerMode[]).map((mode) => (
+                <label key={mode} className="inline">
+                  <input type="radio" name={`${worker.id}-mode`} checked={draft.mode === mode} onChange={() => setDraft({ ...draft, mode })} />
+                  {MODE_LABELS[mode]}
+                </label>
+              ))}
+            </fieldset>
+
+            <fieldset className="worker-field">
+              <legend>Repositories it watches</legend>
+              {projects.map((project) => (
+                <label key={project.id} className="inline">
+                  <input type="checkbox" checked={draft.projectIds.includes(project.id)} onChange={() => toggleProject(project.id)} />
+                  <span className="mono">{repositoryName(project)}</span>
+                </label>
+              ))}
+            </fieldset>
+
+            <label className="worker-field">
+              <span>Check every (minutes)</span>
+              <input
+                type="number"
+                min={MIN_INTERVAL}
+                max={MAX_INTERVAL}
+                value={draft.intervalMinutes}
+                onChange={(event) => setDraft({ ...draft, intervalMinutes: Number(event.target.value) })}
+              />
             </label>
-          ))}
-        </fieldset>
 
-        <label className="worker-field">
-          <span>Check every (minutes)</span>
-          <input
-            type="number"
-            min={MIN_INTERVAL}
-            max={MAX_INTERVAL}
-            value={draft.intervalMinutes}
-            onChange={(event) => setDraft({ ...draft, intervalMinutes: Number(event.target.value) })}
-          />
-        </label>
+            <label className="worker-field">
+              <span>Reviews with</span>
+              <select value={draft.agentId ?? ""} onChange={(event) => setDraft({ ...draft, agentId: event.target.value || null })}>
+                <option value="">Default reviewer</option>
+                {reviewAgents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                    {agent.model ? ` (${agent.model})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
-        <label className="worker-field">
-          <span>Reviews with</span>
-          <select value={draft.agentId ?? ""} onChange={(event) => setDraft({ ...draft, agentId: event.target.value || null })}>
-            <option value="">Default reviewer</option>
-            {reviewAgents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-                {agent.model ? ` (${agent.model})` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+          {draft.mode === "merge" && draft.projectIds.length > 0 && (
+            <p className="worker-warning">
+              It will squash-merge, without asking, pull requests in {draft.projectIds.map((id) => projects.find((project) => project.id === id)).filter(Boolean).map((project) => repositoryName(project as Project)).join(", ")} whose review is clear and whose CI passed or did not run.
+            </p>
+          )}
 
-      {draft.mode === "merge" && draft.projectIds.length > 0 && (
-        <p className="worker-warning">
-          It will squash-merge, without asking, pull requests in {draft.projectIds.map((id) => projects.find((project) => project.id === id)).filter(Boolean).map((project) => repositoryName(project as Project)).join(", ")} whose review is clear and whose CI passed or did not run.
-        </p>
+          <div className="actions">
+            <button type="button" className="primary" data-testid="worker-save" disabled={!isChanged || !isIntervalValid || isBusy} onClick={() => act(() => onSave(draft))}>
+              Save
+            </button>
+            <button type="button" disabled={!isChanged || isBusy} onClick={() => setDraft(saved)}>
+              Undo changes
+            </button>
+          </div>
+        </>
       )}
-
-      <div className="actions">
-        <button type="button" className="primary" data-testid="worker-save" disabled={!isChanged || !isIntervalValid || isBusy} onClick={() => act(() => onSave(draft))}>
-          Save
-        </button>
-        <button type="button" disabled={!isChanged || isBusy} onClick={() => setDraft(saved)}>
-          Undo changes
-        </button>
-        <button type="button" data-testid="worker-run-now" disabled={isBusy} onClick={() => act(onRunNow)}>
-          Run now
-        </button>
-      </div>
     </article>
   );
 }

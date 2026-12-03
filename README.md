@@ -110,22 +110,22 @@ Xem báo cáo ở tab **Tasks** của app (nút **Sweep now** để quét ngay),
 
 ## Cài đặt (một lần)
 
-Cần Node 24+, pnpm, Claude Code CLI (`claude`) đã đăng nhập, và `gh` đã đăng nhập (để mở PR).
+Cần Node 24+ trên PATH (daemon và MCP server chạy bằng `node`), Claude Code CLI (`claude`) đã đăng nhập, và `gh` đã đăng nhập (để mở PR).
 
-1. **Cài thư viện:**
-   ```
-   cd C:\Users\DRT-PD3\projects\agent-fleet
-   pnpm install
-   ```
+1. **Cài app**, một trong hai cách:
+   - **Từ bản release (khuyên dùng):** tải `Agent-Fleet-Setup-<version>.exe` ở trang [Releases](https://github.com/kaii193/agent-fleet/releases) rồi chạy. App cài vào `%LOCALAPPDATA%\Programs\Agent Fleet` và có shortcut ở Start Menu. Bản cài chưa ký số nên SmartScreen hỏi ở lần đầu: **More info → Run anyway**. Daemon và MCP server nằm sẵn trong bản cài, ở `resources\services\daemon.mjs` và `resources\services\mcp.mjs`.
+   - **Từ source:** chạy `pnpm install` trong thư mục repo, rồi mở app bằng `pnpm dev`.
 2. **Cài skill gofind-method** vào `~/.claude/skills` bằng installer của gofind-method. Agent và hướng dẫn viết task đều dùng bản cài này.
-3. **Mở app:** `pnpm dev`. App tự khởi động daemon nếu daemon chưa chạy.
+3. **Mở app.** App tự khởi động daemon nếu daemon chưa chạy.
 4. **Thêm repo:** tab **Fleet** → **+ Repository**, thêm từng repo cần dùng (mvp, gf-assistant-server, gofind-method, gofind-brd). Tên thư mục repo phải khớp với tên trong `team.json`.
 5. **Gắn file cấu hình đội:** tab **Team** → **Store in a file** (hoặc **Change**) → nhập `C:\GoFind\Projects\gofind-method\agent-fleet\team.json` → **Use this file**. Daemon tự nạp lại mỗi khi file đổi.
-6. **(Nên làm) Cho daemon tự chạy khi đăng nhập Windows**, để hàng đợi chạy cả khi bạn không mở app:
+6. **(Nên làm) Cho daemon tự chạy khi đăng nhập Windows**, để hàng đợi chạy cả khi bạn không mở app. Với bản cài, chép shortcut **Agent Fleet** vào thư mục Startup (`shell:startup`). Với bản source:
    ```
    powershell -ExecutionPolicy Bypass -File scripts\register-autostart.ps1
    ```
    Gỡ: `scripts\unregister-autostart.ps1`.
+
+**Đóng gói bản mới:** tăng `version` trong `packages/app/package.json`, chạy `pnpm dist`; file cài nằm ở `packages/app/dist/`.
 
 ### Kết nối Claude Desktop
 
@@ -133,9 +133,10 @@ Cần Node 24+, pnpm, Claude Code CLI (`claude`) đã đăng nhập, và `gh` đ
    ```json
    "agent-fleet": {
      "command": "C:/Program Files/nodejs/node.exe",
-     "args": ["C:/Users/DRT-PD3/projects/agent-fleet/packages/mcp/src/main.ts"]
+     "args": ["C:/Users/<bạn>/AppData/Local/Programs/Agent Fleet/resources/services/mcp.mjs"]
    }
    ```
+   Chạy từ source thì `args` là `<repo>/packages/mcp/src/main.ts`.
 2. Thoát hẳn Claude Desktop rồi mở lại. Kiểm ở **Settings → Desktop app**: `agent-fleet` phải ở trạng thái **Running**.
 3. **Không cần tải skill.** Tool `get_task_writing_guide` đọc thẳng `gf-write-requirement` và `gf-fleet-task` từ `~/.claude/skills`.
 4. Tạo một **Project** (ví dụ "Agent Fleet – giao task") và dán vào Instructions:
@@ -152,7 +153,7 @@ Cần Node 24+, pnpm, Claude Code CLI (`claude`) đã đăng nhập, và `gh` đ
    Chat trong Desktop không đọc được code, nên hãy tải tài liệu kiến trúc lên **Knowledge** của Project: `AGENTS.md`, `ERD.md`, `openapi.yaml`, cấu trúc thư mục.
 
 Claude Code dùng cùng MCP server, đăng ký ở phạm vi user:
-`claude mcp add --scope user agent-fleet -- node C:/Users/DRT-PD3/projects/agent-fleet/packages/mcp/src/main.ts`
+`claude mcp add --scope user agent-fleet -- node "C:/Users/<bạn>/AppData/Local/Programs/Agent Fleet/resources/services/mcp.mjs"`
 
 ---
 

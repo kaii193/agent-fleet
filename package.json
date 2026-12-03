@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "pnpm --filter @agent-fleet/app dev",
     "build": "pnpm --filter @agent-fleet/app build",
+    "dist": "pnpm --filter @agent-fleet/app dist",
     "typecheck": "pnpm -r typecheck",
     "lint": "oxlint --deny-warnings packages scripts",
     "test": "vitest run --passWithNoTests",

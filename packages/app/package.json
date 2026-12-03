@@ -1,12 +1,55 @@
 {
   "name": "@agent-fleet/app",
+  "productName": "Agent Fleet",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Agent Fleet desktop app with its daemon and MCP server",
+  "author": "kaii193",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "typecheck": "tsc -p tsconfig.node.json && tsc -p tsconfig.web.json"
+    "typecheck": "tsc -p tsconfig.node.json && tsc -p tsconfig.web.json",
+    "dist": "electron-vite build && vite build -c services.vite.config.mts && electron-builder --win --publish never"
+  },
+  "build": {
+    "appId": "com.kaii193.agent-fleet",
+    "productName": "Agent Fleet",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "out/main/**",
+      "out/preload/**",
+      "out/renderer/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "out/services",
+        "to": "services"
+      },
+      {
+        "from": "../../scripts/agent-tools",
+        "to": "agent-tools"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "artifactName": "Agent-Fleet-Setup-${version}.exe"
+    }
   },
   "devDependencies": {
     "@agent-fleet/shared": "workspace:*",
@@ -14,6 +57,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
     "electron": "45.3.2",
+    "electron-builder": "26.18.1",
     "electron-vite": "6.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

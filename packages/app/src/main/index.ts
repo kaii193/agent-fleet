@@ -11,7 +11,9 @@ const MAIN_WINDOW_HEIGHT = 860;
 const APP_TITLE = "Agent Fleet";
 
 const pipePath = process.env["AGENT_FLEET_PIPE"] ?? buildDaemonPipePath(userInfo().username);
-const daemonEntryPath = join(app.getAppPath(), "..", "daemon", "src", "main.ts");
+const daemonEntryPath = app.isPackaged
+  ? join(process.resourcesPath, "services", "daemon.mjs")
+  : join(app.getAppPath(), "..", "daemon", "src", "main.ts");
 
 let mainWindow: BrowserWindow | null = null;
 let daemonClient: DaemonClient | null = null;

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 export interface ClaudeRunOptions {
@@ -18,7 +19,10 @@ const WORKTREE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const SHELL_TOOLS = ["Bash", "PowerShell"] as const;
 
-export const AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "..", "..", "scripts", "agent-tools");
+const BUNDLED_AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "agent-tools");
+const SOURCE_AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "..", "..", "scripts", "agent-tools");
+
+export const AGENT_TOOLS_DIR = existsSync(BUNDLED_AGENT_TOOLS_DIR) ? BUNDLED_AGENT_TOOLS_DIR : SOURCE_AGENT_TOOLS_DIR;
 
 function permissionPathOf(directory: string): string {
   const portable = directory.replaceAll("\\", "/");

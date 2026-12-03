@@ -191,6 +191,29 @@ function TaskCard({ task, repositoryName, partOf, waitsFor, workingAgents, shows
       )}
       <span className="task-card-footer">
         <span className="task-card-repo">{repositoryName}</span>
+        {task.landings
+          .filter((landing) => landing.prUrl)
+          .map((landing) => (
+            <span
+              key={landing.prUrl}
+              role="link"
+              tabIndex={0}
+              className={`pr-chip pr-${landing.state}`}
+              data-testid="pr-chip"
+              title={`Open ${landing.prUrl} in your browser`}
+              onClick={(event) => {
+                event.stopPropagation();
+                window.open(landing.prUrl ?? "", "_blank");
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.stopPropagation();
+                window.open(landing.prUrl ?? "", "_blank");
+              }}
+            >
+              PR #{landing.prUrl?.split("/").pop()} ↗
+            </span>
+          ))}
         {partOf && (
           <span className="feature-name" data-testid="feature-tag" title={`Part of ${partOf}`}>
             {partOf}

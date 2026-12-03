@@ -62,3 +62,13 @@ The "report the exit code" wording came from the rules added earlier today, and 
 - gofind-method `team.json` (developers, plus the supervisor) and the `gf-fleet-task` skill, pushed to Go-Find-VN/gofind-method#21 as `4a8ee14`. The supervisor now sends back goals that ask for diffs, unchanged files, branch names, exit codes, full output or real services. The daemon reloaded the file with no error.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 19/19.
+
+## 0.1.11: pull request chip on task cards
+
+A done card said "PR open, waiting for a merge", but the board gave no link. Each landing with a pull request now shows a chip (`PR #1404 ↗`) in the card footer, coloured by state: open is blue, merged green, closed grey. Clicking it, or pressing Enter, opens the pull request in the browser without opening the task.
+
+Checked against the live daemon, read-only, with the built app:
+```
+pr chips: PR #1403 ↗:pr-chip pr-open | PR #1404 ↗:pr-chip pr-open | PR #46 ↗:pr-chip pr-merged
+```
+Typecheck 0 errors, lint exit 0. Only the app changed, so 0.1.11 was installed without restarting the daemon.

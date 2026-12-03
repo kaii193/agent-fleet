@@ -2881,3 +2881,29 @@ button.skill-option:hover {
 .context-menu-item.danger {
   color: var(--failed);
 }
+
+.pr-chip {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--running);
+}
+
+.pr-chip:hover,
+.pr-chip:focus-visible {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  outline: none;
+}
+
+.pr-chip.pr-merged {
+  color: var(--done);
+}
+
+.pr-chip.pr-closed {
+  color: var(--muted);
+}

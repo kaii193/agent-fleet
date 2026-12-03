@@ -286,6 +286,14 @@ export function App() {
     runSafely(async () => {
       for (const task of await callDaemon("unarchiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
     });
+  const loadWorkerActivity = useCallback(async (id: string) => {
+    try {
+      return await callDaemon("listWorkerActivity", { id });
+    } catch (error) {
+      reportError(error);
+      return [];
+    }
+  }, [reportError]);
   const openTaskMenu = (task: Task, event: MouseEvent) => {
     event.preventDefault();
     const items = buildTaskMenu(task, {
@@ -445,7 +453,7 @@ export function App() {
       <section className="main">
         <header className="top">
           <h1>{title}</h1>
-          <StatsBar runs={visibleRuns} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
+          <StatsBar runs={visibleRuns} stoppedTasks={visibleTasks.filter((task) => task.stage === "failed" || task.stage === "rejected").length} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
           <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
             daemon {state.connectionStatus}
           </span>
@@ -606,6 +614,8 @@ export function App() {
                 projects={state.projects}
                 agents={agentProfiles}
                 now={now}
+                maxSlots={state.daemonInfo?.maxConcurrentRuns ?? 1}
+                onLoadActivity={loadWorkerActivity}
                 onSave={async (settings) => {
                   try {
                     await callDaemon("saveWorkerSettings", settings);

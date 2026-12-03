@@ -3137,3 +3137,29 @@ button.skill-option:hover {
 .worker-summary {
   font-size: 13px;
 }
+
+.worker-running {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.worker-activity {
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12.5px;
+}
+
+.worker-activity .activity-detail {
+  min-width: 280px;
+}
+
+.worker-activity .activity-merged td:nth-child(2) {
+  color: var(--done);
+  font-weight: 600;
+}
+
+.worker-activity .activity-merge-failed td:nth-child(2) {
+  color: var(--failed);
+  font-weight: 600;
+}

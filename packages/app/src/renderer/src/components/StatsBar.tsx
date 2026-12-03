@@ -3,6 +3,7 @@ import { countRunsByStatus } from "../console-model";
 
 interface StatsBarProps {
   runs: readonly Run[];
+  stoppedTasks: number;
   runningEverywhere: number;
   maxConcurrentRuns: number | null;
 }
@@ -10,10 +11,9 @@ interface StatsBarProps {
 const COUNTED_STATUSES: ReadonlyArray<[RunStatus, string]> = [
   ["running", "running"],
   ["queued", "queued"],
-  ["failed", "failed"],
 ];
 
-export function StatsBar({ runs, runningEverywhere, maxConcurrentRuns }: StatsBarProps) {
+export function StatsBar({ runs, stoppedTasks, runningEverywhere, maxConcurrentRuns }: StatsBarProps) {
   const counts = countRunsByStatus(runs);
   const slotShare = maxConcurrentRuns ? Math.min(1, runningEverywhere / maxConcurrentRuns) : 0;
 
@@ -26,6 +26,11 @@ export function StatsBar({ runs, runningEverywhere, maxConcurrentRuns }: StatsBa
           <span>{label}</span>
         </div>
       ))}
+      <div className="stat" data-testid="stat-stopped" title="Tasks in the Stopped column">
+        <i className="swatch swatch-failed" aria-hidden="true" />
+        <b>{stoppedTasks}</b>
+        <span>stopped</span>
+      </div>
       <div className="stat" data-testid="stat-slots">
         <b>
           {runningEverywhere}/{maxConcurrentRuns ?? "?"}

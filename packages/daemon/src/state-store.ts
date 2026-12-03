@@ -155,7 +155,7 @@ const taskSchema = z.object({
 
 const stateSchema = z.object({
   workerSettings: z
-    .array(z.object({ id: z.string(), isEnabled: z.boolean(), mode: z.enum(["shadow", "merge"]).default("shadow"), projectIds: z.array(z.string()), intervalMinutes: z.number().int().min(1).max(1440), agentId: z.string().nullable() }))
+    .array(z.object({ id: z.string(), isEnabled: z.boolean(), mode: z.enum(["shadow", "merge"]).default("shadow"), projectIds: z.array(z.string()), intervalMinutes: z.number().int().min(1).max(1440), agentId: z.string().nullable(), maxParallelReviews: z.number().int().min(1).max(16).default(1) }))
     .optional(),
   maxConcurrentRuns: z.number().int().min(1).max(16).nullable().optional(),
   pausedUntil: z.string().nullable().optional(),

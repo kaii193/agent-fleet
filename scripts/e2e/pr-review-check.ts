@@ -109,7 +109,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
     input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText: "done" });
     finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
-  }, 50);
+  }, input.prompt.includes('"Parallel ') ? 600 : 50);
   return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }) };
 }
 
@@ -201,12 +201,12 @@ check("shadow mode only reads from GitHub", sourceCalls.every((call) => call ===
 const savedState = readFileSync(join(WORK, "pr-reviews.json"), "utf8");
 check("the review state is saved to pr-reviews.json", savedState.includes('"would-merge"'));
 
-const refusedAgent = await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: "nobody" }).then(() => "saved", (error: unknown) => (error instanceof Error ? error.message : String(error)));
-const refusedProject = await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["missing"], intervalMinutes: 5, agentId: null }).then(() => "saved", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+const refusedAgent = await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: "nobody", maxParallelReviews: 1 }).then(() => "saved", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+const refusedProject = await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["missing"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 }).then(() => "saved", (error: unknown) => (error instanceof Error ? error.message : String(error)));
 check("worker settings refuse an unknown agent or repository", refusedAgent.includes("Unknown agent") && refusedProject.length > 0 && refusedProject !== "saved", `${refusedAgent} | ${refusedProject}`);
 
 isMergeRefused = true;
-await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null });
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
 reviews = await settle();
 const refusedTries = sourceCalls.filter((call) => call.startsWith("merge#")).length;
 reviews = await settle();
@@ -221,10 +221,25 @@ check("merge mode also merges a clear pull request without CI", merges.some((mer
 check("merge mode never merges what needs a person, is blocked, waits or is a draft", !merges.some((merge) => ["/1", "/2", "/3", "/5"].some((suffix) => merge.url.endsWith(suffix))) && byNumber(reviews, 5)?.decision === "needs-human", JSON.stringify(merges.map((merge) => merge.url)));
 
 const listsBefore = sourceCalls.filter((call) => call === "list").length;
-await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: [], intervalMinutes: 5, agentId: null });
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: [], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
 reviews = await settle();
 check("a worker with no repositories chosen lists nothing, and keeps recent merges", sourceCalls.filter((call) => call === "list").length === listsBefore && reviews.every((review) => review.decision === "merged"), decisions());
 
+const parallelShas = [commitOn("p-8", "p8.txt"), commitOn("p-9", "p9.txt"), commitOn("p-10", "p10.txt")];
+openPullRequests = [pullRequest(8, "Parallel one", parallelShas[0] ?? ""), pullRequest(9, "Parallel two", parallelShas[1] ?? ""), pullRequest(10, "Parallel three", parallelShas[2] ?? "")];
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "shadow", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 3 });
+const startedBefore = reviewRuns.length;
+await orchestrator.reviewPullRequestsNow(undefined);
+const runningAtOnce = orchestrator.listWorkers()[0]?.activeReviews.length ?? 0;
+reviews = await settle();
+check("parallel reviews start up to the configured number at once", runningAtOnce === 3 && reviewRuns.length === startedBefore + 3, `running at once=${runningAtOnce}, started=${reviewRuns.length - startedBefore}`);
+const activity = orchestrator.listWorkerActivity("pr-reviewer");
+const kinds = new Set(activity.map((entry) => entry.kind));
+check(
+  "the activity log records checks, review starts and finishes with duration, and merges",
+  ["check", "review-started", "review-finished", "merged", "merge-failed"].every((kind) => kinds.has(kind as never)) && activity.some((entry) => entry.kind === "review-finished" && entry.durationMs !== null && entry.runId !== null),
+  [...kinds].join(","),
+);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

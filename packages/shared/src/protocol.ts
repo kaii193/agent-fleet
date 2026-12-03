@@ -68,6 +68,7 @@ export interface DaemonMethods {
   archiveTasks: { params: { taskIds: string[] }; result: Task[] };
   listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
   saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
+  listWorkerActivity: { params: { id: string }; result: WorkerActivity[] };
   reviewPullRequestsNow: { params: { id?: string }; result: PullRequestReview[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
@@ -130,6 +131,20 @@ export interface WorkerSettings {
   projectIds: string[];
   intervalMinutes: number;
   agentId: string | null;
+  maxParallelReviews: number;
+}
+
+export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed";
+
+export interface WorkerActivity {
+  at: string;
+  kind: WorkerActivityKind;
+  pullRequest: string | null;
+  url: string | null;
+  detail: string;
+  runId: string | null;
+  durationMs: number | null;
+  costUsd: number | null;
 }
 
 export interface WorkerInfo extends WorkerSettings {
@@ -137,6 +152,7 @@ export interface WorkerInfo extends WorkerSettings {
   team: string;
   description: string;
   lastCheckedAt: string | null;
+  activeReviews: Array<{ pullRequest: string; runId: string; startedAt: string | null }>;
 }
 
 export type WorktreeDeletionResult =
@@ -170,6 +186,7 @@ export const DAEMON_METHOD_NAMES = [
   "archiveTasks",
   "listPullRequestReviews",
   "saveWorkerSettings",
+  "listWorkerActivity",
   "reviewPullRequestsNow",
   "unarchiveTasks",
   "rejectTask",

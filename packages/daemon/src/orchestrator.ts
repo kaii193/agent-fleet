@@ -8,6 +8,7 @@ import type {
   StorageTarget,
   StorageUsage,
   PullRequestReview,
+  WorkerActivity,
   WorkerInfo,
   WorkerSettings,
   SweepPullRequest,
@@ -287,6 +288,7 @@ export class RunOrchestrator {
         projectIds: this.projects.map((project) => project.id),
         intervalMinutes: intervalMinutes > 0 ? intervalMinutes : DEFAULT_WORKER_INTERVAL_MINUTES,
         agentId: null,
+        maxParallelReviews: 1,
       });
     }
   }
@@ -323,8 +325,14 @@ export class RunOrchestrator {
             ? "Checks your open pull requests, reviews each new commit once, and squash-merges the ones whose CI passed (or that have no CI) and whose review is clear. Pull requests touching deploy/, CI config, migrations, contracts, auth or payments wait for you. It never comments, labels or deletes branches."
             : "Checks your open pull requests, reviews each new commit once and says whether it would squash-merge, block, or hand it to you. Shadow mode: it never merges, comments or labels.",
         lastCheckedAt: this.pullRequestReviewer.lastCheckedAt(),
+        activeReviews: this.pullRequestReviewer.activeReviews(),
       },
     ];
+  }
+
+  listWorkerActivity(id: string): WorkerActivity[] {
+    if (id !== PR_REVIEWER_ID || !this.pullRequestReviewer) throw new OrchestratorError(`Unknown worker ${id}`);
+    return this.pullRequestReviewer.listActivity();
   }
 
   async saveWorkerSettings(settings: WorkerSettings): Promise<WorkerInfo> {
@@ -353,6 +361,7 @@ export class RunOrchestrator {
       findRun: (runId) => this.runs.get(runId),
       removeRunWorktree: (runId) => this.removeRunWorktree(runId),
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
+      maxParallelReviews: () => Math.min(this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1, this.maxConcurrentRuns()),
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
       now: () => this.deps.now(),

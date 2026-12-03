@@ -74,6 +74,7 @@ const workerSettingsSchema = z.object({
   projectIds: z.array(z.string()),
   intervalMinutes: z.number().int().min(1).max(1440),
   agentId: z.string().min(1).nullable(),
+  maxParallelReviews: z.number().int().min(1).max(16),
 });
 const MAX_TASK_GROUP = 100;
 const taskGroupSchema = z.object({ taskIds: z.array(z.string()).min(1).max(MAX_TASK_GROUP) });
@@ -164,6 +165,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     },
     async saveWorkerSettings(params) {
       return orchestrator.saveWorkerSettings(parseParams("saveWorkerSettings", workerSettingsSchema, params));
+    },
+    async listWorkerActivity(params) {
+      return orchestrator.listWorkerActivity(parseParams("listWorkerActivity", z.object({ id: z.string() }), params).id);
     },
     async listPullRequestReviews() {
       return orchestrator.listPullRequestReviews();

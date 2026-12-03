@@ -157,3 +157,23 @@ Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 19/19.
   - It now finishes a landing task whose open pull requests do not wait for an auto-merge, which the fleet never uses. Such a task moves to Done on the next check.
 
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, pr-review-check 20/20, recovery-check 19/19, restart-resume PASS.
+
+## 0.1.16: worker activity, parallel reviews, and a "stopped" counter
+
+The person asked to see what the worker is doing and when, and whether it can review more than one pull request at a time.
+
+- The worker card shows what it is reviewing now ("Reviewing now (2/3): mvp#1403 · 41s, …"), or "Idle · up to N review(s) at a time".
+- **Activity** opens a log kept in `pr-reviewer-activity.json` (the last 200 entries):
+  - each check, with its repositories and the count of each decision;
+  - each review start and finish, with its run, duration, cost and verdict;
+  - each merge, and each refused merge.
+- **Parallel reviews** is a worker setting, `maxParallelReviews`, of 1–16 (default 1). It is capped by the daemon's slot count, because reviews share slots with task runs.
+- Bug found by the new check: a review run that had ended, but whose result was not yet recorded, counted as not running. A check in that window started the same commit again. The first run of the check started 6 reviews instead of 3. A review now counts as pending until its result is recorded. After a daemon restart, a review whose run is gone is cleared, so it runs again.
+- The header's "failed" counter counted every failed run ever made: 2 old runs whose tasks were long done. It is replaced by "stopped", the number of tasks in the Stopped column.
+
+```
+PASS parallel reviews start up to the configured number at once — running at once=3, started=3
+PASS the activity log records checks, review starts and finishes with duration, and merges — check,review-finished,review-started,merged,merge-failed
+22/22 checks passed
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed.

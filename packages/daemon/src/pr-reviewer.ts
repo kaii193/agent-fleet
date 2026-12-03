@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run } from "@agent-fleet/shared";
+import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import { readReviewVerdict } from "./task-coordinator.ts";
 
@@ -15,7 +15,7 @@ const PROTECTED_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
 const MAX_BODY_LENGTH = 4_000;
-const MAX_PARALLEL_REVIEWS = 1;
+const MAX_ACTIVITY = 200;
 const KEEP_MERGED_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MergeableState = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
@@ -62,6 +62,7 @@ export interface PullRequestReviewerHost {
   findRun(runId: string): Run | undefined;
   removeRunWorktree(runId: string): Promise<void>;
   isMergeEnabled(): boolean;
+  maxParallelReviews(): number;
   notify(reviews: PullRequestReview[]): void;
   reportError(message: string, error: unknown): void;
   now(): Date;
@@ -97,6 +98,19 @@ const reviewSchema = z.object({
   mergedAt: z.string().nullable().default(null),
 });
 
+const activitySchema = z.array(
+  z.object({
+    at: z.string(),
+    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed"]),
+    pullRequest: z.string().nullable(),
+    url: z.string().nullable(),
+    detail: z.string(),
+    runId: z.string().nullable(),
+    durationMs: z.number().nullable(),
+    costUsd: z.number().nullable(),
+  }),
+);
+
 export function protectedAreasOf(files: readonly string[]): string[] {
   const areas = new Set<string>();
   for (const file of files) {
@@ -131,11 +145,14 @@ export class PullRequestReviewer {
   private reviews = new Map<string, PullRequestReview>();
   private polling: Promise<void> | null = null;
   private lastPolledAt: string | null = null;
+  private readonly activityPath: string;
+  private activity: WorkerActivity[] = [];
 
   constructor(host: PullRequestReviewerHost, source: PullRequestSource, dataDir: string) {
     this.host = host;
     this.source = source;
     this.statePath = join(dataDir, "pr-reviews.json");
+    this.activityPath = join(dataDir, "pr-reviewer-activity.json");
     this.reportsDir = join(dataDir, "pr-reviews");
   }
 
@@ -152,7 +169,29 @@ export class PullRequestReviewer {
       this.host.reportError(`Ignoring unreadable ${this.statePath}`, parsed.error);
       return;
     }
-    this.reviews = new Map(parsed.data.map((review) => [review.id, review]));
+    this.reviews = new Map(
+      parsed.data.map((review) => {
+        const isLost = review.reviewRunId !== null && !this.isReviewRunning(review);
+        return [review.id, isLost ? { ...review, reviewRunId: null, reviewedSha: null } : review];
+      }),
+    );
+    const activityText = await readFile(this.activityPath, "utf8").catch(() => null);
+    const parsedActivity = activityText ? activitySchema.safeParse(JSON.parse(activityText)) : null;
+    if (parsedActivity?.success) this.activity = parsedActivity.data;
+  }
+
+  listActivity(): WorkerActivity[] {
+    return [...this.activity];
+  }
+
+  activeReviews(): Array<{ pullRequest: string; runId: string; startedAt: string | null }> {
+    return [...this.reviews.values()]
+      .filter((review) => this.isReviewRunning(review))
+      .map((review) => ({ pullRequest: `${review.repository}#${review.number}`, runId: review.reviewRunId ?? "", startedAt: this.host.findRun(review.reviewRunId ?? "")?.startedAt ?? null }));
+  }
+
+  private record(entry: Omit<WorkerActivity, "at" | "runId" | "durationMs" | "costUsd" | "url"> & Partial<Pick<WorkerActivity, "runId" | "durationMs" | "costUsd" | "url">>): void {
+    this.activity = [{ at: this.host.now().toISOString(), runId: null, durationMs: null, costUsd: null, url: null, ...entry }, ...this.activity].slice(0, MAX_ACTIVITY);
   }
 
   lastCheckedAt(): string | null {
@@ -185,6 +224,16 @@ export class PullRequestReviewer {
     const summary = report ? (SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? null) : null;
     const reviewError = verdict ? null : `The review run ended as ${run.status} without a verdict${run.failureReason ? `: ${run.failureReason}` : ""}. Use Review now to try again.`;
     this.put({ ...review, reviewRunId: null, reviewVerdict: verdict, reviewSummary: summary, reviewError });
+    const durationMs = run.startedAt && run.finishedAt ? Date.parse(run.finishedAt) - Date.parse(run.startedAt) : null;
+    this.record({
+      kind: "review-finished",
+      pullRequest: `${review.repository}#${review.number}`,
+      url: review.url,
+      detail: verdict ? `${verdict}${summary ? `: ${summary}` : ""}` : (reviewError ?? "no verdict"),
+      runId: run.id,
+      durationMs,
+      costUsd: run.totalCostUsd,
+    });
     await this.save();
     this.host.notify(this.list());
     await this.poll();
@@ -215,8 +264,15 @@ export class PullRequestReviewer {
     }
     if (this.host.isMergeEnabled()) await this.mergeReady();
     await this.startReviews();
-    await this.save();
     this.lastPolledAt = this.host.now().toISOString();
+    const watched = this.host.repositories();
+    const counts = [...this.reviews.values()].reduce<Record<string, number>>((tally, review) => ({ ...tally, [review.decision]: (tally[review.decision] ?? 0) + 1 }), {});
+    this.record({
+      kind: "check",
+      pullRequest: null,
+      detail: `${watched.map((repository) => repository.name).join(", ") || "no repository"}: ${Object.entries(counts).map(([decision, count]) => `${count} ${decision}`).join(", ") || "no open pull request"}`,
+    });
+    await this.save();
     this.host.notify(this.list());
   }
 
@@ -263,9 +319,11 @@ export class PullRequestReviewer {
         await this.source.squashMerge(repository.repoPath, { url: review.url, headSha: review.headSha, subject: `${review.title} (#${review.number})` });
         const mergedAt = this.host.now().toISOString();
         this.reviews.set(review.id, { ...review, decision: "merged", mergedAt, reasons: [`Squash-merged into ${review.baseRef} by the PR Reviewer Worker`] });
+        this.record({ kind: "merged", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Squash-merged into ${review.baseRef} at ${review.headSha.slice(0, 7)}` });
       } catch (error) {
         this.host.reportError(`Could not merge ${review.repository} #${review.number}`, error);
         this.put({ ...review, reviewError: `Merging failed: ${error instanceof Error ? error.message : String(error)}. Use Review again to retry.` });
+        this.record({ kind: "merge-failed", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: error instanceof Error ? error.message : String(error) });
       }
     }
   }
@@ -276,10 +334,10 @@ export class PullRequestReviewer {
 
   private async startReviews(): Promise<void> {
     const all = [...this.reviews.values()];
-    let slots = MAX_PARALLEL_REVIEWS - all.filter((review) => this.isReviewRunning(review)).length;
+    let slots = this.host.maxParallelReviews() - all.filter((review) => review.reviewRunId !== null).length;
     for (const review of all) {
       if (slots <= 0) return;
-      if (review.decision !== "reviewing" || this.isReviewRunning(review)) continue;
+      if (review.decision !== "reviewing" || review.reviewRunId !== null) continue;
       try {
         await this.startReview(review);
         slots -= 1;
@@ -313,10 +371,12 @@ export class PullRequestReviewer {
     ].join("\n");
     const run = await this.host.startReviewRun({ projectId: review.projectId, headSha: review.headSha, prompt, extraDirs: [this.reportsDir] });
     this.put({ ...review, reviewRunId: run.id, reviewedSha: review.headSha, reviewPath: reportPath, reviewError: null, reviewVerdict: null, reviewSummary: null });
+    this.record({ kind: "review-started", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Reviewing ${review.headSha.slice(0, 7)}: ${review.title}`, runId: run.id });
   }
 
   private async save(): Promise<void> {
     await mkdir(dirname(this.statePath), { recursive: true });
     await writeFile(this.statePath, JSON.stringify(this.list(), null, 2), "utf8");
+    await writeFile(this.activityPath, JSON.stringify(this.activity, null, 2), "utf8");
   }
 }

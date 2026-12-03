@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { AgentProfile, PullRequestReview, RunEvent, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import type { OpenPullRequest, PullRequestSource } from "../../packages/daemon/src/pr-reviewer.ts";
+import type { FixTaskContext } from "../../packages/daemon/src/fix-task-writer.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
@@ -97,6 +98,7 @@ const source: PullRequestSource = {
 };
 
 const reviewRuns: Array<{ title: string; headAtStart: string; model: string }> = [];
+const writerContexts: FixTaskContext[] = [];
 let isHoldingTaskRuns = false;
 const heldTaskRuns: Array<() => void> = [];
 function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
@@ -114,8 +116,11 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const title = /pull request #\d+ "([^"]+)"/.exec(input.prompt)?.[1] ?? "";
     const reportPath = /Write your report to exactly (\S+?\.md)\./.exec(input.prompt)?.[1] ?? "";
     reviewRuns.push({ title, headAtStart: existsSync(worktree) ? git(worktree, "rev-parse", "HEAD") : "missing", model: input.args.includes("--model") ? (input.args[input.args.indexOf("--model") + 1] ?? "") : "default" });
-    const isBug = title === "Has a bug";
-    writeFileSync(reportPath, `# Review\n\n${isBug ? "- app.ts:3 crashes on empty input\n" : ""}Summary: ${isBug ? "Có lỗi crash khi input rỗng." : "Thay đổi ổn."}\nVerdict: ${isBug ? "blocking" : "clear"}\n`);
+    const isBug = title.startsWith("Has a bug");
+    const needsExecBit = title === "Needs exec bit";
+    const finding = isBug ? "- app.ts:3 crashes on empty input\n" : needsExecBit ? "- .githooks/pre-push is mode 100644; hooks need 100755\n" : "";
+    const summary = isBug ? "Có lỗi crash khi input rỗng." : needsExecBit ? "Hook pre-push thiếu quyền thực thi." : "Thay đổi ổn.";
+    writeFileSync(reportPath, `# Review\n\n${finding}Summary: ${summary}\nVerdict: ${isBug || needsExecBit ? "blocking" : "clear"}\n`);
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
     input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText: "done" });
     finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
@@ -169,11 +174,14 @@ const orchestrator = await RunOrchestrator.create({
   now: () => new Date(),
   createId: () => `t${String(++idCounter).padStart(3, "0")}-0000-0000-0000-000000000000`,
   pullRequests: { source, intervalMinutes: 0, dataDir: WORK },
-  writeFixTask: async (context) =>
-    context.title === "Needs deploy change"
+  writeFixTask: async (context) => {
+    writerContexts.push(context);
+    if (context.title === "Needs exec bit") return { canFix: false, blocker: "Phải chạy git update-index --chmod=+x .githooks/pre-push; agent không chạy được git.", title: "", description: "", goal: null };
+    return context.title === "Needs deploy change"
       ? { canFix: false, blocker: "Phải sinh lại file trong deploy/, agent không được sửa ở đó.", title: "", description: "", goal: null }
       : { canFix: true, blocker: null, title: `Fix ${context.failingChecks.join(", ")} on #${context.number}`, description: `Fix it. Log:
-${context.log}`, goal: null },
+${context.log}`, goal: null };
+  },
 });
 
 const byNumber = (reviews: readonly PullRequestReview[], number: number) => reviews.find((review) => review.number === number);
@@ -297,6 +305,23 @@ check(
   unfixable?.decision === "needs-human" && (unfixable.reasons[0] ?? "").includes("deploy/") && !orchestrator.listTasks().some((task) => task.fixesPullRequest?.url.endsWith("/13")) && orchestrator.listWorkerActivity("pr-reviewer").some((entry) => entry.kind === "needs-person" && entry.pullRequest?.endsWith("#13")),
   JSON.stringify(unfixable?.reasons),
 );
+openPullRequests = [pullRequest(14, "Has a bug in review", commitOn("review-bug", "rb.txt"), { headRef: "feat/rb" }), pullRequest(15, "Needs exec bit", commitOn("review-mode", "rm.txt"), { headRef: "feat/rm" })];
+reviews = await settle();
+reviews = await settle();
+const reviewFix = orchestrator.listTasks().find((task) => task.fixesPullRequest?.url.endsWith("/14"));
+check(
+  "a pull request the review blocks gets a fix task written from the review report",
+  Boolean(reviewFix) && writerContexts.some((context) => context.number === 14 && context.problem === "review-findings" && context.log.includes("crashes on empty input")) && (byNumber(reviews, 14)?.reasons[0] ?? "").includes("fix task"),
+  `${reviewFix?.title} · ${byNumber(reviews, 14)?.reasons[0]}`,
+);
+const execBit = byNumber(reviews, 15);
+check(
+  "a review finding no agent can fix goes to Needs you with what a person must do",
+  execBit?.decision === "needs-human" && (execBit.reasons[0] ?? "").includes("--chmod=+x") && !orchestrator.listTasks().some((task) => task.fixesPullRequest?.url.endsWith("/15")) && orchestrator.listWorkerActivity("pr-reviewer").some((entry) => entry.kind === "needs-person" && entry.pullRequest?.endsWith("#15")),
+  JSON.stringify(execBit?.reasons),
+);
+const lastCheck = orchestrator.listWorkerActivity("pr-reviewer").find((entry) => entry.kind === "check")?.detail ?? "";
+check("the check line names each pull request that needs attention and why", lastCheck.includes("#14 blocked: Review:") && lastCheck.includes("#15 needs-human: Agent Fleet cannot fix this"), lastCheck);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

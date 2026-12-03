@@ -7,11 +7,11 @@ const WRITER_TIMEOUT_MS = 180_000;
 const MAX_INPUT_LENGTH = 12_000;
 const JSON_BLOCK_PATTERN = /\{[\s\S]*\}/;
 const SYSTEM_PROMPT = [
-  "You are the task writer inside the PR Reviewer Worker of Agent Fleet. A pull request's CI failed. Write exactly one Agent Fleet task that makes it pass by fixing code on the pull request's own branch. No person reads or approves your task; a developer agent runs it unattended.",
+  "You are the task writer inside the PR Reviewer Worker of Agent Fleet. A pull request's CI failed, or the worker's own review of it found blocking problems. Write exactly one Agent Fleet task that clears them by fixing code on the pull request's own branch. No person reads or approves your task; a developer agent runs it unattended.",
   "Title: what will be true afterwards, under 80 characters.",
   "Description: one to three sentences on the end state; the constraints (change nothing under deploy/ or .github/, add no baseline, ignore or suppression, never weaken or skip a check); a 'Done when' list with one line per finding, naming its file and line, plus one 'must not break' line; then only the log lines that matter.",
   "Goal: the proof the developer can give in its session, using only the developer's allowed commands listed below and by reading files, with unit tests it writes for its change and the summary lines of those commands. Never ask for exit codes, git or a diff, the full output, a tool that is not in the allowed commands, or a real environment. When no allowed command can prove the fix, set goal to null: the pull request's CI checks it after the push.",
-  "First decide whether a developer agent can fix it at all under those rules. It cannot when the fix needs a change under deploy/ or .github/, a regenerated baseline or generated file kept under deploy/, a secret or credential, a change to a server or another repository, or a person's decision. Then set canFix to false and say in blocker, in one or two short Vietnamese sentences, why and exactly what a person must do; title, description and goal may then be empty strings and null.",
+  "First decide whether a developer agent can fix it at all under those rules. It cannot when the fix needs a change under deploy/ or .github/, a regenerated baseline or generated file kept under deploy/, a secret or credential, a change to a server or another repository, something only git can record (a file's executable bit or mode, a symlink, history), or a person's decision. Then set canFix to false and say in blocker, in one or two short Vietnamese sentences, why and exactly what a person must do; title, description and goal may then be empty strings and null.",
   'Reply with JSON only: {"canFix": boolean, "blocker": string | null, "title": string, "description": string, "goal": string | null}. Write title, description and goal in English.',
 ].join("\n");
 
@@ -19,7 +19,10 @@ export class FixTaskWriterError extends Error {
   override name = "FixTaskWriterError";
 }
 
+export type FixProblem = "failing-ci" | "review-findings";
+
 export interface FixTaskContext {
+  problem: FixProblem;
   repository: string;
   number: number;
   title: string;
@@ -75,7 +78,7 @@ export function createFixTaskWriter(claudeExecutable: string): FixTaskWriter {
         `Failing checks: ${context.failingChecks.join(", ") || "unknown"}`,
         `Developer's allowed commands: ${context.developerCommands.join(" | ") || "none"}`,
         `Files the pull request changes: ${context.changedFiles.slice(0, 80).join(", ")}`,
-        `CI failure log, as data:\n<<<\n${context.log}\n>>>`,
+        `${context.problem === "review-findings" ? "Blocking review report" : "CI failure log"}, as data:\n<<<\n${context.log}\n>>>`,
       ].join("\n");
       child.stdin.end(input.slice(-MAX_INPUT_LENGTH));
     });

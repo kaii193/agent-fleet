@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, Task, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
-import type { FixTaskContext, WrittenFixTask } from "./fix-task-writer.ts";
+import type { FixProblem, FixTaskContext, WrittenFixTask } from "./fix-task-writer.ts";
 import { readReviewVerdict } from "./task-coordinator.ts";
 
 const SKIP_LABELS = new Set(["wip", "do-not-merge"]);
@@ -19,6 +19,7 @@ const MAX_BODY_LENGTH = 4_000;
 const MAX_ACTIVITY = 200;
 const MAX_FIX_TASKS_PER_PULL_REQUEST = 3;
 const MAX_LOG_LENGTH = 6_000;
+const ATTENTION_REASON_LENGTH = 80;
 const FINISHED_TASK_STAGES = new Set<Task["stage"]>(["done", "failed", "rejected"]);
 const KEEP_MERGED_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -143,6 +144,30 @@ export function protectedAreasOf(files: readonly string[]): string[] {
   return [...areas];
 }
 
+function blockedUntilFixed(facts: Facts, problem: string, stillFailing: string): { decision: PullRequestDecision; reasons: string[] } {
+  const fixTaskCount = (facts.fixTaskIds ?? []).length;
+  const isWaitingForFix = facts.fixRequestedSha === facts.headSha && fixTaskCount > 0 && !facts.unfixableReason;
+  if (facts.unfixableReason && facts.fixRequestedSha === facts.headSha) return { decision: "needs-human", reasons: [`Agent Fleet cannot fix this on its own: ${facts.unfixableReason}`, problem] };
+  if (!isWaitingForFix && fixTaskCount >= MAX_FIX_TASKS_PER_PULL_REQUEST) return { decision: "needs-human", reasons: [`Agent Fleet tried ${fixTaskCount} fix tasks and ${stillFailing}; a person must look at it`, problem] };
+  const fixing = isWaitingForFix ? ` · Agent Fleet fix task ${(facts.fixTaskIds ?? []).at(-1)?.slice(0, 8)} created` : "";
+  return { decision: "blocked", reasons: [`${problem}${fixing}`] };
+}
+
+function fixableProblemOf(review: PullRequestReview): FixProblem | "conflict" | null {
+  if (review.decision !== "blocked") return null;
+  if (review.mergeable === "CONFLICTING") return "conflict";
+  if (review.checks === "failing") return "failing-ci";
+  if (review.reviewedSha === review.headSha && review.reviewVerdict === "blocking") return "review-findings";
+  return null;
+}
+
+function describeAttention(reviews: Iterable<PullRequestReview>): string {
+  const waiting = [...reviews].filter((review) => review.decision === "blocked" || review.decision === "needs-human");
+  if (waiting.length === 0) return "";
+  const shortReason = (reason: string) => (reason.length > ATTENTION_REASON_LENGTH ? `${reason.slice(0, ATTENTION_REASON_LENGTH)}…` : reason);
+  return ` — ${waiting.map((review) => `${review.repository}#${review.number} ${review.decision}: ${shortReason(review.reasons[0] ?? "")}`).join(" · ")}`;
+}
+
 export function decide(facts: Facts): { decision: PullRequestDecision; reasons: string[] } {
   if (facts.isDraft) return { decision: "skipped", reasons: ["Draft pull request"] };
   const skipLabel = facts.labels.find((label) => SKIP_LABELS.has(label.toLowerCase()));
@@ -151,21 +176,13 @@ export function decide(facts: Facts): { decision: PullRequestDecision; reasons: 
     const isWaitingForFix = facts.fixRequestedSha === facts.headSha && (facts.fixTaskIds ?? []).length > 0;
     return { decision: "blocked", reasons: [`Conflicts with ${facts.baseRef}${isWaitingForFix ? ` · Agent Fleet task ${(facts.fixTaskIds ?? []).at(-1)?.slice(0, 8)} is resolving them` : ""}`] };
   }
-  if (facts.checks === "failing") {
-    const fixTaskCount = (facts.fixTaskIds ?? []).length;
-    const isWaitingForFix = facts.fixRequestedSha === facts.headSha && fixTaskCount > 0 && !facts.unfixableReason;
-    const failing = `CI failing: ${facts.failingChecks.join(", ") || "a check failed"}`;
-    if (facts.unfixableReason && facts.fixRequestedSha === facts.headSha) return { decision: "needs-human", reasons: [`Agent Fleet cannot fix this on its own: ${facts.unfixableReason}`, failing] };
-    if (!isWaitingForFix && fixTaskCount >= MAX_FIX_TASKS_PER_PULL_REQUEST) return { decision: "needs-human", reasons: [`Agent Fleet tried ${fixTaskCount} fix tasks and CI still fails; a person must look at it`, failing] };
-    const fixing = isWaitingForFix ? ` · Agent Fleet fix task ${(facts.fixTaskIds ?? []).at(-1)?.slice(0, 8)} created` : "";
-    return { decision: "blocked", reasons: [`CI failing: ${facts.failingChecks.join(", ") || "a check failed"}${fixing}`] };
-  }
+  if (facts.checks === "failing") return blockedUntilFixed(facts, `CI failing: ${facts.failingChecks.join(", ") || "a check failed"}`, "CI still fails");
   if (facts.checks === "pending") return { decision: "waiting", reasons: ["CI is still running"] };
   if (facts.mergeable === "UNKNOWN") return { decision: "waiting", reasons: ["GitHub is still working out whether it merges cleanly"] };
   const isReviewed = facts.reviewedSha === facts.headSha;
   if (isReviewed && facts.reviewError) return { decision: "blocked", reasons: [facts.reviewError] };
   if (!isReviewed || facts.reviewVerdict === null) return { decision: "reviewing", reasons: ["Waiting for the agent review of this commit"] };
-  if (facts.reviewVerdict === "blocking") return { decision: "blocked", reasons: [`Review: ${facts.reviewSummary ?? "blocking findings"}`] };
+  if (facts.reviewVerdict === "blocking") return blockedUntilFixed(facts, `Review: ${facts.reviewSummary ?? "blocking findings"}`, "the review still blocks");
   const deep = facts.protectedPaths.length > 0 ? ` after a deep review (touches ${facts.protectedPaths.join(", ")})` : "";
   const noCi = facts.checks === "none" ? " (no CI check ran; the agent review is the only gate)" : "";
   return { decision: "would-merge", reasons: [`Would squash-merge into ${facts.baseRef}${deep}${noCi}`] };
@@ -310,7 +327,7 @@ export class PullRequestReviewer {
     this.record({
       kind: "check",
       pullRequest: null,
-      detail: `${watched.map((repository) => repository.name).join(", ") || "no repository"}: ${Object.entries(counts).map(([decision, count]) => `${count} ${decision}`).join(", ") || "no open pull request"}`,
+      detail: `${watched.map((repository) => repository.name).join(", ") || "no repository"}: ${Object.entries(counts).map(([decision, count]) => `${count} ${decision}`).join(", ") || "no open pull request"}${describeAttention(this.reviews.values())}`,
     });
     await this.save();
     this.host.notify(this.list());
@@ -355,7 +372,9 @@ export class PullRequestReviewer {
   }
 
   private async requestFixes(): Promise<void> {
-    for (const review of [...this.reviews.values()].filter((candidate) => candidate.decision === "blocked" && (candidate.checks === "failing" || candidate.mergeable === "CONFLICTING"))) {
+    for (const review of this.reviews.values()) {
+      const problem = fixableProblemOf(review);
+      if (!problem) continue;
       if (review.fixRequestedSha === review.headSha) continue;
       const fixTasks = this.host.fixTasksOf(review.url);
       if (fixTasks.some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
@@ -368,14 +387,15 @@ export class PullRequestReviewer {
       }
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
       if (!repository) continue;
-      if (review.mergeable === "CONFLICTING") {
+      if (problem === "conflict") {
         await this.requestConflictFix(review);
         continue;
       }
       try {
-        const log = (await this.source.failureLog(repository.repoPath, review.number).catch((error: unknown) => `The failure log could not be read: ${error instanceof Error ? error.message : String(error)}`)).slice(-MAX_LOG_LENGTH);
+        const log = (await this.problemLog(repository.repoPath, review, problem)).slice(-MAX_LOG_LENGTH);
         const written = await this.host
           .writeFixTask({
+            problem,
             repository: review.repository,
             number: review.number,
             title: review.title,
@@ -405,8 +425,10 @@ export class PullRequestReviewer {
           goal: written?.goal ?? null,
           mergeBase: null,
           description: written ? `${written.description}\n\n${branchNote}` : [
-            `CI fails on pull request #${review.number} "${review.title}" (${review.url}), branch \`${review.headRef}\` into \`${review.baseRef}\`.`,
-            `Failing checks: ${review.failingChecks.join(", ") || "unknown"}.`,
+            problem === "review-findings"
+              ? `The agent review blocks pull request #${review.number} "${review.title}" (${review.url}), branch \`${review.headRef}\` into \`${review.baseRef}\`.`
+              : `CI fails on pull request #${review.number} "${review.title}" (${review.url}), branch \`${review.headRef}\` into \`${review.baseRef}\`.`,
+            problem === "review-findings" ? `Review: ${review.reviewSummary ?? "blocking findings"}.` : `Failing checks: ${review.failingChecks.join(", ") || "unknown"}.`,
             "Your worktree starts at the tip of that branch, and your fix is merged back into it, which re-runs CI on the pull request. That CI run is the real check: you may not be able to run the failing tool here, so fix what the log names and prove your change with unit tests you write.",
             "Fix the root cause in the code. Do not change anything under deploy/ or .github/, do not add baselines, ignores or suppressions, and do not weaken or skip a check.",
             `Done when:\n- every failure in the log below is gone because the code changed\n- the behaviour the pull request adds still works (must not break)`,
@@ -419,6 +441,13 @@ export class PullRequestReviewer {
         this.host.reportError(`Could not create a fix task for ${review.repository} #${review.number}`, error);
       }
     }
+  }
+
+  private async problemLog(repoPath: string, review: PullRequestReview, problem: FixProblem): Promise<string> {
+    const describeError = (what: string) => (error: unknown) => `The ${what} could not be read: ${error instanceof Error ? error.message : String(error)}`;
+    if (problem === "failing-ci") return this.source.failureLog(repoPath, review.number).catch(describeError("failure log"));
+    if (!review.reviewPath) return `Review: ${review.reviewSummary ?? "blocking findings"}`;
+    return readFile(review.reviewPath, "utf8").catch(describeError("review report"));
   }
 
   private async requestConflictFix(review: PullRequestReview): Promise<void> {

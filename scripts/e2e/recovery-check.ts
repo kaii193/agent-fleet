@@ -267,7 +267,7 @@ check("diagnosis runs on Opus while developers keep their agent's model", [...(m
 const stoppedBeforeEdit = byId(permission.id);
 const edited = await orchestrator.updateTask(permission.id, { title: stoppedBeforeEdit.title, description: stoppedBeforeEdit.description, goal: { condition: "the migration file is valid SQL", rounds: 2 }, mode: stoppedBeforeEdit.mode, risk: stoppedBeforeEdit.risk, priority: stoppedBeforeEdit.priority, dependsOn: stoppedBeforeEdit.dependsOn, targetBranch: stoppedBeforeEdit.targetBranch, integrationBranch: null, parentId: null });
 check("a Stopped task's goal can be fixed and it keeps its finished steps", edited.stage === "failed" && edited.goal?.condition === "the migration file is valid SQL" && edited.devRunIds.length === stoppedBeforeEdit.devRunIds.length, `${edited.stage} goal=${edited.goal?.condition} devRuns=${edited.devRunIds.length}`);
-check("every goal handed to a developer carries the common evidence rules", goalPrompts.length > 0 && goalPrompts.every((prompt) => prompt.includes("How to judge this goal, whoever wrote it") && prompt.includes("never alone makes the goal not met")), `${goalPrompts.length} goal prompt(s)`);
+check("every goal handed to a developer carries the common evidence rules", goalPrompts.length > 0 && goalPrompts.every((prompt) => prompt.includes("How to judge this goal, whoever wrote it") && prompt.includes("never alone makes the goal not met") && prompt.includes("a threshold they miss makes the goal not met")), `${goalPrompts.length} goal prompt(s)`);
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const waitUntil = async (isReady: () => boolean, ms: number) => {
   const until = Date.now() + ms;

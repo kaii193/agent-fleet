@@ -249,3 +249,22 @@ PASS every goal handed to a developer carries the common evidence rules — 5 go
 20/20 checks passed
 ```
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, epic-check 25/25, pr-review-check 25/25, restart-resume PASS.
+
+## 0.1.24: the worker decides on its own
+
+The person: the worker must handle everything with its own agent, and they are not part of the loop. Changes:
+- **An agent writes the fix task.** `fix-task-writer.ts` runs Claude (Sonnet, no tools) on the pull request title, branch, failing checks, changed files, failure log and the developer's allowed commands. It returns the title, description and goal, using the shared rules. If the writer fails, the standard text is used.
+- **Deep review instead of waiting.** A pull request touching `deploy/`, CI config, migrations, contracts, auth or payments is reviewed by the deep reviewer (Opus), with extra instructions for those areas. If the review is clear and CI passed, it is merged like any other.
+- **Conflicts are fixed.** A pull request that conflicts with its base gets "Resolve conflicts of PR #n with <base>": before the developer starts, the daemon merges `origin/<base>` into the worktree, and the developer resolves the markers. Its result goes back to the pull request branch.
+- At most 3 fix tasks per pull request (was 2). After that the reason says "stopped after N fix tasks".
+
+The first real loop, run on 0.1.21–0.1.23:
+- gf-assistant-server#48: fix task → CI green → review clear → squash-merged into dev at 05:18Z.
+- #47: the second fix task removed inline credentials from `tests/conftest.py`. After #48 merged into dev, #47 conflicts with dev, and GitHub runs no CI on it. The conflict task handles that case.
+
+```
+PASS a pull request touching deploy/ is reviewed by the deep reviewer and needs no person — {"reasons":["Would squash-merge into main after a deep review (touches deploy/)"],"model":"opus"}
+PASS a pull request that conflicts with its base gets a task that merges the base in and resolves it — Resolve conflicts of PR #12 with main · … is resolving them
+26/26 checks passed
+```
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, recovery-check 20/20, epic-check 25/25.

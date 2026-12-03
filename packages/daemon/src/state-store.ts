@@ -107,7 +107,7 @@ const taskSchema = z.object({
   targetBranch: z.string().nullable().default(null),
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().nullable().default(null),
-  fixesPullRequest: z.object({ url: z.string(), branch: z.string() }).nullable().default(null),
+  fixesPullRequest: z.object({ url: z.string(), branch: z.string(), mergeBase: z.string().nullable().default(null) }).nullable().default(null),
   diagnosisCount: z.number().int().min(0).default(0),
   isUnclear: z.boolean().default(false),
   failureKind: z.enum(["code", "conflict", "environment", "permission", "spec"]).nullable().default(null),

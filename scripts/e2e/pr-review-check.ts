@@ -118,6 +118,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
 }
 
 const agents: AgentProfile[] = [
+  { id: "deep-reviewer", name: "Deep reviewer", role: "review", model: "opus", skills: ["gf-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] },
   { id: "reviewer", name: "Reviewer", role: "review", model: "sonnet", skills: ["gf-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] },
 ];
 const workflows: Workflow[] = [{ id: "quick", name: "Quick", steps: [{ role: "review", agentId: "reviewer", waitForApproval: false }] }];
@@ -182,9 +183,9 @@ check("a draft is skipped without a review", byNumber(reviews, 1)?.decision === 
 check("failing CI blocks and names the check, without a review", byNumber(reviews, 2)?.decision === "blocked" && (byNumber(reviews, 2)?.reasons[0] ?? "").includes("test") && !reviewRuns.some((run) => run.title === "Failing CI"));
 check("pending CI waits without a review", byNumber(reviews, 3)?.decision === "waiting" && !reviewRuns.some((run) => run.title === "CI still running"));
 check("a clean pull request with a clear review would be squash-merged", byNumber(reviews, 4)?.decision === "would-merge" && (byNumber(reviews, 4)?.reasons[0] ?? "").includes("squash-merge into main"), JSON.stringify(byNumber(reviews, 4)?.reasons));
-check("a pull request touching deploy/ needs a person even when the review is clear", byNumber(reviews, 5)?.decision === "needs-human" && (byNumber(reviews, 5)?.reasons.join(" ") ?? "").includes("deploy/"), JSON.stringify(byNumber(reviews, 5)?.reasons));
+check("a pull request touching deploy/ is reviewed by the deep reviewer and needs no person", byNumber(reviews, 5)?.decision === "would-merge" && (byNumber(reviews, 5)?.reasons.join(" ") ?? "").includes("deep review") && reviewRuns.find((run) => run.title === "Touches deploy")?.model === "opus", JSON.stringify({ reasons: byNumber(reviews, 5)?.reasons, model: reviewRuns.find((run) => run.title === "Touches deploy")?.model }));
 check("a blocking review blocks with its plain summary", byNumber(reviews, 6)?.decision === "blocked" && (byNumber(reviews, 6)?.reasons[0] ?? "").includes("Có lỗi crash"), JSON.stringify(byNumber(reviews, 6)?.reasons));
-check("the review runs in a worktree at the pull request's head commit, on the reviewer's model", reviewRuns.find((run) => run.title === "Clean change")?.headAtStart === sha.clean && reviewRuns.find((run) => run.title === "Has a bug")?.headAtStart === sha.bug && reviewRuns.every((run) => run.model === "sonnet"), JSON.stringify(reviewRuns));
+check("the review runs in a worktree at the pull request's head commit, on the reviewer's model", reviewRuns.find((run) => run.title === "Clean change")?.headAtStart === sha.clean && reviewRuns.find((run) => run.title === "Has a bug")?.headAtStart === sha.bug && reviewRuns.filter((run) => run.title !== "Touches deploy").every((run) => run.model === "sonnet"), JSON.stringify(reviewRuns));
 
 const runsAfterFirst = reviewRuns.length;
 reviews = await settle();
@@ -222,7 +223,7 @@ await orchestrator.reviewPullRequestsNow("p1#7");
 reviews = await settle();
 check("merge mode squash-merges a clear pull request at the reviewed commit, with the PR title as subject", merges.some((merge) => merge.url.endsWith("/4") && merge.headSha === sha.second && merge.subject === "Clean change (#4)") && byNumber(reviews, 4)?.decision === "merged", JSON.stringify(merges));
 check("merge mode also merges a clear pull request without CI", merges.some((merge) => merge.url.endsWith("/7")) && byNumber(reviews, 7)?.decision === "merged");
-check("merge mode never merges what needs a person, is blocked, waits or is a draft", !merges.some((merge) => ["/1", "/2", "/3", "/5"].some((suffix) => merge.url.endsWith(suffix))) && byNumber(reviews, 5)?.decision === "needs-human", JSON.stringify(merges.map((merge) => merge.url)));
+check("merge mode never merges what is blocked, waits or is a draft", !merges.some((merge) => ["/1", "/2", "/3"].some((suffix) => merge.url.endsWith(suffix))), JSON.stringify(merges.map((merge) => merge.url)));
 
 const listsBefore = sourceCalls.filter((call) => call === "list").length;
 await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: [], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
@@ -261,6 +262,11 @@ await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mod
 openPullRequests = [pullRequest(11, "Red CI", commitOn("ci-red-2", "red2.txt"), { checks: "failing", failingChecks: ["security scan"], headRef: "feat/red" })];
 reviews = await settle();
 check("shadow mode creates no fix task", fixTasks().length === 1, `${fixTasks().length}`);
+openPullRequests = [pullRequest(12, "Out of date", commitOn("conflict-1", "c1.txt"), { mergeable: "CONFLICTING", headRef: "feat/old" })];
+await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "merge", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 1 });
+reviews = await settle();
+const conflictTask = orchestrator.listTasks().find((task) => task.fixesPullRequest?.url.endsWith("/12"));
+check("a pull request that conflicts with its base gets a task that merges the base in and resolves it", conflictTask?.fixesPullRequest?.mergeBase === "main" && conflictTask.fixesPullRequest.branch === "feat/old" && (byNumber(reviews, 12)?.reasons[0] ?? "").includes("resolving"), `${conflictTask?.title} · ${byNumber(reviews, 12)?.reasons[0]}`);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

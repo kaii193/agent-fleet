@@ -59,7 +59,7 @@ export interface NewTask extends TaskDraft {
   homeProjectId: string;
   source: TaskSource | null;
   hold: boolean;
-  fixesPullRequest?: { url: string; branch: string } | null;
+  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
 }
 
 export interface TaskHost {
@@ -205,6 +205,12 @@ const GOAL_EVIDENCE_RULES =
 
 export function withEvidenceRules(condition: string): string {
   return `${condition.trim()} (${GOAL_EVIDENCE_RULES})`;
+}
+
+function describeConflictMerge(task: Task): string {
+  const base = task.fixesPullRequest?.mergeBase;
+  if (!base) return "";
+  return `Before you started, agent-fleet merged origin/${base} into this worktree to bring the pull request up to date, and the merge left conflict markers (<<<<<<<, =======, >>>>>>>). Find every file that still has them with the Grep tool, resolve each conflict so both sides keep working, and leave no marker behind. Do not drop the other side's changes.`;
 }
 
 function describeFeatureWorktree(task: Task): string {
@@ -827,6 +833,7 @@ export class TaskCoordinator {
         describeAgent(agent, this.host.sharedSkillsOf(projectId)),
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         describeFeatureWorktree(task),
+        describeConflictMerge(task),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
         "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",

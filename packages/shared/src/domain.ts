@@ -99,7 +99,7 @@ export interface Task {
   reviewSummary: string | null;
   passedSteps: string[];
   archivedAt: string | null;
-  fixesPullRequest?: { url: string; branch: string } | null;
+  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;
   recovery: TaskRecovery | null;

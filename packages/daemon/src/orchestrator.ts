@@ -62,6 +62,7 @@ import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { PlainSummarizer } from "./plain-summary.ts";
+import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 
 export interface AgentSettings {
@@ -104,6 +105,7 @@ export interface OrchestratorDependencies {
   now: () => Date;
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
+  writeFixTask?: FixTaskWriter;
   pullRequests?: PullRequestReviewSettings;
 }
 
@@ -363,6 +365,8 @@ export class RunOrchestrator {
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
       fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
+      writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
+      developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
       maxParallelReviews: () => Math.min(this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1, this.maxConcurrentRuns()),
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -377,6 +381,17 @@ export class RunOrchestrator {
     return (chosenAgent ?? agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review"))?.id ?? null;
   }
 
+  private async mergeBaseForConflictTask(run: Run, repoPath: string): Promise<void> {
+    const mergeBase = this.findTask(run.taskId)?.fixesPullRequest?.mergeBase;
+    if (!mergeBase || run.role !== "dev") return;
+    await this.deps.landingGit.mergeForResolution(runWorktreePath(repoPath, run.worktreeName), mergeBase, `Merge ${mergeBase} into the pull request branch to resolve conflicts`);
+  }
+
+  private deepReviewAgentId(): string | null {
+    const reviewers = this.team.listAgents().filter((agent) => agent.role === "review");
+    return (reviewers.find((agent) => agent.id === "deep-reviewer") ?? reviewers.find((agent) => agent.model === "opus"))?.id ?? this.pullRequestReviewAgentId();
+  }
+
   private async startPullRequestReviewRun(spec: ReviewRunSpec): Promise<Run> {
     const id = this.deps.createId();
     const run = createRunRecord({
@@ -387,7 +402,7 @@ export class RunOrchestrator {
       baseCommit: spec.headSha,
       createdAt: this.deps.now().toISOString(),
       role: "pr-review",
-      agentId: this.pullRequestReviewAgentId(),
+      agentId: spec.isDeep ? this.deepReviewAgentId() : this.pullRequestReviewAgentId(),
       extraDirs: spec.extraDirs,
     });
     this.runs.set(id, run);
@@ -401,9 +416,9 @@ export class RunOrchestrator {
     const quick = this.team.listWorkflows().find((workflow) => workflow.id === "quick");
     const task = await this.taskCoordinator.createTask({
       homeProjectId: spec.projectId,
-      title: `Fix CI on PR #${spec.number}: ${spec.failingChecks.join(", ") || "failing checks"}`.slice(0, 200),
+      title: spec.title.slice(0, 200),
       description: spec.description,
-      goal: null,
+      goal: spec.goal ? { condition: spec.goal, rounds: 4 } : null,
       mode: quick ? { kind: "workflow", workflowId: quick.id } : { kind: "auto" },
       priority: "P1",
       risk: "low",
@@ -413,7 +428,7 @@ export class RunOrchestrator {
       integrationBranch: null,
       source: null,
       hold: false,
-      fixesPullRequest: { url: spec.url, branch: spec.branch },
+      fixesPullRequest: { url: spec.url, branch: spec.branch, mergeBase: spec.mergeBase },
     });
     this.pumpTasks();
     return task;
@@ -1516,6 +1531,7 @@ export class RunOrchestrator {
         const baseRef = usesPullRequests || isPullRequestReview ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
         const setupCommands = isPullRequestReview ? [] : (settings?.setupCommands ?? []);
         await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef, setupCommands);
+        await this.mergeBaseForConflictTask(run, project.repoPath);
       } catch (error) {
         if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
         throw error;

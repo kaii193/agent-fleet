@@ -5,6 +5,7 @@ import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
+import type { FailureToSummarize } from "./plain-summary.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -85,6 +86,7 @@ export interface TaskHost {
   persist(): Promise<void>;
   notifyTask(task: Task): void;
   reportError(message: string, error: unknown): void;
+  summarizePlainly(failure: FailureToSummarize): Promise<string | null>;
   now(): Date;
   createId(): string;
 }
@@ -151,6 +153,7 @@ const FRESH_PROGRESS = {
   isUnclear: false,
   failureKind: null,
   failureSummary: null,
+  reviewSummary: null,
   passedSteps: [],
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
@@ -218,6 +221,8 @@ export class TaskCoordinator {
   private readonly host: TaskHost;
   private readonly tasksRoot: string;
   private readonly tasks: Map<string, Task>;
+  private readonly summarizing = new Set<string>();
+  private readonly summarizedReasons = new Map<string, string>();
 
   constructor(host: TaskHost, tasksRoot: string, tasks: readonly Task[]) {
     this.host = host;
@@ -398,6 +403,29 @@ export class TaskCoordinator {
 
   private titlesOf(taskIds: readonly string[]): string {
     return [...new Set(taskIds)].map((taskId) => `"${this.tasks.get(taskId)?.title ?? taskId}"`).join(", ");
+  }
+
+  async fillMissingSummaries(): Promise<void> {
+    const missing = this.listTasks().filter(
+      (task) => task.stage === "failed" && task.failureReason && !task.failureSummary && !this.summarizing.has(task.id) && this.summarizedReasons.get(task.id) !== task.failureReason,
+    );
+    for (const task of missing) {
+      const reason = task.failureReason ?? "";
+      this.summarizing.add(task.id);
+      this.summarizedReasons.set(task.id, reason);
+      try {
+        const summary = await this.host.summarizePlainly({ title: task.title, needsPerson: !task.isRetryable, report: reason });
+        const current = this.tasks.get(task.id);
+        if (summary && current?.stage === "failed" && current.failureReason === reason && !current.failureSummary) {
+          this.update(task.id, { failureSummary: summary });
+          await this.host.persist();
+        }
+      } catch (error) {
+        this.host.reportError(`Could not summarize why task ${task.id} stopped`, error);
+      } finally {
+        this.summarizing.delete(task.id);
+      }
+    }
   }
 
   async passStoppedStep(taskId: string): Promise<Task> {
@@ -846,12 +874,13 @@ export class TaskCoordinator {
       "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
       `Write your report to exactly ${reviewPath}. Name file and line for every finding.`,
       "The developer also runs unattended, with no real environment, credentials or person to ask. Block only on problems the developer can fix in code with the tools it has. Checks that need a running environment, real services, credentials or a person go under a `## Manual checks for the person merging` section; they never make the verdict blocking.",
+      "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what must be fixed and why it matters, or that the change is fine>`; no file paths or jargon there.",
       "The last line of the report must be exactly `Verdict: blocking` if anything must be fixed before this work is gathered, otherwise `Verdict: clear`.",
       "Do not change any code. You run unattended: never ask questions.",
     ].join("\n");
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
     const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
-    this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null, reviewVerdict: null });
+    this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null, reviewVerdict: null, reviewSummary: null });
     await this.host.persist();
   }
 
@@ -859,7 +888,8 @@ export class TaskCoordinator {
     const reviewPath = join(this.taskDirectory(taskId), REVIEW_FILE);
     const review = await readOptional(reviewPath);
     const reviewVerdict = review ? readReviewVerdict(review) : null;
-    this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict });
+    const reviewSummary = review ? (SUMMARY_PATTERN.exec(review)?.[1]?.trim() ?? null) : null;
+    this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict, reviewSummary: reviewSummary || null });
     if (reviewVerdict === "clear") {
       await this.finishStep(taskId);
       return;

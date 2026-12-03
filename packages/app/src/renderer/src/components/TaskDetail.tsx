@@ -143,6 +143,11 @@ export function TaskDetail(props: TaskDetailProps) {
         ) : (
           <p className="failure">{task.failureReason}</p>
         ))}
+      {task.reviewSummary && (
+        <p className="muted" data-testid="review-summary">
+          <strong>Review:</strong> {task.reviewSummary}
+        </p>
+      )}
       {task.passedSteps.length > 0 && (
         <ul className="muted" data-testid="passed-steps">
           {task.passedSteps.map((line) => (

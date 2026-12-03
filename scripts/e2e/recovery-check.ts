@@ -19,6 +19,7 @@ const REPO = join(WORK, "calc");
 const DEADLINE_MS = 180_000;
 const CHECK_COMMAND = `node -e "process.exit(require('fs').existsSync('broken.flag') ? 1 : 0)" # test`;
 const TOOL_COMMAND = "node remove-file.mjs";
+const REVIEW_SUMMARY = "Thay đổi ổn, không cần sửa.";
 const ENVIRONMENT_SUMMARY = "Máy chưa bật database nên chưa chạy được kiểm tra; bật database rồi chạy lại.";
 process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
 
@@ -74,13 +75,13 @@ function act(role: string, title: string, text: string, worktree: string): strin
     const evidence = /without the task's changes: (\S+)/.exec(text)?.[1] ?? "";
     const verdict = text.includes("left conflict markers in:") ? "conflict" : title.includes("environment") ? "environment" : title.includes("permission") ? "permission" : "code";
     const needed = verdict === "environment" ? "start the local database" : verdict === "permission" ? "allow the command `make migrate`" : "nothing";
-    const summary = verdict === "environment" ? ENVIRONMENT_SUMMARY : "Code sai, agent sẽ tự sửa.";
-    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\nSummary: ${summary}\nNeeded: ${needed}\nDiagnosis: ${verdict}\n`);
+    const summary = verdict === "environment" ? `Summary: ${ENVIRONMENT_SUMMARY}\n` : verdict === "permission" ? "" : "Summary: Code sai, agent sẽ tự sửa.\n";
+    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\n${summary}Needed: ${needed}\nDiagnosis: ${verdict}\n`);
     return "done";
   }
   if (role === "review") {
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
-    if (reviewPath) writeFileSync(reviewPath, "# Review\n\nVerdict: clear\n");
+    if (reviewPath) writeFileSync(reviewPath, `# Review\n\nSummary: ${REVIEW_SUMMARY}\nVerdict: clear\n`);
     return "done";
   }
   if (role !== "dev") return "done";
@@ -174,6 +175,7 @@ const orchestrator = await RunOrchestrator.create({
   reportError: (message, error) => log("reportError:", message, error instanceof Error ? error.message : error),
   now: () => new Date(),
   createId: () => `t${String(++idCounter).padStart(3, "0")}-0000-0000-0000-000000000000`,
+  summarizePlainly: async (failure) => `Tóm tắt bằng model: ${failure.title}${failure.needsPerson ? " (cần người)" : ""}`,
 });
 
 const draft = { homeProjectId: "p1", mode: { kind: "auto" as const }, targetBranch: null, priority: "P2" as const, integrationBranch: null, parentId: null, hold: true, dependsOn: [] };
@@ -221,6 +223,13 @@ const permissionTask = byId(permission.id);
 check("a missing permission names the command and gets exactly one more automatic try", permissionTask.stage === "failed" && permissionTask.isRetryable && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Retried once more in 15 minutes"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
 check("no task was moved to On hold by the system", orchestrator.listTasks().every((task) => task.stage !== "on-hold" || task.isHeld === false), orchestrator.listTasks().filter((task) => task.stage === "on-hold").map((task) => task.title).join(", "));
 check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
+const summaryDeadline = Date.now() + 10_000;
+while (Date.now() < summaryDeadline && !byId(permission.id).failureSummary) {
+  orchestrator.pumpTasks();
+  await sleep(200);
+}
+check("a stop without a diagnosis summary gets one from the summarizing model", byId(permission.id).failureSummary === "Tóm tắt bằng model: Needs permission", JSON.stringify(byId(permission.id).failureSummary));
+check("the reviewer's plain summary is kept on the task", byId(feature.id).reviewSummary === REVIEW_SUMMARY, JSON.stringify(byId(feature.id).reviewSummary));
 check("a stopped task shows the diagnosis's plain summary", environmentTask.failureSummary === ENVIRONMENT_SUMMARY, JSON.stringify(environmentTask.failureSummary));
 
 const environmentDevRuns = () => runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length;

@@ -21,6 +21,7 @@ import { prepareRunWorktree } from "./worktree-prep.ts";
 import { systemLandingGit } from "./task-landing.ts";
 import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
+import { createPlainSummarizer } from "./plain-summary.ts";
 
 process.env.PATH = preferGitBash(process.env.PATH, process.platform);
 
@@ -133,6 +134,7 @@ async function startDaemon(): Promise<void> {
     reportError: logger.error,
     now: () => new Date(),
     createId: randomUUID,
+    summarizePlainly: createPlainSummarizer(config.agent.executable),
   });
   orchestratorForShutdown = orchestrator;
   resolveOrchestrator(orchestrator);

@@ -57,6 +57,7 @@ import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-
 import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
+import type { PlainSummarizer } from "./plain-summary.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -97,6 +98,7 @@ export interface OrchestratorDependencies {
   reportError: (message: string, error: unknown) => void;
   now: () => Date;
   createId: () => string;
+  summarizePlainly?: PlainSummarizer;
 }
 
 export class OrchestratorError extends Error {
@@ -481,6 +483,7 @@ export class RunOrchestrator {
         return this.startWaitingTasks();
       })
       .catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
+    this.taskCoordinator.fillMissingSummaries().catch((error: unknown) => this.deps.reportError("Summarizing stopped tasks failed", error));
   }
 
   private async startWaitingTasks(): Promise<void> {
@@ -699,6 +702,7 @@ export class RunOrchestrator {
       persist: () => this.persist(),
       notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
       reportError: (message, error) => this.deps.reportError(message, error),
+      summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
       now: () => this.deps.now(),
       createId: () => this.deps.createId(),
     };

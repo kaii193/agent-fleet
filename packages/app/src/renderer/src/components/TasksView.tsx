@@ -86,6 +86,7 @@ function describeProgress(task: Task): string | null {
   if (isParked(task)) return task.readinessNote;
   if (task.stage === "needs-input") return task.readinessNote ?? "Needs input";
   if (task.stage === "checking") return "Supervisor is checking it";
+  if (task.stage === "developing" && task.fixRunIds.length > 0 && task.reviewSummary) return `Review asked for fixes: ${task.reviewSummary}`;
   if (task.stage === "developing" && task.repoOrder.length > 1) return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
   if (task.stage === "failed") return task.failureReason ?? "Failed";
   if (task.stage === "planning" && task.planRunIds.length > 1) return `Re-planning (round ${task.planRunIds.length})`;

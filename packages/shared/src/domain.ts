@@ -96,6 +96,7 @@ export interface Task {
   diagnosisCount: number;
   diagnosisNote: string | null;
   failureSummary: string | null;
+  reviewSummary: string | null;
   passedSteps: string[];
   isUnclear: boolean;
   failureKind: FailureKind | null;

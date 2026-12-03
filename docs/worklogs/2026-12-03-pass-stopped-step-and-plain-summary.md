@@ -26,6 +26,27 @@ Not in scope: an MCP tool for Pass, and summaries for stops that have no diagnos
 - App: a **Pass this step** button next to **Resume** in the task detail, with a confirmation. The card shows the summary first; without a summary it shows the old Needed/cause text.
 - MCP `get_task` returns `failureSummary`, and the task's status line prefers it.
 
+## 0.1.3: a model summary for every stop, and a review summary
+
+Two requests from the person: every stop must get a summary written by a model, and the reviewer must write one too.
+
+- `plain-summary.ts` runs `claude -p --model haiku --tools ""` once per stop. It sends the stop reason, the task title and whether a person is needed. It returns one or two Vietnamese sentences, and suggests Pass when accepting the current result is reasonable.
+- `TaskCoordinator.fillMissingSummaries` runs on every pump, outside the start chain. It summarizes Stopped tasks that have no summary, including tasks stopped before this version. A reason it has already tried is not tried again; a failure is reported to the daemon log. A summary from the diagnosis is still used first, so no model call is made then.
+- The reviewer writes a `Summary:` line before the verdict. It is stored as `reviewSummary`, shown in the task detail, and shown on the card during a fix round ("Review asked for fixes: …").
+
+The real summarizer on the stop reason of d312bf3f (4.2 s):
+```
+Task #1385 đã bị dừng vì bước kiểm tra xác nhận mục tiêu không đạt, không phải do code lỗi. Cần một người sửa lại cách yêu cầu bằng chứng: chỉ cần ghi tóm tắt và mã thoát của `pnpm nx test go-find-web` cùng toàn bộ output của file spec mới, thay vì dán toàn bộ output hơn 42.000 dòng. Hoặc có thể chấp nhận bằng chứng hiện có và bấm Pass để tiếp tục. Sau khi xử lý xong, hãy chạy lại task.
+```
+
+e2e, with a fake summarizer and a fake reviewer:
+```
+PASS a stop without a diagnosis summary gets one from the summarizing model — "Tóm tắt bằng model: Needs permission"
+PASS the reviewer's plain summary is kept on the task — "Thay đổi ổn, không cần sửa."
+14/14 checks passed
+```
+typecheck: all four packages Done. lint exit 0. Tests: 138 passed.
+
 ## Result
 
 C1–C3 (`node scripts/e2e/recovery-check.ts`, real git, fake claude):

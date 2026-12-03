@@ -151,6 +151,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       const { taskId, draft } = parseParams("updateTask", updateTaskSchema, params);
       return orchestrator.updateTask(taskId, draft);
     },
+    async stopTasks(params) {
+      return orchestrator.stopTasks(parseParams("stopTasks", taskGroupSchema, params).taskIds);
+    },
     async startTasks(params) {
       return orchestrator.startTasks(parseParams("startTasks", taskGroupSchema, params).taskIds);
     },

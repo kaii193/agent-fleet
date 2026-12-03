@@ -40,6 +40,7 @@ import { describeRunActivity } from "./run-activity.ts";
 import { readGoalVerdict, type GoalVerdict } from "./goal-verdict.ts";
 import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
+import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
@@ -140,6 +141,12 @@ const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
+const STOP_SETTLE_ATTEMPTS = 20;
+const STOP_SETTLE_INTERVAL_MS = 250;
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
 const MS_PER_HOUR = 3_600_000;
 const WAITING_FOR_PERSON_LIMIT_MS = 2 * MS_PER_HOUR;
 const STALE_PULL_REQUEST_HOURS = 24;
@@ -665,6 +672,34 @@ export class RunOrchestrator {
     const tasks = await this.taskCoordinator.startTogether(taskIds);
     this.pumpTasks();
     return tasks;
+  }
+
+  async stopTasks(taskIds: readonly string[]): Promise<Task[]> {
+    for (const taskId of taskIds) await this.stopTask(taskId);
+    const isAnyRunStopping = () => this.listRuns().some((run) => taskIds.includes(run.taskId ?? "") && run.status === "running");
+    for (let attempt = 0; attempt < STOP_SETTLE_ATTEMPTS && isAnyRunStopping(); attempt++) await delay(STOP_SETTLE_INTERVAL_MS);
+    return taskIds.map((taskId) => this.requireTask(taskId));
+  }
+
+  private async stopTask(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (task.stage === "backlog") {
+      await this.taskCoordinator.holdTogether([taskId]);
+      return;
+    }
+    const activeRuns = this.listRuns().filter((run) => run.taskId === taskId && (run.status === "queued" || run.status === "running"));
+    if (activeRuns.length === 0) throw new OrchestratorError(`Task ${taskId} is ${task.stage} and has no agent running to stop`);
+    for (const run of activeRuns) {
+      const stopped = await this.stopRun(run.id);
+      if (run.status === "queued") await this.taskCoordinator.onRunFinished(stopped);
+    }
+    await this.persist();
+  }
+
+  private requireTask(taskId: string): Task {
+    const task = this.findTask(taskId);
+    if (!task) throw new OrchestratorError(`Task ${taskId} does not exist`);
+    return task;
   }
 
   holdTasks(taskIds: readonly string[]): Promise<Task[]> {
@@ -1533,7 +1568,7 @@ export class RunOrchestrator {
     const { agent } = this.deps;
     const profile = this.team.listAgents().find((candidate) => candidate.id === run.agentId);
     const model = ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
-    const allowedCommands = (profile?.commandAllowlist ?? []).map((command) => `Bash(${command}:*)`);
+    const bashRules = bashRulesFor(profile?.commandAllowlist ?? []);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const linkPaths = settings?.linkPaths ?? [];
     if (!run.resolvesRunId) {
@@ -1551,7 +1586,8 @@ export class RunOrchestrator {
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
-      allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...allowedCommands],
+      allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...bashRules.allowed],
+      deniedTools: bashRules.denied,
       addDirs: run.extraDirs,
       claudeMdExcludes: workspace?.claudeMdExcludes ?? [],
       maxTurns: agent.maxTurns,

@@ -149,4 +149,12 @@ console.log(diagnosisRestarted ? "PASS a diagnosis cut off by a restart runs aga
 const fixRestarted = startedRoles("interrupted-fix").join(",") === "dev" && fixing?.reviewRound === 1 && fixing.stage === "developing";
 console.log(`interrupted-fix -> started=${startedRoles("interrupted-fix").join(",") || "nothing"} stage=${fixing?.stage} reviewRound=${fixing?.reviewRound}`);
 console.log(fixRestarted ? "PASS a fix round cut off by a restart runs again before any new review" : "FAIL a fix round cut off by a restart must run again");
-process.exit(ok && diagnosisRestarted && fixRestarted ? 0 : 1);
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const [afterDiagnosisStop] = await orchestrator.stopTasks(["interrupted-diagnosis"]);
+const [afterFixStop] = await orchestrator.stopTasks(["interrupted-fix"]);
+const refusedHeld = await orchestrator.stopTasks(["interrupted-held"]).then(() => "stopped", messageOf);
+const stillRunning = orchestrator.listRuns().filter((run) => ["interrupted-diagnosis", "interrupted-fix"].includes(run.taskId ?? "") && run.status === "running").length;
+console.log(`stop -> diagnosis task=${afterDiagnosisStop?.stage} retryable=${afterDiagnosisStop?.isRetryable} · fix task=${afterFixStop?.stage} retryable=${afterFixStop?.isRetryable} · running=${stillRunning} · held: ${refusedHeld}`);
+const stopsWork = afterDiagnosisStop?.stage === "failed" && afterDiagnosisStop.isRetryable === false && afterFixStop?.stage === "failed" && afterFixStop.isRetryable === false && stillRunning === 0 && refusedHeld.includes("no agent running");
+console.log(stopsWork ? "PASS stopping a task stops its agents and leaves it Stopped without an automatic retry; a task with nothing running is refused" : "FAIL stopping tasks");
+process.exit(ok && diagnosisRestarted && fixRestarted && stopsWork ? 0 : 1);

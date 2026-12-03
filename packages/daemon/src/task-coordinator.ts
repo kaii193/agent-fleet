@@ -6,6 +6,7 @@ import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
+import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -193,7 +194,8 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   if (ownSkills.length > 0) {
     lines.push(`Your skills are: ${ownSkills.join(", ")}. Before doing the work, invoke the skill that fits this step with the Skill tool and follow it; the paths and rules in this prompt override the skill's defaults.`);
   }
-  if (agent.commandAllowlist.length > 0) {
+  if (agent.commandAllowlist.includes(ANY_COMMAND)) lines.push(describeAnyCommand());
+  else if (agent.commandAllowlist.length > 0) {
     lines.push(
       `The only shell commands you may run are: ${agent.commandAllowlist.map((command) => `\`${command}\``).join(", ")}. Run them exactly as written from the current directory (you may append arguments). Do not prefix them with cd and do not chain them with && or ;, or they will be refused.`,
     );
@@ -1085,6 +1087,11 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const recovery = task.recovery;
     if (!recovery || recovery.runId !== run.id) return;
+    if (run.status === "stopped") {
+      this.update(taskId, { recovery: null });
+      this.stopByPerson(taskId, `A person stopped the diagnosis of: ${recovery.reason}`);
+      return;
+    }
     await this.host.removeRunWorktree(run.id);
     const diagnosisPath = join(this.taskDirectory(taskId), DIAGNOSIS_FILE);
     const report = (await this.readMasked(diagnosisPath)) ?? "";

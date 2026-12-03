@@ -62,6 +62,7 @@ export interface DaemonMethods {
   updateTask: { params: { taskId: string; draft: Omit<TaskDraftParams, "homeProjectId"> }; result: Task };
   resubmitTask: { params: { taskId: string }; result: Task };
   startTasks: { params: { taskIds: string[] }; result: Task[] };
+  stopTasks: { params: { taskIds: string[] }; result: Task[] };
   holdTasks: { params: { taskIds: string[] }; result: Task[] };
   approveTask: { params: { taskId: string }; result: Task };
   passTask: { params: { taskId: string }; result: Task };
@@ -181,6 +182,7 @@ export const DAEMON_METHOD_NAMES = [
   "updateTask",
   "resubmitTask",
   "startTasks",
+  "stopTasks",
   "holdTasks",
   "approveTask",
   "passTask",

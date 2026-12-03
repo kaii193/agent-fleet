@@ -373,6 +373,30 @@ export const TOOLS: readonly McpTool[] = [
     },
   }),
   defineTool({
+    name: "stop_tasks",
+    title: "Stop Agent Fleet tasks",
+    description:
+      "Stop tasks now. Every agent the task has running or queued is stopped and the task goes to Stopped; start_tasks resumes it later from the step that stopped. A task waiting in Queued is put On hold instead. Tasks with no agent running (Done, On hold, waiting for approval) are refused with the reason. Use it only when the user asks to stop, cancel or pause tasks.",
+    input: z.object({
+      task_ids: z.array(z.string().min(1)).min(1).max(100).describe(`Task ids, or unique prefixes of at least ${MIN_TASK_ID_PREFIX} characters.`),
+    }),
+    async run(args, daemon) {
+      const [tasks, projects] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {})]);
+      const stopped = [];
+      const refused = [];
+      for (const reference of args.task_ids) {
+        const task = findTask(tasks, reference);
+        try {
+          const [after] = await daemon("stopTasks", { taskIds: [task.id] });
+          if (after) stopped.push({ ...summarizeTask(after, projects), next: describeNextStep(after) });
+        } catch (error) {
+          refused.push({ title: task.title, reason: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      return { stopped, refused };
+    },
+  }),
+  defineTool({
     name: "delete_tasks",
     title: "Delete Agent Fleet tasks",
     description:

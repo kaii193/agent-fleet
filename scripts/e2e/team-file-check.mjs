@@ -56,6 +56,7 @@ log(`1 export: loaded=${Boolean(exported.loadedAt)} error=${exported.error} agen
 log(`  daemon agents now: ${await agentLine()}`);
 
 file.agents.find((agent) => agent.id === "planner").model = "opus";
+file.agents.find((agent) => agent.id === "web-dev").allowedCommands = ["pnpm test", "*"];
 file.workspaces = [{ name: "Demo", context: "workspaces/demo/AGENTS.md", sharedSkills: ["gf-start-coding"], claudeMdExcludes: ["~/.claude/CLAUDE.md"] }];
 writeFileSync(TEAM_FILE, `${JSON.stringify(file, null, 2)}\n`);
 const reloaded = await waitFor("external edit to load", async () => ((await daemon("listAgents")).find((agent) => agent.id === "planner")?.model === "opus" ? await agentLine() : null));

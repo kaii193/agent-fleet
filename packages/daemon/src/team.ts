@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentProfile, AgentRole, SkillSummary, StepRole, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { ANY_COMMAND } from "./command-rules.ts";
 
 export class TeamError extends Error {
   override name = "TeamError";
@@ -85,7 +86,7 @@ export class DirectorySkillCatalog implements SkillCatalog {
 function normalizeAllowlist(commands: readonly string[]): string[] {
   const normalized = [...new Set(commands.map((command) => command.trim().replace(/\s+/g, " ")).filter((command) => command.length > 0))];
   if (normalized.length > MAX_ALLOWED_COMMANDS) throw new TeamError(`An agent can have at most ${MAX_ALLOWED_COMMANDS} allowed commands`);
-  const invalid = normalized.filter((command) => command.length > MAX_COMMAND_LENGTH || !ALLOWED_COMMAND_PATTERN.test(command));
+  const invalid = normalized.filter((command) => command !== ANY_COMMAND && (command.length > MAX_COMMAND_LENGTH || !ALLOWED_COMMAND_PATTERN.test(command)));
   if (invalid.length > 0) {
     throw new TeamError(
       `Allowed commands must be a program plus at least one subcommand or flag (e.g. "pnpm test"), without shell characters like ; & | $ > <, and with double quotes only around a whole argument such as a path with spaces: ${invalid.join(", ")}`,

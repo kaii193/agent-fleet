@@ -11,6 +11,7 @@ export interface ClaudeRunOptions {
   appendSystemPromptFile?: string;
   addDirs?: readonly string[];
   claudeMdExcludes?: readonly string[];
+  deniedTools?: readonly string[];
 }
 
 export class InvalidRunOptionsError extends Error {
@@ -99,7 +100,8 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
   if (options.maxTurns !== null) args.push("--max-turns", String(options.maxTurns));
   if (options.maxBudgetUsd !== null) args.push("--max-budget-usd", String(options.maxBudgetUsd));
 
-  if (deniedShellTools.length > 0) args.push("--disallowedTools", deniedShellTools.join(","));
+  const deniedTools = [...deniedShellTools, ...(options.deniedTools ?? [])];
+  if (deniedTools.length > 0) args.push("--disallowedTools", deniedTools.join(","));
   if (options.model) args.push("--model", options.model);
   if (options.appendSystemPromptFile) args.push("--append-system-prompt-file", options.appendSystemPromptFile);
   for (const directory of [...(options.addDirs ?? []), AGENT_TOOLS_DIR]) args.push("--add-dir", directory);

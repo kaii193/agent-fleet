@@ -598,7 +598,7 @@ export function App() {
                 onCheckNow={() => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) }))}
               />
             ) : state.view === "team" ? (
-              <TeamView key={refreshCount} onError={reportError} />
+              <TeamView key={refreshCount} onError={reportError} workers={state.daemonInfo?.workers ?? []} />
             ) : (
               <>
                 <AgentsView

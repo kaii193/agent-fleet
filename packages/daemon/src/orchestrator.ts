@@ -285,9 +285,12 @@ export class RunOrchestrator {
     };
   }
 
-  private async startPullRequestReviewRun(spec: ReviewRunSpec): Promise<Run> {
+  private pullRequestReviewAgentId(): string | null {
     const agents = this.team.listAgents();
-    const reviewer = agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review");
+    return (agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review"))?.id ?? null;
+  }
+
+  private async startPullRequestReviewRun(spec: ReviewRunSpec): Promise<Run> {
     const id = this.deps.createId();
     const run = createRunRecord({
       id,
@@ -297,7 +300,7 @@ export class RunOrchestrator {
       baseCommit: spec.headSha,
       createdAt: this.deps.now().toISOString(),
       role: "pr-review",
-      agentId: reviewer?.id ?? null,
+      agentId: this.pullRequestReviewAgentId(),
       extraDirs: spec.extraDirs,
     });
     this.runs.set(id, run);
@@ -900,6 +903,19 @@ export class RunOrchestrator {
       pausedUntil: this.isPaused() ? (this.pausedUntil?.toISOString() ?? null) : null,
       stuckMinutes: sweep.stuckMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
+      workers: this.deps.pullRequests && this.pullRequestReviewer
+        ? [
+            {
+              id: "pr-reviewer",
+              name: "PR Reviewer Worker",
+              team: "Workers",
+              mode: "shadow",
+              intervalMinutes: this.deps.pullRequests.intervalMinutes,
+              agentId: this.pullRequestReviewAgentId(),
+              description: "Checks your open pull requests, reviews each new commit once and says whether it would squash-merge, block, or hand it to you. Shadow mode: it never merges, comments or labels.",
+            },
+          ]
+        : [],
     };
   }
 

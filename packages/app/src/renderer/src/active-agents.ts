@@ -22,7 +22,7 @@ export const RUN_ROLE_LABELS: Record<RunRole, string> = {
   review: "Review",
   resolve: "Resolve conflict",
   diagnose: "Diagnose",
-  "pr-review": "PR review",
+  "pr-review": "PR Reviewer Worker",
 };
 
 export function agentNameFor(run: Run, agentById: ReadonlyMap<string, AgentProfile>): string {

@@ -43,6 +43,7 @@ export type {
   AgentSetup,
   CreateTaskParams,
   DaemonInfo,
+  WorkerInfo,
   DaemonMessage,
   DaemonMethodName,
   DaemonMethods,

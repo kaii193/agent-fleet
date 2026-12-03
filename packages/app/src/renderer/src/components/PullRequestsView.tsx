@@ -161,7 +161,9 @@ export function PullRequestsView({ tasks, projects, reviews, now, onOpenTask, on
         <span>{doneToday} task(s) finished</span>
         <span>{openedToday} PR(s) opened</span>
         <span>{mergedToday} merged</span>
-        <span className="muted">PR Reviewer is in shadow mode: it reviews and says what it would do, but never merges or comments.</span>
+        <span className="muted">
+          <strong>Workers › PR Reviewer Worker</strong> · shadow mode: it reviews each new commit and says what it would do, but never merges or comments.
+        </span>
         <button type="button" onClick={onCheckNow}>
           Check PRs now
         </button>

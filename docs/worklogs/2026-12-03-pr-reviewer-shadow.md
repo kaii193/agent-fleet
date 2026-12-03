@@ -90,3 +90,18 @@ epic-check 25/25 checks passed
 ```
 
 C5: type-checked; checked in the running app after installing (see the hand-over).
+
+## 0.1.13: the Workers team
+
+The person asked to make it clear that the PR reviewer is the PR Reviewer Worker of a team called Workers.
+
+- `getDaemonInfo` returns `workers`. Each entry has an id, a name, a team, a mode, an interval, the agent it reviews with, and a description.
+- The Team tab has a Workers section with a PR Reviewer Worker card: shadow mode, every 5 min, and the agent it reviews with.
+- The PRs tab header reads "Workers › PR Reviewer Worker · shadow mode".
+- Its runs are labelled "PR Reviewer Worker".
+
+First live results on 0.1.12, before this change:
+- mvp#1404 was reviewed in 23 s for $0.22, and the reviewer decided it would merge. Summary: "Thay đổi đúng như mô tả, không thấy lỗi cần sửa: bàn phím không còn tự bật trên mobile và header đã gọn hơn."
+- gf-assistant-server#47 and #48 are blocked by the "3 · Quét bảo mật" check.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, pr-review-check 13/13. Two existing fixtures, `app-state.test.ts` and `request-handlers.test.ts`, got `workers: []`.

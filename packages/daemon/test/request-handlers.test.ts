@@ -87,6 +87,7 @@ describe("createRequestHandlers", () => {
       pausedUntil: null,
       stuckMinutes: 20,
       agent: { model: null, allowedTools: ["Read"], maxTurns: 1, maxBudgetUsd: 1 },
+      workers: [],
     });
   });
 

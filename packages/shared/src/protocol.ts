@@ -117,6 +117,17 @@ export interface DaemonInfo {
   pausedUntil: string | null;
   stuckMinutes: number;
   agent: AgentSetup;
+  workers: WorkerInfo[];
+}
+
+export interface WorkerInfo {
+  id: string;
+  name: string;
+  team: string;
+  mode: "shadow";
+  intervalMinutes: number;
+  agentId: string | null;
+  description: string;
 }
 
 export type WorktreeDeletionResult =

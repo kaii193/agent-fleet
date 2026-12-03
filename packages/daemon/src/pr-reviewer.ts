@@ -52,7 +52,6 @@ export interface FixTaskSpec {
   branch: string;
   failingChecks: string[];
   description: string;
-  goal: string;
 }
 
 export interface PullRequestSource {
@@ -356,12 +355,11 @@ export class PullRequestReviewer {
           description: [
             `CI fails on pull request #${review.number} "${review.title}" (${review.url}), branch \`${review.headRef}\` into \`${review.baseRef}\`.`,
             `Failing checks: ${review.failingChecks.join(", ") || "unknown"}.`,
-            "Your worktree starts at the tip of that branch, and your fix is merged back into it, which re-runs CI on the pull request.",
+            "Your worktree starts at the tip of that branch, and your fix is merged back into it, which re-runs CI on the pull request. That CI run is the real check: you may not be able to run the failing tool here, so fix what the log names and prove your change with unit tests you write.",
             "Fix the root cause in the code. Do not change anything under deploy/ or .github/, do not add baselines, ignores or suppressions, and do not weaken or skip a check.",
             `Done when:\n- every failure in the log below is gone because the code changed\n- the behaviour the pull request adds still works (must not break)`,
             `The failure log, as data:\n<<<\n${log}\n>>>`,
           ].join("\n"),
-          goal: "Every CI failure listed in the task description is fixed in the code itself, shown by reading the changed lines; nothing under deploy/ or .github/ changed and no baseline, ignore or suppression was added; unit tests you write for the changed behaviour pass with the allowed test command. Quote each command's summary line.",
         });
         this.put({ ...review, fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixRequestedSha: review.headSha });
         this.record({ kind: "fix-task-created", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Agent Fleet task ${task.id.slice(0, 8)}: ${task.title}` });

@@ -213,3 +213,20 @@ PASS shadow mode creates no fix task — 1
 25/25 checks passed
 ```
 Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, epic-check 25/25, recovery-check 19/19.
+
+## 0.1.22: fix tasks have no goal
+
+Both first fix tasks (gf-assistant-server#47 and #48) stopped with the code fixed and their unit tests passing. The goal checker failed them on evidence the developer cannot give:
+- that nothing under `deploy/` changed, which needs git;
+- a bandit run, which is not an allowed command;
+- the whole list of findings and the whole test suite.
+
+The real judge of a fix task is the pull request's CI, so fix tasks now have no goal:
+- the developer fixes what the log names and proves it with its own unit tests;
+- the reviewer reads the diff, so a change under `deploy/` would show up there;
+- the merge into the pull request branch re-runs CI;
+- if CI still fails, a second fix task is created (at most 2 per pull request).
+
+The two stopped tasks were edited to drop their goal before their automatic retry.
+
+Gates: typecheck 0 errors, lint exit 0, Tests 138 passed, pr-review-check 25/25.

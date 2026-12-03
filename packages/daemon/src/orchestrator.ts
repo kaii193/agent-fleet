@@ -403,7 +403,7 @@ export class RunOrchestrator {
       homeProjectId: spec.projectId,
       title: `Fix CI on PR #${spec.number}: ${spec.failingChecks.join(", ") || "failing checks"}`.slice(0, 200),
       description: spec.description,
-      goal: { condition: spec.goal, rounds: 4 },
+      goal: null,
       mode: quick ? { kind: "workflow", workflowId: quick.id } : { kind: "auto" },
       priority: "P1",
       risk: "low",

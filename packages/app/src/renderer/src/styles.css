@@ -2131,6 +2131,13 @@ button.skill-option:hover {
   overflow: hidden;
 }
 
+.clamp-4 {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .task-modal {
   display: flex;
   flex-direction: column;
@@ -2702,6 +2709,27 @@ button.skill-option:hover {
 
 .failure-cause {
   color: var(--muted);
+}
+
+.failure-summary {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.failure-summary-detail {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--attention) 9%, transparent);
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.failure-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  margin-top: 8px;
 }
 
 .feature-row-meta .failure-box {

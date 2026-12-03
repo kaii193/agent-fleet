@@ -19,6 +19,7 @@ const REPO = join(WORK, "calc");
 const DEADLINE_MS = 180_000;
 const CHECK_COMMAND = `node -e "process.exit(require('fs').existsSync('broken.flag') ? 1 : 0)" # test`;
 const TOOL_COMMAND = "node remove-file.mjs";
+const ENVIRONMENT_SUMMARY = "Máy chưa bật database nên chưa chạy được kiểm tra; bật database rồi chạy lại.";
 process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -73,7 +74,8 @@ function act(role: string, title: string, text: string, worktree: string): strin
     const evidence = /without the task's changes: (\S+)/.exec(text)?.[1] ?? "";
     const verdict = text.includes("left conflict markers in:") ? "conflict" : title.includes("environment") ? "environment" : title.includes("permission") ? "permission" : "code";
     const needed = verdict === "environment" ? "start the local database" : verdict === "permission" ? "allow the command `make migrate`" : "nothing";
-    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\nNeeded: ${needed}\nDiagnosis: ${verdict}\n`);
+    const summary = verdict === "environment" ? ENVIRONMENT_SUMMARY : "Code sai, agent sẽ tự sửa.";
+    writeFileSync(diagnosisPath, `# Diagnosis\n\nRoot cause found in the evidence (${existsSync(evidence) ? "evidence present" : "no evidence"}).\n\n## Next approach\nDo it differently.\n\nSummary: ${summary}\nNeeded: ${needed}\nDiagnosis: ${verdict}\n`);
     return "done";
   }
   if (role === "review") {
@@ -219,6 +221,20 @@ const permissionTask = byId(permission.id);
 check("a missing permission names the command and gets exactly one more automatic try", permissionTask.stage === "failed" && permissionTask.isRetryable && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Retried once more in 15 minutes"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
 check("no task was moved to On hold by the system", orchestrator.listTasks().every((task) => task.stage !== "on-hold" || task.isHeld === false), orchestrator.listTasks().filter((task) => task.stage === "on-hold").map((task) => task.title).join(", "));
 check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
+check("a stopped task shows the diagnosis's plain summary", environmentTask.failureSummary === ENVIRONMENT_SUMMARY, JSON.stringify(environmentTask.failureSummary));
+
+const environmentDevRuns = () => runsSeen.filter((run) => run.title === "Needs environment" && run.role === "dev").length;
+const devRunsBeforePass = environmentDevRuns();
+await orchestrator.passTask(environment.id);
+const passDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < passDeadline && byId(environment.id).stage !== "done") {
+  orchestrator.pumpTasks();
+  await sleep(300);
+}
+const passedTask = byId(environment.id);
+check("Pass moves a stopped task past its step to a pull request without rerunning the step", passedTask.stage === "done" && passedTask.landings[0]?.state === "open" && environmentDevRuns() === devRunsBeforePass && passedTask.failureSummary === null, `${passedTask.stage} landings=${passedTask.landings.map((landing) => landing.state).join(",")} devRuns=${devRunsBeforePass}->${environmentDevRuns()}`);
+const passedBody = readFileSync(join(WORK, "tasks", environment.id, "pr-body.md"), "utf8");
+check("the pull request lists the step a person passed and why", passedBody.includes("Steps a person passed") && passedBody.includes(`Develop: passed by a person after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
 
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);

@@ -110,12 +110,13 @@ export function FailureBox({ task }: { task: Task }) {
   return (
     <span className="failure-box" data-testid="failure-box" title={task.failureReason ?? undefined}>
       {failure.kind && <span className={`failure-kind kind-${failure.kind}`}>{failure.kind}</span>}
-      {failure.needed && (
+      {task.failureSummary && <span className="failure-summary clamp-4">{task.failureSummary}</span>}
+      {!task.failureSummary && failure.needed && (
         <span className="failure-needed clamp-3">
           <strong>Needed:</strong> {failure.needed}
         </span>
       )}
-      <span className="failure-cause clamp-2">{failure.cause}</span>
+      {!task.failureSummary && <span className="failure-cause clamp-2">{failure.cause}</span>}
     </span>
   );
 }

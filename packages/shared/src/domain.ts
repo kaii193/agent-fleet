@@ -95,6 +95,8 @@ export interface Task {
   integrationBranch: string | null;
   diagnosisCount: number;
   diagnosisNote: string | null;
+  failureSummary: string | null;
+  passedSteps: string[];
   isUnclear: boolean;
   failureKind: FailureKind | null;
   recovery: TaskRecovery | null;

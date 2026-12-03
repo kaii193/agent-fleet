@@ -251,6 +251,11 @@ export function App() {
 
   const approveTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("approveTask", { taskId }) }));
   const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
+  const passTask = (taskId: string) =>
+    runSafely(async () => {
+      if (!window.confirm("Count the stopped step as done and continue to the next step? The failed check is not run again, and the pull request will say that you passed it.")) return;
+      dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
+    });
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
   const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
     runSafely(async () => {
@@ -546,6 +551,7 @@ export function App() {
               onReject={rejectTask}
               onResubmit={resubmitTask}
               onStart={startTask}
+              onPass={passTask}
               onHold={holdTask}
               onDelete={deleteTask}
               onRequestChanges={requestTaskChanges}

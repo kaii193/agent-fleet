@@ -127,7 +127,7 @@ function describeNextStep(task: Task): string {
   if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
   if (task.stage === "awaiting-approval") return `Waiting for a person to approve the ${step?.role === "plan" ? "plan" : "review"} in the Agent Fleet app.`;
   if (task.stage === "done") return "Finished; the developers' work was gathered into a fleet/ branch of each repository.";
-  if (task.stage === "failed") return `Stopped: ${task.failureReason ?? "unknown reason"}. When the user asks, start_tasks resumes it from the step that stopped.`;
+  if (task.stage === "failed") return `Stopped: ${task.failureSummary ?? task.failureReason ?? "unknown reason"}. When the user asks, start_tasks resumes it from the step that stopped.`;
   if (task.stage === "rejected") return "Rejected by a person.";
   return `Agents are working on the ${step?.role ?? task.stage} step.`;
 }
@@ -346,6 +346,7 @@ export const TOOLS: readonly McpTool[] = [
         currentStep: task.steps[task.stepIndex]?.role ?? null,
         repositoryOrder: task.repoOrder.map((group) => group.map(projectName)),
         reviewVerdict: task.reviewVerdict,
+        failureSummary: task.failureSummary,
         failureReason: task.failureReason,
         runs: runs
           .filter((run) => run.taskId === task.id)

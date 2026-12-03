@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -107,6 +107,8 @@ const MAX_DIAGNOSES = 2;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|permission|spec)\b/im;
 const NEEDED_PATTERN = /^\s*\**Needed:\**\s*(.+)$/im;
+const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
+const STEP_LABELS: Record<StepRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
 const FIXABLE_DIAGNOSES: ReadonlySet<FailureKind> = new Set(["code", "conflict"]);
 const PERSON_ONLY_KINDS: ReadonlySet<FailureKind> = new Set(["permission", "spec"]);
 const FAILURE_RULES = [
@@ -148,6 +150,8 @@ const FRESH_PROGRESS = {
   recovery: null,
   isUnclear: false,
   failureKind: null,
+  failureSummary: null,
+  passedSteps: [],
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input"]);
@@ -200,7 +204,7 @@ function summarizeDiagnosis(report: string): string {
   const lines = report
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line) && !NEEDED_PATTERN.test(line));
+    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line) && !NEEDED_PATTERN.test(line) && !SUMMARY_PATTERN.test(line));
   const text = lines.join(" ");
   return text.length <= DIAGNOSIS_SUMMARY_LENGTH ? text : `${text.slice(0, DIAGNOSIS_SUMMARY_LENGTH)}…`;
 }
@@ -350,7 +354,7 @@ export class TaskCoordinator {
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
       if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
-      if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, isRetryable: false });
+      if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
       else {
@@ -394,6 +398,37 @@ export class TaskCoordinator {
 
   private titlesOf(taskIds: readonly string[]): string {
     return [...new Set(taskIds)].map((taskId) => `"${this.tasks.get(taskId)?.title ?? taskId}"`).join(", ");
+  }
+
+  async passStoppedStep(taskId: string): Promise<Task> {
+    const task = this.requireStage(taskId, "failed");
+    if (task.steps.length === 0) throw new TaskError(`Task ${taskId} stopped before its workflow began, so there is no step to pass; start it again instead`);
+    const step = task.steps[task.stepIndex];
+    const label = step ? STEP_LABELS[step.role] : "Pull request";
+    const passed = `${label}: passed by a person after it stopped with: ${task.failureSummary ?? task.failureReason ?? "no reason recorded"}`;
+    this.update(taskId, {
+      ...this.progressPast(task),
+      stage: "backlog",
+      isHeld: false,
+      isChecked: true,
+      failureReason: null,
+      failureSummary: null,
+      failureKind: null,
+      isRetryable: false,
+      recovery: null,
+      diagnosisCount: 0,
+      passedSteps: [...task.passedSteps, passed],
+    });
+    await this.host.persist();
+    return this.requireTask(taskId);
+  }
+
+  private progressPast(task: Task): Partial<Task> {
+    const step = task.steps[task.stepIndex];
+    if (!step) return {};
+    if (step.role === "dev") return { devStepIndex: task.devStepIndex + 1, fixRunIds: [] };
+    if (step.role === "plan") return { stepIndex: task.stepIndex + 1, devStepIndex: 0, repoOrder: task.repoOrder.length > 0 ? task.repoOrder : [[task.homeProjectId]] };
+    return { stepIndex: task.stepIndex + 1, fixRunIds: [] };
   }
 
   async resubmit(taskId: string): Promise<Task> {
@@ -890,6 +925,7 @@ export class TaskCoordinator {
       await this.startDiagnosis(taskId, kind, reason);
     } catch (error) {
       this.host.reportError(`Could not diagnose task ${taskId}`, error);
+      this.update(taskId, { failureSummary: null });
       this.stopForAutomaticFix(taskId, `${reason}\nThe diagnosis could not start: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -917,13 +953,13 @@ export class TaskCoordinator {
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
       `Write your report to exactly ${diagnosisPath}: the root cause with evidence (file and line, output lines), then a "## Next approach" section with a concrete plan the developer has not tried. Never include secret values.`,
       FAILURE_RULES,
-      "End the report with exactly two lines: `Needed: <exactly what a person must do, or nothing for code and conflict>` and then `Diagnosis: code|conflict|environment|permission|spec`.",
+      "End the report with exactly three lines: `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what went wrong and what they need to do; no file paths, command output or jargon>`, then `Needed: <exactly what a person must do, or nothing for code and conflict>`, then `Diagnosis: code|conflict|environment|permission|spec`.",
       "Do not change any code. You run unattended: never ask questions.",
     ]
       .filter(Boolean)
       .join("\n");
     const run = await this.host.startTaskRun({ taskId, role: "diagnose", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
-    this.update(taskId, { stage: "developing", diagnosisCount: task.diagnosisCount + 1, recovery: { kind, reason, runId: run.id } });
+    this.update(taskId, { stage: "developing", diagnosisCount: task.diagnosisCount + 1, recovery: { kind, reason, runId: run.id }, failureSummary: null });
   }
 
   private async finishDiagnosis(taskId: string, run: Run): Promise<void> {
@@ -936,7 +972,8 @@ export class TaskCoordinator {
     const diagnosis = (DIAGNOSIS_PATTERN.exec(report)?.[1]?.toLowerCase() ?? null) as FailureKind | null;
     const needed = NEEDED_PATTERN.exec(report)?.[1]?.trim() ?? "";
     const summary = summarizeDiagnosis(report);
-    this.update(taskId, { diagnosisNote: summary || null, failureKind: diagnosis });
+    const plainSummary = SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? null;
+    this.update(taskId, { diagnosisNote: summary || null, failureKind: diagnosis, failureSummary: plainSummary || null });
     if (run.status !== "succeeded" || !diagnosis || !FIXABLE_DIAGNOSES.has(diagnosis)) {
       this.update(taskId, { recovery: null });
       const neededLine = needed && !/^nothing\b/i.test(needed) ? `\nNeeded: ${needed}` : "";
@@ -1073,7 +1110,9 @@ export class TaskCoordinator {
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId);
     const childLines = children.map((child) => `- ${child.title} — ${child.landings.map((landing) => `\`${landing.branch}\` (${landing.state})`).join(", ") || "no changes"}`);
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
-    return `${header}${subTasks}${proof}\n---\nOpened by Agent Fleet after the goal was met and the review was clear. Testing: see the checks above.\n`;
+    const passed = task.passedSteps.length > 0 ? `## Steps a person passed without them succeeding\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
+    const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet after a person passed the steps listed above; check them before merging." : "Opened by Agent Fleet after the goal was met and the review was clear.";
+    return `${header}${subTasks}${passed}${proof}\n---\n${ending} Testing: see the checks above.\n`;
   }
 
   private async finishLanding(taskId: string): Promise<void> {
@@ -1127,7 +1166,7 @@ export class TaskCoordinator {
   }
 
   private stopByPerson(taskId: string, reason: string): void {
-    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false });
+    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false, failureSummary: null });
   }
 
   private stopForAutomaticFix(taskId: string, reason: string, kind: FailureKind | null = null): void {
@@ -1188,6 +1227,7 @@ export class TaskCoordinator {
   }
 
   private failRetryably(taskId: string, reason: string): void {
+    this.update(taskId, { failureSummary: null });
     this.stopForAutomaticFix(taskId, reason);
   }
 
@@ -1198,7 +1238,7 @@ export class TaskCoordinator {
       .map((task) => {
         const attempt = task.retryCount + 1;
         const restingStage = task.isHeld ? "on-hold" : "backlog";
-        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null });
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null });
         else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });

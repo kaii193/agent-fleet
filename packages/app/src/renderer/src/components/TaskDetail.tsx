@@ -17,6 +17,7 @@ interface TaskDetailProps {
   onReject: (taskId: string) => Promise<void>;
   onResubmit: (taskId: string) => Promise<void>;
   onStart: (taskId: string) => Promise<void>;
+  onPass: (taskId: string) => Promise<void>;
   onHold: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
@@ -76,7 +77,7 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onHold, onDelete, onRequestChanges, onSelectRun, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onSelectRun, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -132,7 +133,23 @@ export function TaskDetail(props: TaskDetailProps) {
       )}
       <FeatureLinks task={task} tasks={tasks} onSelectTask={onSelectTask} />
       {task.description && <Markdown text={task.description} testId="task-description" />}
-      {task.failureReason && <p className="failure">{task.failureReason}</p>}
+      {task.failureSummary && <p className="failure-summary-detail" data-testid="failure-summary">{task.failureSummary}</p>}
+      {task.failureReason &&
+        (task.failureSummary ? (
+          <details className="failure-details">
+            <summary>Technical details</summary>
+            <p className="failure">{task.failureReason}</p>
+          </details>
+        ) : (
+          <p className="failure">{task.failureReason}</p>
+        ))}
+      {task.passedSteps.length > 0 && (
+        <ul className="muted" data-testid="passed-steps">
+          {task.passedSteps.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
       <p className="muted" data-testid="task-meta">
         {task.priority} · {task.risk ? `${task.risk} risk` : "risk judged by the supervisor"} ·{" "}
         {task.mode.kind === "auto" ? "workflow chosen by risk" : task.mode.kind === "goal-only" ? "goal only" : "fixed workflow"}
@@ -153,10 +170,20 @@ export function TaskDetail(props: TaskDetailProps) {
       )}
       {task.stage === "failed" && (
         <div className="approval">
-          <p className="muted">Stopped. Resume continues from the step that stopped; earlier steps are kept.</p>
-          <button type="button" className="primary" data-testid="resume-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
-            Resume
-          </button>
+          <p className="muted">
+            Stopped. Resume runs the step that stopped again; earlier steps are kept.
+            {task.steps.length > 0 && " Pass counts the stopped step as done and moves on to the next one (review, then the pull request); the pull request lists what you passed."}
+          </p>
+          <div className="actions">
+            <button type="button" className="primary" data-testid="resume-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
+              Resume
+            </button>
+            {task.steps.length > 0 && (
+              <button type="button" data-testid="pass-task-button" disabled={isBusy} onClick={() => act(() => onPass(task.id))}>
+                Pass this step
+              </button>
+            )}
+          </div>
         </div>
       )}
       {task.stage === "backlog" && (

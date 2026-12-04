@@ -255,6 +255,10 @@ export class PullRequestReviewer {
     return [...this.reviews.values()].sort((left, right) => left.repository.localeCompare(right.repository) || right.number - left.number);
   }
 
+  isPolling(): boolean {
+    return this.polling !== null;
+  }
+
   poll(): Promise<void> {
     this.polling ??= this.pollOnce().finally(() => {
       this.polling = null;

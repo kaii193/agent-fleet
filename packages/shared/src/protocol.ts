@@ -160,6 +160,7 @@ export interface WorkerInfo extends WorkerSettings {
   description: string;
   lastCheckedAt: string | null;
   activeReviews: Array<{ pullRequest: string; runId: string; startedAt: string | null }>;
+  isRunning: boolean;
 }
 
 export type WorktreeDeletionResult =

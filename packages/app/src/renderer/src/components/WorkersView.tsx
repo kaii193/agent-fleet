@@ -149,12 +149,13 @@ function WorkerCard({ worker, projects, agents, now, onSave, onRunNow, onLoadAct
         <strong>{worker.name}</strong>
         <span className={`chip ${worker.isEnabled ? "worker-on" : "worker-off"}`}>{worker.isEnabled ? "On" : "Off"}</span>
         <span className={`chip worker-mode-${worker.mode}`}>{MODE_CHIPS[worker.kind][worker.mode]}</span>
+        {worker.isRunning && <span className="chip worker-running-chip" data-testid="worker-running-chip">Running</span>}
         <span className="muted worker-summary">
           {!isPullRequestWorker ? "stopped tasks in every repository" : worker.projectIds.length > 0 ? worker.projectIds.map((id) => projects.find((project) => project.id === id)).filter((project): project is Project => Boolean(project)).map(repositoryName).join(", ") : "no repository"} · every {worker.intervalMinutes} min · {describeLastCheck(worker.lastCheckedAt, now)}
         </span>
         <span className="worker-head-actions">
-          <button type="button" data-testid="worker-run-now" disabled={isBusy} onClick={() => act(() => onRunNow(worker.id))}>
-            Run now
+          <button type="button" data-testid="worker-run-now" disabled={isBusy || worker.isRunning} title={worker.isRunning ? "Already running; wait for it to finish" : undefined} onClick={() => act(() => onRunNow(worker.id))}>
+            {isBusy || worker.isRunning ? "Running…" : "Run now"}
           </button>
           <button type="button" data-testid="worker-activity" aria-expanded={isShowingActivity} onClick={() => setIsShowingActivity((value) => !value)}>
             {isShowingActivity ? "Hide activity" : "Activity"}

@@ -3117,6 +3117,10 @@ button.skill-option:hover {
   color: var(--muted);
 }
 
+.chip.worker-running-chip {
+  color: var(--running);
+}
+
 .worker-warning {
   padding: 8px 10px;
   border-radius: 8px;

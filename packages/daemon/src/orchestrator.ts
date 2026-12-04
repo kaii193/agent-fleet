@@ -171,6 +171,7 @@ const ROLE_MODELS: Partial<Record<RunRole, string>> = { diagnose: "opus" };
 const PR_REVIEWER_ID = "pr-reviewer";
 const TASK_RESCUER_ID = "task-rescuer";
 const DEFAULT_WORKER_INTERVAL_MINUTES = 5;
+const DEFAULT_PARALLEL_REVIEWS = 3;
 const ROLE_TOOLS: Partial<Record<RunRole, readonly string[]>> = {
   supervise: [...READ_TOOLS, "Skill"],
   plan: [...READ_TOOLS, "Edit", "Write", "Skill"],
@@ -308,7 +309,7 @@ export class RunOrchestrator {
         projectIds: this.projects.map((project) => project.id),
         intervalMinutes: intervalMinutes > 0 ? intervalMinutes : DEFAULT_WORKER_INTERVAL_MINUTES,
         agentId: null,
-        maxParallelReviews: 1,
+        maxParallelReviews: DEFAULT_PARALLEL_REVIEWS,
       });
     }
   }
@@ -361,6 +362,7 @@ export class RunOrchestrator {
           : "Looks at tasks that stopped on their own and says what it would do: rewrite how the goal is proven and resume, resume as it is, or hand it to a person. Shadow mode: it changes nothing.",
       lastCheckedAt: this.taskRescuer.lastCheckedAt(),
       activeReviews: [],
+      isRunning: this.taskRescuer.isPolling(),
     };
   }
 
@@ -404,6 +406,7 @@ export class RunOrchestrator {
             : "Checks your open pull requests, reviews each new commit once and says whether it would squash-merge, block, or hand it to you. Shadow mode: it never merges, comments or labels.",
         lastCheckedAt: this.pullRequestReviewer.lastCheckedAt(),
         activeReviews: this.pullRequestReviewer.activeReviews(),
+        isRunning: this.pullRequestReviewer.isPolling() || this.pullRequestReviewer.activeReviews().length >= Math.min(settings.maxParallelReviews, this.maxConcurrentRuns()),
       },
     ];
   }

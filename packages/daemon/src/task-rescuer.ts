@@ -114,6 +114,10 @@ export class TaskRescuer {
     return this.lastPolledAt;
   }
 
+  isPolling(): boolean {
+    return this.polling !== null;
+  }
+
   poll(): Promise<void> {
     this.polling ??= this.pollOnce().finally(() => {
       this.polling = null;

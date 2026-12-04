@@ -195,6 +195,13 @@ try {
   refusal = error instanceof Error ? error.message : String(error);
 }
 check("a new task whose goal will not fit /goal is refused with the limit", refusal.startsWith("Goals are limited to"), refusal);
+const running = orchestrator.runWorkerNow("task-rescuer");
+const isRunningDuring = orchestrator.listWorkers().find((candidate) => candidate.id === "task-rescuer")?.isRunning;
+const askedBeforeSecondClick = asked.length;
+await orchestrator.runWorkerNow("task-rescuer");
+await running;
+const isRunningAfter = orchestrator.listWorkers().find((candidate) => candidate.id === "task-rescuer")?.isRunning;
+check("a running worker says so, a second Run now does not start another check, and it clears when done", isRunningDuring === true && isRunningAfter === false && asked.length === askedBeforeSecondClick, `during=${isRunningDuring} after=${isRunningAfter}`);
 const worker = orchestrator.listWorkers().find((candidate) => candidate.id === "task-rescuer");
 check("the Task Rescue Worker is listed, on and acting by default", worker?.name === "Task Rescue Worker" && worker.kind === "tasks" && worker.isEnabled && worker.mode === "merge", JSON.stringify({ name: worker?.name, kind: worker?.kind, isEnabled: worker?.isEnabled, mode: worker?.mode }));
 

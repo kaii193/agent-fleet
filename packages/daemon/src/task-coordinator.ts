@@ -1451,8 +1451,6 @@ export class TaskCoordinator {
   private async writeProof(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
     const lines = [`# Proof: ${task.title}`, "", `Workflow: ${task.workflowName} · risk: ${task.risk ?? "unknown"} · review rounds: ${task.reviewRound + 1}`, ""];
-    const acceptanceProof = task.reviewPath ? acceptanceProofOf((await readOptional(task.reviewPath)) ?? "") : null;
-    if (acceptanceProof) lines.push(PROOF_SECTION_HEADING, "", acceptanceProof, "");
     lines.push("## Goal", "", task.goal ? task.goal.condition : "No explicit goal; the developers looped on the plan's acceptance criteria.", "");
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);

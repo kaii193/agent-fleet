@@ -88,3 +88,15 @@ Now:
 - Task `44c61aa8` was running, so its goal still says "keep in the repository". It is left running, and its pull request may carry the test file.
 
 Result: acceptance-check 27/27 · lint and typecheck clean.
+
+## Follow-up: the first real pull request (v0.1.50)
+
+PR gofind-assistant#56 (task 44c61aa8) is the first one in the new format. All five criteria have "Đã thử" and "Thấy được", and the routing lines show question → chosen agent.
+
+Two faults:
+- The section ran on into the reviewer's `# Review: …` title and its first notes, because it stopped only at a `##` heading.
+- The proof file repeated the whole section inside "What the developer ran".
+
+Now the section stops at any `#` or `##` heading, and the proof file no longer copies it.
+
+Result: acceptance-check 27/27 (the fake review now has a `# Review:` title after the section, and the PR body must neither carry it nor repeat the section) · `Tests 136 passed (136)` · lint and typecheck clean.

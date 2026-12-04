@@ -112,7 +112,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
     const addsChecks = title === "Reviewer adds a check" && round === 1;
     const proofs: Record<string, string> = {
-      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** đọc tính năng sau khi sửa.\n\n**Thấy được:**\n> feature: real — Tiếng Việt in ra được\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n",
+      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** đọc tính năng sau khi sửa.\n\n**Thấy được:**\n> feature: real — Tiếng Việt in ra được\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n# Review: REVIEW-TITLE-MUST-NOT-LEAK\n\nReviewer notes that belong to the review only.\n\n",
       "Review proves only part": round === 1
         ? "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Thấy được:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Chưa đạt\n\n**Đã thử:** chưa có lệnh nào in câu trả lời.\n\n"
         : "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Thấy được:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi bye.\n\n**Thấy được:**\n> Hỏi: bye\n> Trả lời: goodbye\n\n",
@@ -313,7 +313,7 @@ const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8")) as 
 const body = ledger.find((pr) => pr.body.includes("Try it on a real phone"))?.body ?? "";
 check(
   "the pull request opens with each criterion in plain words, its result, what was tried and what was seen, then the manual checks as boxes, with the full check output folded away",
-  body.indexOf("## Tiêu chí hoàn thành") >= 0 && body.indexOf("## Tiêu chí hoàn thành") < body.indexOf("## Manual checks") && body.includes("### 1. feature.txt says real") && body.includes("**Kết quả:** Đạt") && body.includes("> feature: real") && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
+  body.indexOf("## Tiêu chí hoàn thành") >= 0 && body.indexOf("## Tiêu chí hoàn thành") < body.indexOf("## Manual checks") && body.includes("### 1. feature.txt says real") && body.includes("**Kết quả:** Đạt") && body.includes("> feature: real") && !body.includes("REVIEW-TITLE-MUST-NOT-LEAK") && body.split("## Tiêu chí hoàn thành").length === 2 && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
   body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [") || line.startsWith("<summary>")).join(" | "),
 );
 const acceptanceReview = reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "";

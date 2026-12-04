@@ -95,7 +95,7 @@ export function groupRunsByTask(runs: readonly Run[]): TaskRunGroup[] {
 export function selectAttentionRuns(runs: readonly Run[], now: Date): Run[] {
   const cutoff = now.getTime() - ATTENTION_WINDOW_MS;
   return runs
-    .filter((run) => run.taskId === null)
+    .filter((run) => run.taskId === null && run.role !== "pr-review")
     .filter((run) => ATTENTION_STATUSES.has(run.status) || run.mergeState === "needs-you")
     .filter((run) => new Date(run.finishedAt ?? run.createdAt).getTime() >= cutoff)
     .sort(newestFirst);

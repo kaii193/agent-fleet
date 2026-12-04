@@ -118,3 +118,11 @@ Now:
 - A dev run that finishes after its task has moved past the review step no longer calls `startReview`, which had logged "Task 44c61aa8 has no step 4" after a reopen. The exact race was not reproduced.
 
 Result: acceptance-check 29/29, including a reply with an unmatched `{`, prose braces, the real object and an extra object after it · rescue-check 20/20 · pr-review-check 31/31 · recovery-check 25/25 · epic-check 25/25 · `Tests 137 passed (137)` · lint and typecheck clean.
+
+## Follow-up: an interrupted PR review is not the owner's job (v0.1.54)
+
+After the restart for v0.1.53, the app showed "Needs you (1): gofind-method · Interrupted · You review GitHub pull request #29… · The daemon stopped while this run was active". The PR Reviewer Worker already starts such a review again on load: it resets a lost review's run and commit, and #29 was back to "reviewing". The card was noise.
+
+The Needs you list and the rail's failed/interrupted dot now leave out the PR Reviewer Worker's own runs, as they already left out task runs.
+
+Result: a probe of `selectAttentionRuns` with an interrupted quick run and an interrupted `pr-review` run returns `["quick"]` · `Tests 137 passed (137)` · lint and typecheck clean.

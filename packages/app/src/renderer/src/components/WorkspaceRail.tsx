@@ -68,7 +68,7 @@ function saveCollapsed(collapsed: ReadonlySet<string>): void {
 
 function RunPips({ runs }: { runs: readonly Run[] }) {
   const counts = countRunsByStatus(runs);
-  const quickRunCounts = countRunsByStatus(runs.filter((run) => run.taskId === null));
+  const quickRunCounts = countRunsByStatus(runs.filter((run) => run.taskId === null && run.role !== "pr-review"));
   const needsAttention = quickRunCounts.failed + quickRunCounts.interrupted;
   return (
     <span className="pips">

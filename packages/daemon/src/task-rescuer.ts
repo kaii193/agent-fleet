@@ -6,7 +6,7 @@ import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, keepsEveryThreshold, MAX_DECI
 
 export { keepsEveryThreshold } from "./goal-text.ts";
 
-const MAX_RESCUES_PER_TASK = 2;
+const MAX_RESCUES_PER_TASK = 3;
 const MAX_ACTIVITY = 200;
 const SETTLE_MS = 60_000;
 const STATE_VERSION = 4;

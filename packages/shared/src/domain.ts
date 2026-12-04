@@ -189,7 +189,7 @@ export interface TaskVerification {
 }
 
 export interface TaskDecision {
-  by: "person" | "rescue-worker" | "evaluator";
+  by: "person" | "rescue-worker" | "evaluator" | "planner";
   note: string;
   reason: string | null;
   at: string;

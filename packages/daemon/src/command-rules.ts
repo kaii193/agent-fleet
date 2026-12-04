@@ -32,8 +32,9 @@ export interface BashRules {
 }
 
 export function bashRulesFor(commands: readonly string[]): BashRules {
-  if (commands.includes(ANY_COMMAND)) return { allowed: ["Bash"], denied: COMMANDS_AGENT_FLEET_OWNS.map((command) => `Bash(${command}:*)`) };
-  return { allowed: commands.map(toAllowRule), denied: [] };
+  const denied = COMMANDS_AGENT_FLEET_OWNS.map((command) => `Bash(${command}:*)`);
+  if (commands.includes(ANY_COMMAND)) return { allowed: ["Bash"], denied };
+  return { allowed: commands.map(toAllowRule), denied };
 }
 
 // Claude Code matches "Bash(cmd:*)" on whole words, so "python scripts/:*" never matches

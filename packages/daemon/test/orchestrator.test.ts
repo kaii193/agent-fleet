@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { DaemonNotification, Run, RunEvent } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import type { GitClient } from "../src/git.ts";
@@ -215,16 +216,17 @@ describe("RunOrchestrator projects", () => {
 });
 
 describe("RunOrchestrator runs", () => {
-  it("starts claude in the project repository with a per-run worktree and the prompt", async () => {
+  it("starts claude inside the run's own worktree with the prompt", async () => {
     const { orchestrator, project, startedRuns } = await createOrchestratorWithProject();
 
     const run = await orchestrator.createRun(project.id, "  fix the bug  ");
     await settle();
 
     expect(run.worktreeName).toBe("run-id2");
-    expect(startedRuns[0]?.input.cwd).toBe(REPO_PATH);
+    expect(startedRuns[0]?.input.cwd).toBe(join(REPO_PATH, ".claude", "worktrees", "run-id2"));
     expect(startedRuns[0]?.input.prompt).toBe("fix the bug");
-    expect(startedRuns[0]?.input.args).toEqual(expect.arrayContaining(["--worktree", "run-id2", "--model", "sonnet"]));
+    expect(startedRuns[0]?.input.args).toEqual(expect.arrayContaining(["--model", "sonnet"]));
+    expect(startedRuns[0]?.input.args).not.toContain("--worktree");
   });
 
   it("queues runs beyond the concurrency limit and starts them as slots free up", async () => {

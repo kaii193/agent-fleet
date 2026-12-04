@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
@@ -133,9 +133,9 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   const finished = new Promise<ClaudeRunExit>((done) => {
     finish = done;
   });
-  const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
+  const worktreeName = basename(input.cwd);
   modelsByRole.set(worktreeName.split("-")[0] ?? "", new Set([...(modelsByRole.get(worktreeName.split("-")[0] ?? "") ?? []), input.args.includes("--model") ? (input.args[input.args.indexOf("--model") + 1] ?? "") : "default"]));
-  const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  const worktree = input.cwd;
   if (input.prompt.startsWith("/goal")) goalPrompts.push(input.prompt);
   setTimeout(() => {
     mkdirSync(worktree, { recursive: true });

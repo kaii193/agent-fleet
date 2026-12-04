@@ -36,7 +36,7 @@ const seeded = [
   stoppedTask("weakening", "Writer would drop the threshold", {}),
   stoppedTask("person-stopped", "Stopped by a person", { isStoppedByPerson: true }),
   stoppedTask("just-stopped", "Stopped a moment ago", { updatedAt: new Date(NOW - 5_000).toISOString() }),
-  stoppedTask("used-up", "Rescued twice already", {}),
+  stoppedTask("used-up", "Rescued three times already", {}),
   stoppedTask("conflict", "Criteria contradict each other", {
     failureKind: "spec",
     needsPerson: "Anh/chị cần chọn: (a) đặt dòng phụ ngay sau neo, hoặc (b) chấp nhận dòng phụ có thể mất.",
@@ -52,7 +52,7 @@ const seeded = [
 ];
 mkdirSync(work, { recursive: true });
 const conflictStoppedAt = seeded.find((task) => task.id === "conflict")?.updatedAt ?? null;
-writeFileSync(join(work, "task-rescues.json"), JSON.stringify({ rescues: { "used-up": { count: 2, handledStopAt: null }, conflict: { count: 1, handledStopAt: conflictStoppedAt } }, activity: [] }));
+writeFileSync(join(work, "task-rescues.json"), JSON.stringify({ rescues: { "used-up": { count: 3, handledStopAt: null }, conflict: { count: 1, handledStopAt: conflictStoppedAt } }, activity: [] }));
 for (const task of seeded) mkdirSync(join(tasksRoot, task.id), { recursive: true });
 
 const asked: string[] = [];
@@ -162,7 +162,7 @@ const weakening = task("weakening");
 check("a rewrite that drops a threshold is refused and handed to a person", weakening?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && (weakening.needsPerson ?? "").includes("ngưỡng"), `goal=${weakening?.goal?.condition} needsPerson=${weakening?.needsPerson}`);
 check("tasks a person stopped, and tasks that stopped a moment ago, are left alone", !asked.includes("Stopped by a person") && !asked.includes("Stopped a moment ago") && task("person-stopped")?.needsPerson === null, `asked=${asked.join(" | ")}`);
 const usedUp = task("used-up");
-check("a task rescued twice already goes to Needs human without asking the writer again", !asked.includes("Rescued twice already") && (usedUp?.needsPerson ?? "").includes("2 lần"), `needsPerson=${usedUp?.needsPerson}`);
+check("a task rescued three times already goes to Needs human without asking the writer again", !asked.includes("Rescued three times already") && (usedUp?.needsPerson ?? "").includes("3 lần"), `needsPerson=${usedUp?.needsPerson}`);
 const conflict = task("conflict");
 check(
   "a task handed to a person under the old rules is looked at again, and a contradiction is decided, logged and resumed",

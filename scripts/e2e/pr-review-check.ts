@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { AgentProfile, PullRequestReview, RunEvent, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import type { OpenPullRequest, PullRequestSource } from "../../packages/daemon/src/pr-reviewer.ts";
@@ -106,8 +106,8 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   const finished = new Promise<ClaudeRunExit>((done) => {
     finish = done;
   });
-  const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
-  const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  const worktreeName = basename(input.cwd);
+  const worktree = input.cwd;
   if (isHoldingTaskRuns && !worktreeName.startsWith("pr-review")) {
     heldTaskRuns.push(() => finish({ outcome: "exited", exitCode: 1, stderrTail: "released" }));
     return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }) };

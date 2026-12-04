@@ -72,6 +72,7 @@ export interface TaskHost {
   maskSecrets(text: string): string;
   requireAgent(agentId: string): AgentProfile;
   supervisorAgent(): AgentProfile | undefined;
+  plannerAgent(): AgentProfile | undefined;
   workflowFor(task: Task, risk: TaskRisk): Workflow;
   describeDevelopersFor(projectId: string): string;
   finalMessageOf(runId: string): Promise<string>;
@@ -117,7 +118,11 @@ const VERIFICATION_FILE = "verification.md";
 const BASELINE_FILE = "acceptance-at-base.md";
 const DEVELOPER_LOG_FILE = "developer-log.md";
 const CHECK_TIME_LIMIT = "15 minutes";
-const BLOCKING_QUESTIONS_PATTERN = /^##\s*Blocking questions\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
+const PLAN_DECISIONS_PATTERN = /^##\s*Decisions\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
+const PLAN_ACCEPTANCE_PATTERN = /^##\s*Acceptance commands\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
+const PLAN_NEEDS_PERSON_PATTERN = /^##\s*Needs a person\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
+const NONE_ITEM_PATTERN = /^(?:none|không có|n\/a)\b/i;
+export const BASELINE_NOTE_PREFIX = "The acceptance commands cannot prove this task yet:";
 const ADDED_COMMAND_PATTERN = /^`([^`]+)`/;
 export const TASK_GUIDE_PATH = ".claude/skills/gf-fleet-task/SKILL.md";
 const ADDED_CHECKS_PATTERN = /^##\s*Added checks\s*$([\s\S]*?)(?=^##\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
@@ -228,14 +233,14 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   if (agent.commandAllowlist.includes(ANY_COMMAND)) lines.push(describeAnyCommand());
   else if (agent.commandAllowlist.length > 0) {
     lines.push(
-      `The only shell commands you may run are: ${agent.commandAllowlist.map((command) => `\`${command}\``).join(", ")}. Run them exactly as written from the current directory (you may append arguments). Do not prefix them with cd and do not chain them with && or ;, or they will be refused.`,
+      `These shell commands are pre-approved for you: ${agent.commandAllowlist.map((command) => `\`${command}\``).join(", ")}. Any other command goes through Claude Code's safety check, like in a terminal.`,
     );
   }
   if (agent.instructions) lines.push(`Instructions for you as ${agent.name}:\n${agent.instructions}`);
   return lines.join("\n");
 }
 
-const DECIDED_BY: Record<TaskDecision["by"], string> = { person: "the task's owner", "rescue-worker": "the Task Rescue Worker", evaluator: "the reviewer" };
+const DECIDED_BY: Record<TaskDecision["by"], string> = { person: "the task's owner", "rescue-worker": "the Task Rescue Worker", evaluator: "the reviewer", planner: "the planner" };
 
 export function manualChecksOf(...texts: string[]): string[] {
   const lines: string[] = [];
@@ -305,9 +310,23 @@ function listItems(section: string): string[] {
     .filter(Boolean);
 }
 
-export function blockingQuestionsOf(plan: string): string[] {
-  const section = BLOCKING_QUESTIONS_PATTERN.exec(plan)?.[1] ?? "";
-  return listItems(section).filter((item) => !/^(?:none|không có|n\/a)\b/i.test(item.replace(/^\**/, "")));
+function sectionItems(plan: string, pattern: RegExp): string[] {
+  return listItems(pattern.exec(plan)?.[1] ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
+}
+
+export function planDecisionsOf(plan: string): string[] {
+  return sectionItems(plan, PLAN_DECISIONS_PATTERN);
+}
+
+export function planNeedsPersonOf(plan: string): string[] {
+  return sectionItems(plan, PLAN_NEEDS_PERSON_PATTERN);
+}
+
+export function planAcceptanceOf(plan: string): string[] {
+  return sectionItems(plan, PLAN_ACCEPTANCE_PATTERN)
+    .map((item) => ADDED_COMMAND_PATTERN.exec(item)?.[1]?.trim() ?? "")
+    .filter((command) => command.length > 0 && command.length <= MAX_ACCEPTANCE_COMMAND_LENGTH)
+    .slice(0, MAX_ACCEPTANCE_COMMANDS);
 }
 
 export function baselineProblemOf(results: readonly CheckResult[]): string | null {
@@ -715,14 +734,15 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const isReady = verdict?.isReady === true;
     const reasons = verdict?.reasons || (verdict ? "" : "The supervisor did not give a readiness verdict");
+    const readinessNote = isReady ? reasons || null : `Not clear yet; a planner resolves it before development: ${reasons}`;
     this.update(taskId, {
-      stage: baselineProblem ? "needs-input" : task.isHeld ? "on-hold" : "backlog",
+      stage: task.isHeld ? "on-hold" : "backlog",
       isChecked: true,
       checkRunId: null,
       risk: task.risk ?? verdict?.risk ?? DEFAULT_RISK,
-      readinessNote: baselineProblem ?? (isReady ? reasons || null : `Not clear yet; a planner resolves it before development: ${reasons}`),
+      readinessNote: baselineProblem ? `${BASELINE_NOTE_PREFIX} ${baselineProblem} A planner writes commands that do.${readinessNote ? ` Also: ${readinessNote}` : ""}` : readinessNote,
       commitTitle: verdict?.commitTitle ?? null,
-      isUnclear: !isReady,
+      isUnclear: !isReady || baselineProblem !== null,
     });
     await this.host.persist();
   }
@@ -741,7 +761,7 @@ export class TaskCoordinator {
     const path = join(this.taskDirectory(taskId), BASELINE_FILE);
     await writeFile(path, `# Acceptance commands on the code before the change\n\nRun by Agent Fleet in a copy of the target branch, with the repository's real .env, before any work started. Each must fail here and pass after the change.\n\n${this.host.maskSecrets(results.map(describeResult).join("\n"))}\n`, "utf8");
     const problem = baselineProblemOf(results);
-    return problem ? `Agent Fleet ran the acceptance commands on the code before the change (output: ${path}): ${problem}. Fix the task with update_task; it is checked again.` : null;
+    return problem ? `Agent Fleet ran them on the code before the change (output: ${path}): ${problem}.` : null;
   }
 
   private baselinePath(taskId: string): string {
@@ -754,9 +774,15 @@ export class TaskCoordinator {
     const workflow = this.host.workflowFor(task, isSubTask ? SUB_TASK_WORKFLOW_RISK : risk);
     const skipsPlanning = task.integrationBranch !== null || task.parentId !== null;
     const withoutPlanning = skipsPlanning ? workflow.steps.filter((step) => step.role !== "plan") : workflow.steps;
-    const planner = this.host.workflowFor(task, SUB_TASK_WORKFLOW_RISK).steps.find((step) => step.role === "plan");
+    const plannerAgent = this.host.plannerAgent();
+    const planner = this.host.workflowFor(task, SUB_TASK_WORKFLOW_RISK).steps.find((step) => step.role === "plan") ?? (plannerAgent ? { role: "plan" as const, agentId: plannerAgent.id, waitForApproval: false } : undefined);
     const needsPlanning = task.isUnclear && !withoutPlanning.some((step) => step.role === "plan") && planner !== undefined;
     const steps = needsPlanning && planner ? [planner, ...withoutPlanning] : withoutPlanning;
+    if ((task.readinessNote ?? "").startsWith(BASELINE_NOTE_PREFIX) && !steps.some((step) => step.role === "plan")) {
+      this.update(taskId, { stage: "needs-input", readinessNote: `${task.readinessNote} No planner can rewrite them in this workflow: fix the task with update_task; it is checked again.` });
+      await this.host.persist();
+      return;
+    }
     const workflowName = isSubTask ? `${workflow.name}, no plan (feature part)` : workflow.name;
     this.update(taskId, { risk, workflowName, steps: steps.map((step) => ({ ...step })), stepIndex: 0 });
     await this.startStep(taskId);
@@ -904,12 +930,16 @@ export class TaskCoordinator {
       `You are the planner for agent-fleet task "${task.title}".`,
       task.description ? `\nTask description:\n${task.description}\n` : "",
       previousPlan,
-      task.isUnclear && task.readinessNote ? `Before planning, the supervisor found gaps in this task. Resolve each one from the code and the repositories, choose the option that fits the existing design, and record every decision with its reason under Open Questions: ${task.readinessNote}` : "",
+      task.isUnclear && task.readinessNote ? `Before planning, gaps were found in this task. Resolve each one from the code and the repositories, choose the option that fits the existing design, and record every choice under ## Decisions: ${task.readinessNote}` : "",
+      `The task's acceptance commands, which Agent Fleet runs itself before the work may land: ${task.acceptance.length > 0 ? task.acceptance.map((command) => `\`${command}\``).join(", ") : "none"}.`,
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
       "Plan this task. You run unattended: never ask questions; put anything unclear under Open Questions.",
       "Before the task breakdown, write a `## Real path` section: for each acceptance criterion, follow what the user does (the question asked, the button tapped) through the code the product really runs, from the entry point through routing and the agent or function that answers to the tools, prompts and data it reads, with file and line, for the exact case the criterion describes (for example a guest who is not signed in). Say where this task's change enters that path. If the change never reaches it, for example data the answering agent never reads or a step that stops the user before it, say so plainly: the task would pass its checks and still not work.",
       "Check every threshold and check of the task against the code as it is now: one that would already pass before the change proves nothing; say so.",
-      "End the plan with a `## Blocking questions` section. List there, one `- ` line each, only what a person must decide before development because it changes what gets built or how it is proven and the code cannot answer it: a change that never reaches the real path, a check that already passes before the change, criteria that contradict each other. Write `- None` when there is none. Decide everything else yourself and record it under Open Questions with your reason. A blocking question stops the task until a person answers it in the task description.",
+      "Decide every open choice yourself; nobody answers questions while the task runs. End the plan with three sections:",
+      "- `## Decisions`: every choice that changes what gets built or how it is proven, such as a change that never reaches the real path, criteria that contradict each other, or a check that already passes before the change. Pick the option that keeps every acceptance criterion and number, and widen the change to the real path when that is what makes the task work. One `- ` line each: the decision, then ` — ` and the reason. Write `- None` when there is none. Agent Fleet records them on the task and in the pull request for the owner to check.",
+      `- \`## Acceptance commands\`: only when the task's acceptance commands cannot prove it or a criterion has none. Give the full replacement list, one \`- \` line each starting with the exact shell command in backticks, run from the repository root with the real .env (a script or test the developer must add counts). Each must check the criterion's real result, exit non-zero when it is missing, fail on the code as it is now and finish within ${CHECK_TIME_LIMIT}. Agent Fleet runs them on the code as it is now before development. Leave the section out to keep the task's commands.`,
+      "- `## Needs a person`: only what no agent can do: a missing credential or permission, a server or production change, a change under deploy/ or .github/. One `- ` line each, or `- None`. Anything listed stops the task until a person acts.",
       `Write the plan to exactly ${join(directory, PLAN_FILE)} (this replaces any default location a skill uses).`,
       `Then write ${join(directory, ORDER_FILE)} as JSON {"order": [["repo-name", ...], ...]}: the repositories that need changes, in the order they must change; repositories in the same inner list can change at the same time.`,
       `Use only these repository names (the first is the current directory):\n${describeRepositories([home, ...others])}`,
@@ -946,17 +976,52 @@ export class TaskCoordinator {
       return;
     }
     this.update(taskId, { planPath, repoOrder: order });
-    const questions = blockingQuestionsOf(plan);
-    if (questions.length > 0) {
-      this.update(taskId, {
-        stage: "needs-input",
-        readinessNote: `The planner needs a person to decide before development (plan: ${planPath}):\n${questions.map((question) => `- ${question}`).join("\n")}\nAnswer in the task description with update_task; the task is then checked and planned again.`,
-        revisionNote: "The plan stopped on blocking questions. The person's answers are now in the task description: resolve every blocking question with them, and keep a question blocking only if the answer is still missing.",
-      });
+    this.recordPlannerDecisions(taskId, planDecisionsOf(plan));
+    const acceptanceProblem = await this.takePlannedAcceptance(taskId, planAcceptanceOf(plan));
+    const forPerson = planNeedsPersonOf(plan);
+    if (acceptanceProblem || forPerson.length > 0) {
+      const lines = [acceptanceProblem, ...forPerson.map((item) => `- ${item}`)].filter(Boolean).join("\n");
+      this.update(taskId, { stage: "needs-input", readinessNote: `Only a person can move this task on (plan: ${planPath}):\n${lines}\nWhen it is done, fix the task with update_task if needed; it is checked and planned again.`, revisionNote: "A person acted on what the last plan listed under Needs a person; check it is done and plan again." });
       await this.host.persist();
       return;
     }
     await this.finishStep(taskId);
+  }
+
+  private recordPlannerDecisions(taskId: string, notes: readonly string[]): void {
+    const task = this.requireTask(taskId);
+    const known = new Set(task.decisions.map((decision) => decision.note));
+    let decisions = task.decisions;
+    for (const note of notes) {
+      const trimmed = note.length <= MAX_DECISION_LENGTH ? note : `${note.slice(0, MAX_DECISION_LENGTH - 1)}…`;
+      if (known.has(trimmed)) continue;
+      const next = [...decisions, { by: "planner" as const, note: trimmed, reason: null, at: this.host.now().toISOString() }];
+      if (task.goal && fullGoal(task.goal.condition, next).length > GOAL_CONDITION_LIMIT) break;
+      decisions = next;
+    }
+    if (decisions !== task.decisions) this.update(taskId, { decisions });
+  }
+
+  private async takePlannedAcceptance(taskId: string, commands: readonly string[]): Promise<string | null> {
+    const task = this.requireTask(taskId);
+    if (commands.length === 0 || JSON.stringify(commands) === JSON.stringify(task.acceptance)) {
+      return (task.readinessNote ?? "").startsWith(BASELINE_NOTE_PREFIX) ? "The planner did not replace the acceptance commands that cannot prove the task." : null;
+    }
+    const contradicted = task.goal ? contradictedCommands(task.goal.condition, commands) : [];
+    if (contradicted.length > 0) return `The planner's acceptance commands contradict the goal: ${contradicted.map((command) => `\`${command}\``).join(", ")}.`;
+    const planRunId = task.planRunIds.at(-1);
+    const results = planRunId ? await this.host.acceptanceAtBase(planRunId, commands) : null;
+    if (results) {
+      const path = this.baselinePath(taskId);
+      await writeFile(path, `# Acceptance commands on the code before the change\n\nThe planner's commands, run by Agent Fleet in a copy of the target branch with the repository's real .env. Each must fail here and pass after the change.\n\n${this.host.maskSecrets(results.map(describeResult).join("\n"))}\n`, "utf8");
+      const problem = baselineProblemOf(results);
+      if (problem) return `The planner's acceptance commands cannot prove the task either (output: ${path}): ${problem}.`;
+    }
+    const note = `Acceptance commands replaced by: ${commands.map((command) => `\`${command}\``).join(", ")}`;
+    const decisions = [...this.requireTask(taskId).decisions, { by: "planner" as const, note: note.slice(0, MAX_DECISION_LENGTH), reason: null, at: this.host.now().toISOString() }];
+    const fits = !task.goal || fullGoal(task.goal.condition, decisions).length <= GOAL_CONDITION_LIMIT;
+    this.update(taskId, { acceptance: [...commands], ...(fits ? { decisions } : {}), readinessNote: null });
+    return null;
   }
 
   private parseOrder(taskId: string, text: string | null): string[][] | null {

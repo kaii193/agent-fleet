@@ -14,17 +14,17 @@ function valueAfter(args: readonly string[], flag: string): string | undefined {
 }
 
 describe("buildClaudeArgs", () => {
-  it("runs headless in the named worktree with stream-json output", () => {
+  it("runs headless with stream-json output, started inside the prepared worktree rather than through --worktree", () => {
     const args = buildClaudeArgs(VALID_OPTIONS);
 
     expect(args[0]).toBe("-p");
-    expect(valueAfter(args, "--worktree")).toBe("run-abc123");
+    expect(args).not.toContain("--worktree");
     expect(valueAfter(args, "--output-format")).toBe("stream-json");
     expect(args).toContain("--verbose");
   });
 
-  it("uses dontAsk permission mode so unapproved tools are denied instead of prompting", () => {
-    expect(valueAfter(buildClaudeArgs(VALID_OPTIONS), "--permission-mode")).toBe("dontAsk");
+  it("uses auto permission mode, so an agent works like Claude Code in a terminal with its safety check", () => {
+    expect(valueAfter(buildClaudeArgs(VALID_OPTIONS), "--permission-mode")).toBe("auto");
   });
 
   it("never passes a permission bypass flag or mode", () => {
@@ -35,12 +35,12 @@ describe("buildClaudeArgs", () => {
     expect(joined).not.toMatch(/allow-dangerously/i);
   });
 
-  it("enforces blocking file-tool access outside the working directories", () => {
-    const settings: unknown = JSON.parse(valueAfter(buildClaudeArgs(VALID_OPTIONS), "--settings") ?? "{}");
+  it("denies reading or editing .env and editing deploy/ or .github/, and nothing else by directory", () => {
+    const settings = JSON.parse(valueAfter(buildClaudeArgs(VALID_OPTIONS), "--settings") ?? "{}") as { permissions: Record<string, unknown> };
 
-    expect(settings).toMatchObject({
-      permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true },
-    });
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Read(**/.env)", "Edit(**/.env)", "Edit(**/deploy/**)", "Edit(**/.github/**)"]));
+    expect(settings.permissions).not.toHaveProperty("blockWritesOutsideWorkingDirectories");
+    expect(settings.permissions).not.toHaveProperty("blockReadsOutsideWorkingDirectories");
   });
 
   it("disables inherited MCP servers", () => {
@@ -55,20 +55,9 @@ describe("buildClaudeArgs", () => {
     expect(valueAfter(args, "--max-budget-usd")).toBe("1.5");
   });
 
-  it("denies shell tools that are not explicitly allowed, so read-only commands cannot slip through", () => {
-    expect(valueAfter(buildClaudeArgs(VALID_OPTIONS), "--disallowedTools")).toBe("Bash,PowerShell");
-  });
-
-  it("keeps a shell tool available when a scoped rule for it is allowed", () => {
-    const args = buildClaudeArgs({ ...VALID_OPTIONS, allowedTools: ["Read", "Bash(npm test *)"] });
-
-    expect(valueAfter(args, "--disallowedTools")).toBe("PowerShell");
-  });
-
-  it("omits the deny flag when every shell tool is allowed", () => {
-    const args = buildClaudeArgs({ ...VALID_OPTIONS, allowedTools: ["Bash", "PowerShell"] });
-
-    expect(args).not.toContain("--disallowedTools");
+  it("leaves the shell available to every agent and denies only the tools it is given", () => {
+    expect(buildClaudeArgs(VALID_OPTIONS)).not.toContain("--disallowedTools");
+    expect(valueAfter(buildClaudeArgs({ ...VALID_OPTIONS, deniedTools: ["Bash(git push:*)"] }), "--disallowedTools")).toBe("Bash(git push:*)");
   });
 
   it("appends the run context file to the system prompt only when one is given", () => {

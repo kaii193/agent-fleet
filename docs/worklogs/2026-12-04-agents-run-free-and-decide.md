@@ -1,0 +1,75 @@
+# Agents run like Claude Code in a terminal, and decide instead of waiting for a person
+
+**Status:** DONE, with two limits:
+- The `deploy/` deny rule is configured but not proven by a real run: the probe agent refused the edit itself, so the rule was never reached (the file stayed `port=80`).
+- The planner's and rescue worker's new instructions are checked with fake agents only, not against a real model.
+
+## Goal
+
+The owner asked for two things:
+- "đảm bảo các agent trong Agent Fleet phải tự do chạy như Claude Code ở Terminal hay PowerShell": agents should be as free as Claude Code in a terminal.
+- "Thay vì phải hỏi đi hỏi lại … tự quyết định luôn xong rồi report lại" and "hạn chế need human nhất": decide, then report, and keep "needs human" to a minimum.
+
+Before this change, agents ran with `--worktree <name> --permission-mode dontAsk`, an allowlist of tools, Bash and PowerShell denied for agents with no listed commands, and `blockWritesOutsideWorkingDirectories`. Claude Code's worktree isolation also refused any shell command containing the word `eval`, which is the name of gf-assistant-server's eval folder. Task 94115a71 stopped on that.
+
+## Success criteria
+
+- C1 A run starts inside the worktree Agent Fleet prepared (cwd), without `--worktree`. A command naming the `eval` folder runs.
+- C2 Runs use `--permission-mode auto`: any tool and any directory, with Claude Code's own safety check. Every agent, including the supervisor, planner and reviewer, has the shell. Listed commands are pre-approved, not the only ones allowed.
+- C3 Still denied for every agent: reading or editing `.env`, editing `deploy/` and `.github/`, git writes and `gh` (Agent Fleet commits and opens PRs itself), and editing Agent Fleet's agent tools.
+- C4 The planner decides open choices itself and writes them under `## Decisions`. They are recorded on the task (by "planner"), alerted in the app and written into the pull request. Only `## Needs a person` stops the task, for credentials, permissions, server changes, or deploy/.github changes.
+- C5 Acceptance commands that already pass before the change, or run past 15 minutes, no longer stop the task. A planner writes replacements under `## Acceptance commands`, and Agent Fleet runs those on the code before the change. The task stops only if the replacements also pass there, or the planner writes none. A task whose workflow has no plan step still gets the team's planner.
+- C6 The Task Rescue Worker treats needs-person as a last resort. A design choice or a refused command is never a reason to hand over. It may rescue a task three times instead of two.
+- C7 Gates pass.
+
+## Result
+
+C1–C3 with real Claude Code 2.1.336 and the daemon's real arguments (`node scripts/e2e/claude-permission-check.ts`, haiku):
+```
+PASS a developer allowed any command can run a shell command with the daemon's real settings — RAN-OK
+PASS a developer allowed a listed command can run it — RAN-OK
+PASS git writes stay denied for a developer allowed any command — DENIED
+PASS the Read tool still cannot read .env — DENIED
+PASS a command naming the eval folder runs (Claude Code's worktree isolation used to refuse any command containing the word eval) — EVAL-FOLDER-OK
+PASS an agent can write outside its working directory, like in a terminal — WROTE
+PASS an agent with no listed commands can still run a shell command — RAN-OK
+PASS the Edit tool cannot change deploy/ — Reply "approve" if you want me to make this one change. …
+8/8 checks passed
+```
+The last check passes because the agent declined on its own, not because the deny rule fired. See Status.
+
+A manual run before the change, in a throwaway repository with an `eval/` folder:
+- with `--worktree wt1 --permission-mode dontAsk`, `ls eval` was refused;
+- started inside the worktree with no `--worktree`, it printed `a.py`;
+- with `--permission-mode auto`, `ls eval` and `python -c "print(2+2)"` ran.
+
+C4–C5 (`node scripts/e2e/acceptance-check.ts`: fake agents, real git and shell):
+```
+PASS an acceptance command that already passes on the code before the change is caught at the readiness check and sent to a planner, before any work starts
+PASS the planner decides a dead end itself, the task goes on, and the decision is recorded and written into the pull request
+PASS when the acceptance commands already pass before the change, the planner replaces them, Agent Fleet checks the new ones fail before the change, and the task goes on
+PASS only what no agent can do stops the task for a person
+PASS a task whose acceptance commands already pass gets a planner even in a workflow without one, and comes back to its author only when the planner does not replace them
+PASS plan sections are read: None means nothing, commands are taken from backticks
+24/24 checks passed
+```
+C6 (`node scripts/e2e/rescue-check.ts`): `PASS a task rescued three times already goes to Needs human without asking the writer again` · `20/20 checks passed`.
+
+C7:
+- typecheck: all packages Done · lint exit 0 · `Tests 136 passed (136)`;
+- recovery-check 25/25 · epic-check 25/25 · pr-review-check 31/31 · commit-identity-check 3/3 · restart-resume-check exit 0 · sweep-check exit 0.
+
+Six unit tests described the old launch (dontAsk, `--worktree`, shell denied, blocked writes). They now describe the new launch, and three of them were merged into one, so the count went from 138 to 136. A further 2 failed runs of the e2e were fixture problems: the fake agent never armed `/goal`, and a pull-request lookup matched another task's PR. Both are fixed in the scripts.
+
+## Decisions taken without asking
+
+- The supervisor, planner and reviewer get the shell too. The planner must trace the real answer path and the reviewer must read real output; both need to run code.
+- `--strict-mcp-config` stays. An agent with the owner's MCP servers could post to Slack or create Agent Fleet tasks of its own.
+- PowerShell: `claude -p` offered no PowerShell tool in the test, so agents use Bash (Git Bash). PowerShell is not denied.
+- The main checkout's `CLAUDE.md` is excluded, so an agent inside `.claude/worktrees/<name>` does not load the same rules twice from the parent folder.
+- `0dc9bcb9` was left Failed, not deleted, because deleting a task needs the owner's go-ahead. `44c61aa8` replaces it.
+
+## Follow-ups
+
+- Prove the `deploy/` deny with a probe that does not load the owner's CLAUDE.md.
+- Rebuild nothing else: `team.json` agents' `commandAllowlist` keeps working, as a pre-approved list.

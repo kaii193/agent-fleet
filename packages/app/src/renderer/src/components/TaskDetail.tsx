@@ -168,7 +168,7 @@ export function TaskDetail(props: TaskDetailProps) {
           <ul>
             {task.decisions.map((decision) => (
               <li key={decision.at}>
-                {decision.by === "person" ? "You" : decision.by === "evaluator" ? "Reviewer" : "Task Rescue Worker"}: {decision.reason ?? decision.note}
+                {decision.by === "person" ? "You" : decision.by === "evaluator" ? "Reviewer" : decision.by === "planner" ? "Planner" : "Task Rescue Worker"}: {decision.reason ?? decision.note}
                 {decision.reason && <span className="muted"> ({decision.note})</span>}
               </li>
             ))}

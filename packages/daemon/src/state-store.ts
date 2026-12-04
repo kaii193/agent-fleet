@@ -151,7 +151,7 @@ const taskSchema = z.object({
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),
   verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number() }).nullable().default(null),
-  decisions: z.array(z.object({ by: z.enum(["person", "rescue-worker", "evaluator"]), note: z.string(), reason: z.string().nullable().default(null), at: z.string() })).default([]),
+  decisions: z.array(z.object({ by: z.enum(["person", "rescue-worker", "evaluator", "planner"]), note: z.string(), reason: z.string().nullable().default(null), at: z.string() })).default([]),
   failureReason: z.string().nullable(),
   isRetryable: z.boolean().default(false),
   retryCount: z.number().int().min(0).default(0),

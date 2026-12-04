@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
@@ -71,8 +71,8 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   const finished = new Promise<ClaudeRunExit>((done) => {
     finish = done;
   });
-  const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
-  const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  const worktreeName = basename(input.cwd);
+  const worktree = input.cwd;
   setTimeout(() => {
     mkdirSync(worktree, { recursive: true });
     const role = worktreeName.split("-")[0] ?? "";
@@ -82,7 +82,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     if (role === "plan") {
       const planPath = /Write the plan to exactly (.+?plan\.md)/.exec(input.prompt)?.[1];
       const orderPath = /Then write (.+?order\.json) as JSON/.exec(input.prompt)?.[1];
-      if (planPath) writeFileSync(planPath, `# Plan\n\nGaps resolved: ${input.prompt.includes("the supervisor found gaps") ? "yes" : "no"}\n`);
+      if (planPath) writeFileSync(planPath, `# Plan\n\nGaps resolved: ${input.prompt.includes("gaps were found in this task") ? "yes" : "no"}\n`);
       if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [["calc"]] }));
     }
     if (role === "dev") {

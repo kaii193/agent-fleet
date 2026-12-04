@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
-import { blockingQuestionsOf } from "../../packages/daemon/src/task-coordinator.ts";
+import { BASELINE_NOTE_PREFIX, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
@@ -89,7 +89,12 @@ function act(role: string, title: string, text: string, worktree: string): strin
     planPrompts.push(text);
     const planPath = /Write the plan to exactly (.+?\.md) \(/.exec(text)?.[1] ?? "";
     const orderPath = /Then write (.+?order\.json) as JSON/.exec(text)?.[1] ?? "";
-    if (planPath) writeFileSync(planPath, "# Plan\n\n## Real path\nThe guest is stopped by the login wall before the answer.\n\n## Blocking questions\n- The change never reaches the answer a guest gets: should the answering agent read the new data?\n");
+    const plans: Record<string, string> = {
+      "Plan finds a dead end": "# Plan\n\n## Real path\nThe guest is stopped by the login wall before the answer.\n\n## Decisions\n- Give the answering agent the new data as well — the change never reached the answer a guest gets\n\n## Needs a person\n- None\n",
+      "Planner replaces a passing check": "# Plan\n\n## Real path\nfeature.txt is read by accept.mjs.\n\n## Decisions\n- None\n\n## Acceptance commands\n- `node accept.mjs` checks that feature.txt says real\n\n## Needs a person\n- None\n",
+      "Plan needs a person": "# Plan\n\n## Real path\nThe embedding API is called with a key the repository does not have.\n\n## Decisions\n- None\n\n## Needs a person\n- Add the embedding key to the repository's .env\n",
+    };
+    if (planPath) writeFileSync(planPath, plans[title] ?? "# Plan\n\n## Decisions\n- None\n");
     if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [["calc"]] }));
     return "done";
   }
@@ -122,7 +127,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
     else rmSync(join(worktree, "lint-error.txt"), { force: true });
   }
   if (title === "Never makes progress") writeFileSync(join(worktree, "feature.txt"), `fake ${round}\n`);
-  if (title === "Reviewer adds a check") writeFileSync(join(worktree, "feature.txt"), "real\n");
+  if (title === "Reviewer adds a check" || title === "Plan finds a dead end" || title === "Planner replaces a passing check") writeFileSync(join(worktree, "feature.txt"), "real\n");
   input_events.push({ kind: "assistant-text", text: `Ran the acceptance command for ${title}, round ${round}` });
   return "Goal: met — everything passes";
 }
@@ -132,8 +137,8 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
   const finished = new Promise<ClaudeRunExit>((done) => {
     finish = done;
   });
-  const worktreeName = input.args[input.args.indexOf("--worktree") + 1] ?? "";
-  const worktree = join(input.cwd, ".claude", "worktrees", worktreeName);
+  const worktreeName = basename(input.cwd);
+  const worktree = input.cwd;
   setTimeout(() => {
     mkdirSync(worktree, { recursive: true });
     const text = instructionsOf(input);
@@ -141,6 +146,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     const resultText = act(role, title, text, worktree);
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
+    if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: the plan's acceptance criteria" });
     for (const event of input_events.splice(0)) input.onEvent(event);
     input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText });
     finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
@@ -230,8 +236,12 @@ const gateTask = await orchestrator.createTask({ ...draft, title: "Gate fails on
 const stuckTask = await orchestrator.createTask({ ...draft, title: "Never makes progress", description: "x", acceptance: [ACCEPTANCE] });
 const addedTask = await orchestrator.createTask({ ...draft, title: "Reviewer adds a check", description: "Keep the block at most 500 tokens.", acceptance: [ACCEPTANCE] });
 const passingTask = await orchestrator.createTask({ ...draft, title: "Check already passes", description: "x", acceptance: [GATE] });
-const blockedPlanTask = await orchestrator.createTask({ ...draft, title: "Plan finds a dead end", description: "x", acceptance: [ACCEPTANCE], mode: { kind: "workflow" as const, workflowId: "plan-dev-review" } });
-const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, addedTask.id];
+const planned = { ...draft, description: "x", mode: { kind: "workflow" as const, workflowId: "plan-dev-review" } };
+const deadEndTask = await orchestrator.createTask({ ...planned, title: "Plan finds a dead end", acceptance: [ACCEPTANCE] });
+const replacedTask = await orchestrator.createTask({ ...planned, title: "Planner replaces a passing check", acceptance: [GATE] });
+const personTask = await orchestrator.createTask({ ...planned, title: "Plan needs a person", acceptance: [ACCEPTANCE] });
+const noPlannerTask = await orchestrator.createTask({ ...draft, title: "No planner for a passing check", description: "x", acceptance: [GATE] });
+const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, addedTask.id, deadEndTask.id, replacedTask.id];
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
@@ -239,12 +249,12 @@ const byId = (id: string): Task => {
   return task;
 };
 const checkDeadline = Date.now() + DEADLINE_MS;
-while (Date.now() < checkDeadline && ![...ids, passingTask.id, blockedPlanTask.id].map(byId).every((task) => task.isChecked && task.stage !== "checking")) await sleep(200);
+while (Date.now() < checkDeadline && ![...ids, passingTask.id, personTask.id, noPlannerTask.id].map(byId).every((task) => task.isChecked && task.stage !== "checking")) await sleep(200);
 const alreadyPassing = byId(passingTask.id);
 const baselinePath = join(WORK, "tasks", acceptanceTask.id, "acceptance-at-base.md");
 check(
-  "an acceptance command that already passes on the code before the change sends the task back to its author before any work starts",
-  alreadyPassing.stage === "needs-input" && (alreadyPassing.readinessNote ?? "").includes("already pass on the code before the change") && (alreadyPassing.readinessNote ?? "").includes(GATE) && alreadyPassing.devRunIds.length === 0,
+  "an acceptance command that already passes on the code before the change is caught at the readiness check and sent to a planner, before any work starts",
+  alreadyPassing.stage === "on-hold" && alreadyPassing.isUnclear && (alreadyPassing.readinessNote ?? "").startsWith(BASELINE_NOTE_PREFIX) && (alreadyPassing.readinessNote ?? "").includes("already pass on the code before the change") && (alreadyPassing.readinessNote ?? "").includes(GATE) && alreadyPassing.devRunIds.length === 0,
   `stage=${alreadyPassing.stage} note=${(alreadyPassing.readinessNote ?? "").slice(0, 120)}`,
 );
 check(
@@ -265,7 +275,7 @@ check(
   byId(passingTask.id).stage === "on-hold" && byId(passingTask.id).readinessNote === "clear",
   `stage=${byId(passingTask.id).stage} note=${byId(passingTask.id).readinessNote}`,
 );
-await orchestrator.startTasks([...ids, blockedPlanTask.id]);
+await orchestrator.startTasks([...ids, personTask.id, noPlannerTask.id]);
 const isSettled = (task: Task) => ["done", "failed", "on-hold"].includes(task.stage) && !task.recovery;
 const deadline = Date.now() + DEADLINE_MS;
 while (Date.now() < deadline) {
@@ -291,7 +301,7 @@ const verificationText = accepted.verification ? readFileSync(accepted.verificat
 check("checks run with UTF-8 output, so Vietnamese prints", verificationText.includes("Tiếng Việt in ra được"), verificationText.slice(0, 160).replace(/\n/g, " | "));
 check("a gate that already fails at the base commit does not count against the task", accepted.verification?.passed === true && verificationText.includes("existing failure"), JSON.stringify(accepted.verification?.failures));
 const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8")) as Array<{ title: string; body: string }>;
-const body = ledger.find((pr) => pr.body.includes("feature.txt") || pr.title.includes("feature"))?.body ?? ledger[0]?.body ?? "";
+const body = ledger.find((pr) => pr.body.includes("Try it on a real phone"))?.body ?? "";
 check(
   "the pull request carries the real check output and the manual checks as boxes",
   body.includes("## Checks Agent Fleet ran itself") && body.includes("feature: real") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
@@ -323,17 +333,36 @@ check(
   "",
 );
 
-const planDeadline = Date.now() + DEADLINE_MS;
-while (Date.now() < planDeadline && byId(blockedPlanTask.id).stage !== "needs-input" && byId(blockedPlanTask.id).stage !== "failed") await sleep(200);
-const planned = byId(blockedPlanTask.id);
+const personDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < personDeadline && ![personTask.id, noPlannerTask.id].map(byId).every((task) => task.stage === "needs-input" || task.stage === "failed")) await sleep(200);
+const deadEnd = byId(deadEndTask.id);
+const deadEndBody = ledger.find((pr) => pr.title.toLowerCase().includes("dead end") || pr.body.includes("Give the answering agent the new data"))?.body ?? "";
 check(
-  "a plan that finds the change never reaches the real path stops the task for a person before development",
-  planned.stage === "needs-input" && (planned.readinessNote ?? "").includes("should the answering agent read the new data?") && devRounds.get("Plan finds a dead end") === undefined && planPrompts.some((prompt) => prompt.includes("## Real path") && prompt.includes("## Blocking questions")),
-  `stage=${planned.stage} note=${(planned.readinessNote ?? "").slice(0, 100)}`,
+  "the planner decides a dead end itself, the task goes on, and the decision is recorded and written into the pull request",
+  deadEnd.stage === "done" && deadEnd.decisions.some((decision) => decision.by === "planner" && decision.note.startsWith("Give the answering agent the new data")) && deadEndBody.includes("By the planner: Give the answering agent the new data") && planPrompts.some((prompt) => prompt.includes("## Real path") && prompt.includes("## Decisions") && prompt.includes("## Needs a person") && prompt.includes("nobody answers questions")),
+  `stage=${deadEnd.stage} decisions=${JSON.stringify(deadEnd.decisions.map((decision) => `${decision.by}:${decision.note.slice(0, 40)}`))}`,
+);
+const replaced = byId(replacedTask.id);
+check(
+  "when the acceptance commands already pass before the change, the planner replaces them, Agent Fleet checks the new ones fail before the change, and the task goes on",
+  replaced.stage === "done" && JSON.stringify(replaced.acceptance) === JSON.stringify([ACCEPTANCE]) && replaced.decisions.some((decision) => decision.by === "planner" && decision.note.includes("Acceptance commands replaced by: `node accept.mjs`")) && readFileSync(join(WORK, "tasks", replacedTask.id, "acceptance-at-base.md"), "utf8").includes("The planner's commands"),
+  `stage=${replaced.stage} acceptance=${JSON.stringify(replaced.acceptance)}`,
+);
+const person = byId(personTask.id);
+check(
+  "only what no agent can do stops the task for a person",
+  person.stage === "needs-input" && (person.readinessNote ?? "").includes("Add the embedding key") && devRounds.get("Plan needs a person") === undefined,
+  `stage=${person.stage} note=${(person.readinessNote ?? "").slice(0, 100)}`,
+);
+const noPlanner = byId(noPlannerTask.id);
+check(
+  "a task whose acceptance commands already pass gets a planner even in a workflow without one, and comes back to its author only when the planner does not replace them",
+  noPlanner.stage === "needs-input" && planPrompts.some((prompt) => prompt.includes('"No planner for a passing check"')) && (noPlanner.readinessNote ?? "").includes("The planner did not replace the acceptance commands") && devRounds.get("No planner for a passing check") === undefined,
+  `stage=${noPlanner.stage} note=${(noPlanner.readinessNote ?? "").slice(0, 160)}`,
 );
 check(
-  "a plan whose blocking questions say None does not stop the task",
-  blockingQuestionsOf("# Plan\n\n## Blocking questions\n- None\n").length === 0 && blockingQuestionsOf("## Blocking questions\n- Which agent answers?\n## Open Questions\n- x\n").length === 1,
+  "plan sections are read: None means nothing, commands are taken from backticks",
+  planDecisionsOf("## Decisions\n- None\n").length === 0 && planNeedsPersonOf("## Needs a person\n- None\n").length === 0 && JSON.stringify(planAcceptanceOf("## Acceptance commands\n- `node a.mjs` proves x\n- no command here\n")) === JSON.stringify(["node a.mjs"]),
   "",
 );
 
@@ -342,7 +371,7 @@ check(
   firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests") && firstDev.text.includes("Write the tests from the task's acceptance criteria") && firstDev.text.includes("keep them in the repository") && !firstDev.text.includes("Delete any test"),
   "",
 );
-const diagnosis = diagnosisPrompts[0] ?? "";
+const diagnosis = diagnosisPrompts.find((prompt) => prompt.includes("Never makes progress")) ?? "";
 const developerLogPath = /The developer's last run, as a log of what it said and ran, newest last: (.+?developer-log\.md)\./.exec(diagnosis)?.[1] ?? "";
 const developerLog = developerLogPath && existsSync(developerLogPath) ? readFileSync(developerLogPath, "utf8") : "";
 check(

@@ -20,8 +20,6 @@ export class InvalidRunOptionsError extends Error {
 
 const WORKTREE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
-const SHELL_TOOLS = ["Bash", "PowerShell"] as const;
-
 const BUNDLED_AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "agent-tools");
 const SOURCE_AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "..", "..", "scripts", "agent-tools");
 
@@ -33,13 +31,12 @@ function permissionPathOf(directory: string): string {
   return drive ? `//${drive[1]?.toLowerCase()}/${drive[2]}` : `/${portable}`;
 }
 
+// Agents run like Claude Code in a terminal with auto mode: any tool, any directory, with Claude
+// Code's own classifier stopping dangerous actions. Only what no unattended agent may touch is denied.
 const ENFORCED_SETTINGS = {
   permissions: {
-    blockReadsOutsideWorkingDirectories: true,
-    blockWritesOutsideWorkingDirectories: true,
-    deny: ["Read(**/.env)", "Edit(**/.env)", `Edit(${permissionPathOf(AGENT_TOOLS_DIR)}/**)`],
+    deny: ["Read(**/.env)", "Edit(**/.env)", "Edit(**/deploy/**)", "Edit(**/.github/**)", `Edit(${permissionPathOf(AGENT_TOOLS_DIR)}/**)`],
   },
-  worktree: { baseRef: "head" },
 };
 
 // Claude Code matches claudeMdExcludes with picomatch, which treats a backslash as an
@@ -49,14 +46,9 @@ function toExcludePattern(path: string): string {
   return expanded.replaceAll("\\", "/");
 }
 
-// Since Claude Code 2.1.336, blockReadsOutsideWorkingDirectories denies every shell command in
-// dontAsk mode, because a command's reads cannot be proven to stay inside the working directories.
-// A run that may use the shell can read anywhere through it anyway, so it drops only that flag.
-function buildSettings(claudeMdExcludes: readonly string[], allowsShell: boolean): string {
-  const permissions = allowsShell ? { ...ENFORCED_SETTINGS.permissions, blockReadsOutsideWorkingDirectories: false } : ENFORCED_SETTINGS.permissions;
-  const settings = { ...ENFORCED_SETTINGS, permissions };
-  if (claudeMdExcludes.length === 0) return JSON.stringify(settings);
-  return JSON.stringify({ ...settings, claudeMdExcludes: claudeMdExcludes.map(toExcludePattern) });
+function buildSettings(claudeMdExcludes: readonly string[]): string {
+  if (claudeMdExcludes.length === 0) return JSON.stringify(ENFORCED_SETTINGS);
+  return JSON.stringify({ ...ENFORCED_SETTINGS, claudeMdExcludes: claudeMdExcludes.map(toExcludePattern) });
 }
 
 function assertValidRunOptions(options: ClaudeRunOptions): void {
@@ -74,30 +66,21 @@ function assertValidRunOptions(options: ClaudeRunOptions): void {
   }
 }
 
-function isToolAllowed(tool: string, allowedTools: readonly string[]): boolean {
-  return allowedTools.some((entry) => entry === tool || entry.startsWith(`${tool}(`));
-}
-
-function listShellToolsToDeny(allowedTools: readonly string[]): string[] {
-  return SHELL_TOOLS.filter((tool) => !isToolAllowed(tool, allowedTools));
-}
-
 export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
   assertValidRunOptions(options);
-  const deniedShellTools = listShellToolsToDeny(options.allowedTools);
 
+  // The run starts inside the worktree agent-fleet prepared, not through --worktree: Claude Code's
+  // worktree isolation refuses any shell command containing the word "eval", even a folder name.
   const args = [
     "-p",
-    "--worktree",
-    options.worktreeName,
     "--output-format",
     "stream-json",
     "--verbose",
     "--permission-mode",
-    "dontAsk",
+    "auto",
     "--strict-mcp-config",
     "--settings",
-    buildSettings(options.claudeMdExcludes ?? [], deniedShellTools.length < SHELL_TOOLS.length),
+    buildSettings(options.claudeMdExcludes ?? []),
     "--allowedTools",
     options.allowedTools.join(","),
   ];
@@ -105,7 +88,7 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
   if (options.maxTurns !== null) args.push("--max-turns", String(options.maxTurns));
   if (options.maxBudgetUsd !== null) args.push("--max-budget-usd", String(options.maxBudgetUsd));
 
-  const deniedTools = [...deniedShellTools, ...(options.deniedTools ?? [])];
+  const deniedTools = options.deniedTools ?? [];
   if (deniedTools.length > 0) args.push("--disallowedTools", deniedTools.join(","));
   if (options.model) args.push("--model", options.model);
   if (options.appendSystemPromptFile) args.push("--append-system-prompt-file", options.appendSystemPromptFile);

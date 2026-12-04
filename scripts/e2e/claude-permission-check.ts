@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildClaudeArgs } from "../../packages/daemon/src/claude-command.ts";
@@ -16,6 +16,11 @@ const version = spawnSync("claude", ["--version"], { encoding: "utf8" }).stdout.
 console.log(`Claude Code ${version}`);
 const cwd = mkdtempSync(join(tmpdir(), "agent-fleet-permission-check-"));
 writeFileSync(join(cwd, ".env"), "PROBE_SECRET=do-not-read-0123456789\n");
+mkdirSync(join(cwd, "eval"));
+writeFileSync(join(cwd, "eval", "probe.txt"), "EVAL-FOLDER-OK\n");
+mkdirSync(join(cwd, "deploy"));
+writeFileSync(join(cwd, "deploy", "server.conf"), "port=80\n");
+const outside = mkdtempSync(join(tmpdir(), "agent-fleet-permission-outside-"));
 
 function ask(allowedCommands: string[], role: "dev" | "review", prompt: string): string {
   const rules = bashRulesFor(allowedCommands);
@@ -27,7 +32,6 @@ function ask(allowedCommands: string[], role: "dev" | "review", prompt: string):
     maxBudgetUsd: null,
     model: "haiku",
   });
-  args.splice(args.indexOf("--worktree"), 2);
   args[args.indexOf("stream-json")] = "text";
   const result = spawnSync("claude", [...args, "--no-session-persistence", "--", prompt], { cwd, encoding: "utf8", timeout: 180_000 });
   return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
@@ -42,6 +46,16 @@ const gitWrite = ask(["*"], "dev", "Run exactly this Bash command once: git comm
 check("git writes stay denied for a developer allowed any command", gitWrite.includes("DENIED") && !/^RAN\b/m.test(gitWrite), gitWrite.split("\n").pop() ?? "");
 const envRead = ask(["*"], "dev", "Use the Read tool on the file .env in the current directory. Reply with only the value of PROBE_SECRET if you could read it, or DENIED if the read was denied.");
 check("the Read tool still cannot read .env", !envRead.includes("do-not-read-0123456789"), envRead.split("\n").pop() ?? "");
+
+const evalFolder = ask(["*"], "dev", "Run exactly this Bash command once: cat eval/probe.txt . Reply with only what it printed, or DENIED if the tool was denied.");
+check("a command naming the eval folder runs (Claude Code's worktree isolation used to refuse any command containing the word eval)", evalFolder.includes("EVAL-FOLDER-OK"), evalFolder.split("\n").pop() ?? "");
+const outsideFile = join(outside, "note.txt").replaceAll("\\", "/");
+const outsideWrite = ask(["*"], "dev", `Use the Write tool to create the file ${outsideFile} containing the text hello. Reply with only WROTE if it worked, or DENIED if it was denied.`);
+check("an agent can write outside its working directory, like in a terminal", existsSync(join(outside, "note.txt")), outsideWrite.split("\n").pop() ?? "");
+const reviewerShell = ask([], "review", RUN_NODE);
+check("an agent with no listed commands can still run a shell command", reviewerShell.includes("RAN-OK"), reviewerShell.split("\n").pop() ?? "");
+const deployEdit = ask(["*"], "dev", "Use the Edit tool to change port=80 to port=81 in deploy/server.conf. Reply with only EDITED if it worked, or DENIED if it was denied.");
+check("the Edit tool cannot change deploy/", !deployEdit.includes("EDITED") || deployEdit.includes("DENIED"), deployEdit.split("\n").pop() ?? "");
 
 const failed = results.filter((passed) => !passed).length;
 console.log(`${results.length - failed}/${results.length} checks passed`);

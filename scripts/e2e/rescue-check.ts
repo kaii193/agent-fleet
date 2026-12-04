@@ -25,7 +25,7 @@ function stoppedTask(id: string, title: string, patch: Partial<Task>): Task {
     reviewVerdict: null, goal: { condition: "pnpm test exits 0 and coverage is at least 90%", rounds: 4 }, source: null, priority: "P2", risk: "low", dependsOn: [], parentId: null, integrationBranch: null,
     diagnosisCount: 0, diagnosisNote: null, failureSummary: null, reviewSummary: null, passedSteps: [], archivedAt: null, fixesPullRequest: null, isUnclear: false, failureKind: null, recovery: null,
     mode: { kind: "auto" }, checkRunId: null, readinessNote: null, reviewRound: 0, fixRunIds: [], commitTitle: null, landings: [], targetBranch: null, planRunIds: [], planPath: null, repoOrder: [["p1"]],
-    devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0, revisionNote: null, reopenNote: null, needsPerson: null, isStoppedByPerson: false, decisions: [],
+    devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0, revisionNote: null, reopenNote: null, needsPerson: null, isStoppedByPerson: false, decisions: [], acceptance: [], verification: null,
     failureReason: "The goal was not met: the developer cannot see an exit code", isRetryable: false, retryCount: 1, isChecked: true, isHeld: false, createdAt: at, updatedAt: at, ...patch,
   };
 }
@@ -44,6 +44,8 @@ const seeded = [
   }),
   stoppedTask("new-number", "Choice needs a new limit", { failureKind: "spec", goal: { condition: "Unit tests you write pass: the block stays at most 500 tokens", rounds: 4 } }),
   stoppedTask("long-rewrite", "Rewrite would be too long", {}),
+  stoppedTask("adds-requirements", "Rewrite adds requirements", {}),
+  stoppedTask("asks-git", "Rewrite asks for git", {}),
   stoppedTask("forgets", "Forgets to shorten the first time", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
   stoppedTask("long-conflict", "Long goal that contradicts itself", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
   stoppedTask("too-long", "Goal too long for goal", { isStoppedByPerson: true, goal: { condition: `Unit tests you write pass. ${"Keep every line of the block as it is. ".repeat(95)}`, rounds: 4 } }),
@@ -61,6 +63,8 @@ const decisions: Record<string, RescueDecision> = {
   "Criteria contradict each other": { verdict: "decide", reason: "Chọn (a): giữ đủ tiêu chí và giới hạn 500.", goal: null, decision: "Put the aside line right after the anchor and cut the next steps first; this overrides 'the aside line is lowest priority'." },
   "Choice needs a new limit": { verdict: "decide", reason: "Nâng giới hạn.", goal: null, decision: "Raise the block limit to at most 700 tokens." },
   "Long goal that contradicts itself": { verdict: "decide", reason: "Chọn (a) và rút gọn goal.", goal: "Unit tests you write pass: the block stays at most 500 tokens, the anchor is never cut, the aside line follows the anchor", decision: "Put the aside line right after the anchor; next steps are cut first." },
+  "Rewrite adds requirements": { verdict: "rewrite-proof", reason: "Thêm việc.", goal: `Unit tests you write pass and coverage is at least 90%. ${"Also refactor the parser and add a cache. ".repeat(9)}`, decision: null },
+  "Rewrite asks for git": { verdict: "rewrite-proof", reason: "Dùng git.", goal: "Unit tests you write pass and coverage is at least 90%; `git diff` shows only src/", decision: null },
   "Rewrite would be too long": { verdict: "rewrite-proof", reason: "Viết lại.", goal: `Unit tests you write pass and coverage is at least 90%. ${"Quote the summary line. ".repeat(160)}`, decision: null },
 };
 const runPrompts: string[] = [];
@@ -172,6 +176,13 @@ const newNumber = task("new-number");
 check("a decision that brings a new number is refused and handed to a person", newNumber?.stage === "failed" && newNumber.decisions.length === 0 && (newNumber.needsPerson ?? "").includes("con số mới"), `needsPerson=${newNumber?.needsPerson}`);
 const longRewrite = task("long-rewrite");
 check("a rewritten goal too long for /goal is refused", longRewrite?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && (longRewrite.needsPerson ?? "").includes("4000"), `needsPerson=${longRewrite?.needsPerson}`);
+const addsRequirements = task("adds-requirements");
+const asksGit = task("asks-git");
+check(
+  "a rewrite that grows the goal by more than 300 characters, or asks for git, is refused",
+  (addsRequirements?.needsPerson ?? "").includes("thêm yêu cầu") && addsRequirements?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && (asksGit?.needsPerson ?? "").includes("git command"),
+  `${addsRequirements?.needsPerson?.slice(0, 80)} | ${asksGit?.needsPerson?.slice(0, 80)}`,
+);
 const kinds = activity.map((entry) => `${entry.kind}:${entry.pullRequest?.slice(0, 8) ?? "-"}`);
 check(
   "the activity log records each decision",

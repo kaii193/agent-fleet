@@ -14,7 +14,8 @@ export interface CheckComparison {
   atBase: CheckResult[];
 }
 
-const CHECK_TIMEOUT_MS = 10 * 60 * 1000;
+const CHECK_TIMEOUT_MS = 15 * 60 * 1000;
+export const UTF8_ENV: Readonly<Record<string, string>> = { PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" };
 const OUTPUT_TAIL_CHARS = 2500;
 const GIT_BASH_CANDIDATES = [process.env.CLAUDE_CODE_GIT_BASH_PATH, "C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"];
 const SHELL = process.platform === "win32" ? (GIT_BASH_CANDIDATES.find((candidate) => candidate && existsSync(candidate)) ?? "bash") : "sh";
@@ -37,7 +38,7 @@ export function runCheck(command: string, cwd: string): Promise<CheckResult> {
   return new Promise((resolve) => {
     let output = "";
     let isTimedOut = false;
-    const child = spawn(SHELL, ["-c", command], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(SHELL, ["-c", command], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...UTF8_ENV } });
     const timer = setTimeout(() => {
       isTimedOut = true;
       child.kill();
@@ -64,7 +65,11 @@ export async function runChecks(commands: readonly string[], cwd: string): Promi
   return results;
 }
 
-function describeResult(result: CheckResult): string {
+export function isFailure(result: CheckResult): boolean {
+  return result.isTimedOut || (result.exitCode !== 0 && !hasNoTests(result));
+}
+
+export function describeResult(result: CheckResult): string {
   const status = result.isTimedOut ? "timed out" : result.exitCode === 0 ? "passed" : hasNoTests(result) ? "found no tests to run (not a failure of this code)" : `failed (exit ${result.exitCode ?? "none"})`;
   return [`- \`${result.command}\`: **${status}**`, "", "```", result.tail || "(no output)", "```"].join("\n");
 }

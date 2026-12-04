@@ -2,13 +2,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Task, TaskDocuments, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
-import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, MAX_DECISION_LENGTH } from "./goal-text.ts";
+import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, keepsEveryThreshold, MAX_DECISION_LENGTH, unprovableEvidenceIn } from "./goal-text.ts";
+
+export { keepsEveryThreshold } from "./goal-text.ts";
 
 const MAX_RESCUES_PER_TASK = 2;
 const MAX_ACTIVITY = 200;
 const SETTLE_MS = 60_000;
 const STATE_VERSION = 4;
-const THRESHOLD_PATTERN = /\d+(?:[.,]\d+)?\s*%|\d+\s*\/\s*\d+|(?:at least|at most|no more than|more than|less than|fewer than|under|over|>=|<=|≥|≤|>|<)\s*\d+(?:[.,]\d+)?/gi;
+const MAX_GOAL_GROWTH = 300;
 
 export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "needs-person" | "leave";
 
@@ -67,14 +69,6 @@ const savedSchema = z.object({
 
 type Rescues = z.infer<typeof savedSchema>["rescues"];
 
-function thresholdsIn(text: string): string[] {
-  return (text.match(THRESHOLD_PATTERN) ?? []).map((threshold) => threshold.toLowerCase().replace(/\s+/g, ""));
-}
-
-export function keepsEveryThreshold(before: string, after: string): boolean {
-  const kept = new Set(thresholdsIn(after));
-  return thresholdsIn(before).every((threshold) => kept.has(threshold));
-}
 
 function refuse(reason: string): RescueDecision {
   return { verdict: "needs-person", reason, goal: null, decision: null };
@@ -196,7 +190,15 @@ export class TaskRescuer {
     if (!task.goal || !decision.goal?.trim()) return refuse(`Worker muốn sửa cách chứng minh nhưng không đưa ra goal mới: ${decision.reason}`);
     if (!keepsEveryThreshold(task.goal.condition, decision.goal)) return refuse(`Goal mới làm mất một ngưỡng hoặc con số của goal cũ, nên worker không tự sửa. Lý do worker muốn sửa: ${decision.reason}`);
     if (fullGoal(decision.goal, task.decisions).length > GOAL_CONDITION_LIMIT) return refuse(`Goal mới worker viết dài quá giới hạn ${GOAL_CONDITION_LIMIT} ký tự của /goal, nên worker không tự sửa. Lý do worker muốn sửa: ${decision.reason}`);
+    const problem = this.goalProblem(task.goal.condition, decision.goal);
+    if (problem) return refuse(`${problem} Lý do worker muốn sửa: ${decision.reason}`);
     return decision;
+  }
+
+  private goalProblem(before: string, after: string): string | null {
+    if (after.trim().length > Math.max(before.trim().length, 0) + MAX_GOAL_GROWTH) return `Goal mới dài hơn goal cũ quá ${MAX_GOAL_GROWTH} ký tự, tức là worker đã thêm yêu cầu, nên worker không tự sửa.`;
+    const unprovable = unprovableEvidenceIn(after);
+    return unprovable.length > 0 ? `Goal mới vẫn đòi thứ dev không tạo được: ${unprovable.join("; ")}.` : null;
   }
 
   private guardDecision(task: Task, decision: RescueDecision): RescueDecision {
@@ -208,6 +210,8 @@ export class TaskRescuer {
     if (goal && !task.goal) return refuse(`Worker muốn viết lại goal nhưng task không có goal. Worker đề xuất: ${note}`);
     if (goal && task.goal && !keepsEveryThreshold(task.goal.condition, goal)) return refuse(`Goal worker viết lại cùng quyết định làm mất một ngưỡng hoặc con số, nên cần người quyết. Worker đề xuất: ${note}`);
     const decisions = [...task.decisions, { by: "rescue-worker" as const, note, reason: decision.reason, at: this.host.now().toISOString() }];
+    const goalIssue = goal && task.goal ? this.goalProblem(task.goal.condition, goal) : null;
+    if (goalIssue) return refuse(`${goalIssue} Worker đề xuất: ${note}`);
     const condition = goal ?? task.goal?.condition ?? null;
     if (condition && fullGoal(condition, decisions).length > GOAL_CONDITION_LIMIT) return refuse(`Thêm quyết định này thì goal dài quá giới hạn ${GOAL_CONDITION_LIMIT} ký tự của /goal; cần người rút gọn goal. Worker đề xuất: ${note}`);
     return { ...decision, goal, decision: note };

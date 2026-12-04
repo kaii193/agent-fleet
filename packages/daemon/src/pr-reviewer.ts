@@ -108,6 +108,7 @@ const reviewSchema = z.object({
   failingChecks: z.array(z.string()),
   mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
   protectedPaths: z.array(z.string()),
+  manualChecks: z.array(z.string()).default([]),
   reviewedSha: z.string().nullable(),
   reviewRunId: z.string().nullable(),
   reviewVerdict: z.enum(["blocking", "clear"]).nullable(),
@@ -135,6 +136,16 @@ const activitySchema = z.array(
     costUsd: z.number().nullable(),
   }),
 );
+
+const MANUAL_SECTION_PATTERN = /^##\s*Manual checks[^\n]*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
+
+export function openManualChecksOf(body: string): string[] {
+  const section = MANUAL_SECTION_PATTERN.exec(body)?.[1] ?? "";
+  return section
+    .split(/\r?\n/)
+    .map((line) => /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(line)?.[1]?.trim() ?? "")
+    .filter(Boolean);
+}
 
 export function protectedAreasOf(files: readonly string[]): string[] {
   const areas = new Set<string>();
@@ -183,6 +194,7 @@ export function decide(facts: Facts): { decision: PullRequestDecision; reasons: 
   if (isReviewed && facts.reviewError) return { decision: "blocked", reasons: [facts.reviewError] };
   if (!isReviewed || facts.reviewVerdict === null) return { decision: "reviewing", reasons: ["Waiting for the agent review of this commit"] };
   if (facts.reviewVerdict === "blocking") return blockedUntilFixed(facts, `Review: ${facts.reviewSummary ?? "blocking findings"}`, "the review still blocks");
+  if (facts.manualChecks.length > 0) return { decision: "needs-human", reasons: [`Manual checks wait for a person (tick each box in the pull request when done): ${facts.manualChecks.join(" · ")}`] };
   const deep = facts.protectedPaths.length > 0 ? ` after a deep review (touches ${facts.protectedPaths.join(", ")})` : "";
   const noCi = facts.checks === "none" ? " (no CI check ran; the agent review is the only gate)" : "";
   return { decision: "would-merge", reasons: [`Would squash-merge into ${facts.baseRef}${deep}${noCi}`] };
@@ -356,6 +368,7 @@ export class PullRequestReviewer {
       failingChecks: pullRequest.failingChecks,
       mergeable: pullRequest.mergeable,
       protectedPaths: protectedAreasOf(pullRequest.files),
+      manualChecks: openManualChecksOf(pullRequest.body),
       reviewedSha: isSameCommit ? (previous?.reviewedSha ?? null) : null,
       reviewRunId: previous?.reviewRunId ?? null,
       reviewVerdict: isSameCommit ? (previous?.reviewVerdict ?? null) : null,

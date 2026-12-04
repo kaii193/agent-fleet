@@ -7,7 +7,7 @@ import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
-import { fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength } from "./goal-text.ts";
+import { fullGoal, GOAL_CONDITION_LIMIT, keepsEveryThreshold, MAX_DECISION_LENGTH, maxGoalLength, unprovableEvidenceIn } from "./goal-text.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -48,6 +48,7 @@ export interface TaskDraft {
   title: string;
   description: string;
   goal: TaskGoal | null;
+  acceptance?: string[];
   mode: TaskMode;
   priority: TaskPriority;
   risk: TaskRisk | null;
@@ -86,6 +87,8 @@ export interface TaskHost {
   removeRunWorktree(runId: string): Promise<void>;
   computeRunDiff(runId: string): Promise<string>;
   compareChecks(taskId: string): Promise<string>;
+  verify(taskId: string): Promise<VerificationOutcome>;
+  gatesOf(projectId: string): string[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
   persist(): Promise<void>;
   notifyTask(task: Task): void;
@@ -95,7 +98,20 @@ export interface TaskHost {
   createId(): string;
 }
 
+export interface VerificationOutcome {
+  ran: boolean;
+  passed: boolean;
+  report: string;
+  failures: string[];
+}
+
 const MAX_TITLE_LENGTH = 200;
+const MAX_ACCEPTANCE_COMMANDS = 10;
+const MAX_ACCEPTANCE_COMMAND_LENGTH = 500;
+const MAX_NO_PROGRESS_ROUNDS = 3;
+const VERIFICATION_FILE = "verification.md";
+const ADDED_CHECKS_PATTERN = /^##\s*Added checks\s*$([\s\S]*?)(?=^##\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
+const MANUAL_CHECKS_HEADING = /^(?:#+\s*)?(?:\**)?(?:manual checks[^\n]*|kiểm tay[^\n]*)$/im;
 const MAX_DESCRIPTION_LENGTH = 20_000;
 const PLAN_FILE = "plan.md";
 const ORDER_FILE = "order.json";
@@ -152,6 +168,7 @@ const FRESH_PROGRESS = {
   needsPerson: null,
   isStoppedByPerson: false,
   decisions: [],
+  verification: null,
   failureReason: null,
   isRetryable: false,
   isChecked: false,
@@ -208,7 +225,24 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
   return lines.join("\n");
 }
 
-const DECIDED_BY: Record<TaskDecision["by"], string> = { person: "the task's owner", "rescue-worker": "the Task Rescue Worker" };
+const DECIDED_BY: Record<TaskDecision["by"], string> = { person: "the task's owner", "rescue-worker": "the Task Rescue Worker", evaluator: "the reviewer" };
+
+export function manualChecksOf(...texts: string[]): string[] {
+  const lines: string[] = [];
+  for (const text of texts) {
+    const match = MANUAL_CHECKS_HEADING.exec(text);
+    if (!match) continue;
+    let found = 0;
+    for (const line of text.slice(match.index + match[0].length).split(/\r?\n/).slice(1)) {
+      if (!line.trim() && found > 0) break;
+      if (/^\s*#/.test(line) || /^\S.*:\s*$/.test(line) || /^(Summary|Verdict|Refs|Liên quan)\b/i.test(line.replace(/^\**/, ""))) break;
+      const item = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(line)?.[1]?.trim();
+      if (item) found += 1;
+      if (item && !lines.includes(item)) lines.push(item);
+    }
+  }
+  return lines;
+}
 
 function describeDecisions(task: Task): string {
   if (task.decisions.length === 0) return "";
@@ -312,6 +346,7 @@ export class TaskCoordinator {
       id: this.host.createId(),
       homeProjectId: input.homeProjectId,
       ...draft,
+      acceptance: draft.acceptance ?? [],
       ...FRESH_PROGRESS,
       stage: "on-hold",
       source: input.source,
@@ -573,6 +608,11 @@ export class TaskCoordinator {
     if (title.length > MAX_TITLE_LENGTH) throw new TaskError(`Task titles are limited to ${MAX_TITLE_LENGTH} characters`);
     if (draft.description.length > MAX_DESCRIPTION_LENGTH) throw new TaskError(`Task descriptions are limited to ${MAX_DESCRIPTION_LENGTH} characters`);
     if (draft.mode.kind === "goal-only" && !draft.goal) throw new TaskError("A goal-only task needs a goal");
+    const unprovable = draft.goal ? unprovableEvidenceIn(draft.goal.condition) : [];
+    if (unprovable.length > 0) throw new TaskError(`The goal asks for evidence the developer can never produce: ${unprovable.join("; ")}. Rewrite that part of the goal`);
+    const acceptance = (draft.acceptance ?? []).map((command) => command.trim()).filter(Boolean);
+    if (acceptance.length > MAX_ACCEPTANCE_COMMANDS) throw new TaskError(`A task takes at most ${MAX_ACCEPTANCE_COMMANDS} acceptance commands`);
+    if (acceptance.some((command) => command.length > MAX_ACCEPTANCE_COMMAND_LENGTH)) throw new TaskError(`An acceptance command is limited to ${MAX_ACCEPTANCE_COMMAND_LENGTH} characters`);
     if (draft.goal && draft.goal.condition.trim().length > maxGoalLength()) throw new TaskError(`Goals are limited to ${maxGoalLength()} characters, because Claude Code's /goal takes at most ${GOAL_CONDITION_LIMIT} and agent-fleet adds its evidence rules; this one has ${draft.goal.condition.trim().length}`);
     const dependsOn = [...new Set(draft.dependsOn)];
     const unknown = dependsOn.filter((dependencyId) => !this.tasks.has(dependencyId));
@@ -588,7 +628,7 @@ export class TaskCoordinator {
     if (integrationBranch && this.listTasks().some((task) => task.id !== taskId && task.integrationBranch === integrationBranch)) {
       throw new TaskError(`Another task already uses the integration branch ${integrationBranch}`);
     }
-    return { ...draft, title, description: draft.description.trim(), dependsOn, targetBranch, parentId, integrationBranch };
+    return { ...draft, title, description: draft.description.trim(), acceptance, dependsOn, targetBranch, parentId, integrationBranch };
   }
 
   private async startReadinessCheck(taskId: string, supervisor: AgentProfile): Promise<void> {
@@ -602,6 +642,8 @@ export class TaskCoordinator {
       `Developers and the only shell commands each may run:\n${this.host.describeDevelopersFor(home.id)}`,
       describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
       "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
+      `Acceptance commands Agent Fleet will run itself in the worktree, with the repository's real .env, before the work may land: ${task.acceptance.length > 0 ? task.acceptance.map((command) => `\`${command}\``).join(", ") : "none"}. Repository gates it also runs: ${this.host.gatesOf(home.id).map((command) => `\`${command}\``).join(", ") || "none"}.`,
+      "Also not ready: acceptance criteria that contradict each other (name both); a goal that asks for git, an exit code, the whole test suite or the full output; core behaviour pushed to manual checks although a command could check it on this machine; and a task whose result comes from a model or a real service but that has no acceptance command running the code path the product really uses (not an internal helper). Say exactly what to add or change.",
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
       "Also read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING) and write the commit and PR title in the format they require. If those rules require the pull request to link a GitHub issue and the task names none (as #123 or an issue URL), the task is not ready: ask for the issue number.",
       "End your reply with exactly these four lines:",
@@ -903,8 +945,9 @@ export class TaskCoordinator {
         describeConflictMerge(task),
         describeReopen(task),
         describeDecisions(task),
+        this.describeChecks(task, projectId),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
-        "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem. When a check needs real services that are not reachable here, say so in your final message and do not count it as a failure.",
+        "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real check before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -949,7 +992,32 @@ export class TaskCoordinator {
     await this.startDevStep(taskId);
   }
 
+  private describeChecks(task: Task, projectId: string): string {
+    const commands = [...this.host.gatesOf(projectId), ...(projectId === task.homeProjectId ? task.acceptance : [])];
+    if (commands.length === 0) return "";
+    return `When you finish, Agent Fleet itself runs these commands in this worktree, with the repository's real .env, and sends the work back to you if any fails, whatever you report: ${commands.map((command) => `\`${command}\``).join(", ")}. Run them yourself before you finish.`;
+  }
+
+  private async verify(taskId: string): Promise<boolean> {
+    const outcome = await this.host.verify(taskId);
+    if (!outcome.ran) {
+      this.update(taskId, { verification: null });
+      return true;
+    }
+    const path = join(this.taskDirectory(taskId), VERIFICATION_FILE);
+    await writeFile(path, `# Checks Agent Fleet ran itself\n\n${this.host.maskSecrets(outcome.report)}\n`, "utf8");
+    const previous = this.requireTask(taskId).verification;
+    const isSameFailure = !outcome.passed && previous !== null && !previous.passed && previous.failures.join("\n") === outcome.failures.join("\n");
+    const repeats = isSameFailure ? previous.repeats + 1 : 0;
+    this.update(taskId, { verification: { passed: outcome.passed, path, at: this.host.now().toISOString(), failures: outcome.failures, repeats } });
+    if (repeats + 1 < MAX_NO_PROGRESS_ROUNDS) return true;
+    await this.recoverOrPark(taskId, "review", `The same checks failed ${repeats + 1} rounds in a row, so the developer is not making progress: ${outcome.failures.join("; ")}. Their output is ${path}`);
+    await this.host.persist();
+    return false;
+  }
+
   private async startReview(taskId: string): Promise<void> {
+    if (!(await this.verify(taskId))) return;
     const task = this.requireTask(taskId);
     const agent = this.host.requireAgent(this.currentStep(taskId).agentId);
     const directory = this.taskDirectory(taskId);
@@ -969,6 +1037,10 @@ export class TaskCoordinator {
       task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
       task.reopenNote ? `A person reopened this task after it was marked done, because:\n${task.reopenNote}\nThe diffs show only the work since then. Block if the note is not dealt with.` : "",
       task.decisions.length > 0 ? `${describeDecisions(task)}\nJudge the work against these decisions; following one is never a finding.` : "",
+      task.verification
+        ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking, whatever the developer reported.`} Judge every acceptance criterion against that real output and the code, not against what the developer says: block when nothing shows a criterion met on the code path the product really uses, for example a check that calls an internal helper instead of the real entry point.`
+        : "No gate or acceptance command is set for this task, so judge every acceptance criterion against the code and the developer's evidence; block when nothing shows a criterion met on the code path the product really uses.",
+      "If a criterion is not proven well enough, you may add a check for it: list it under a `## Added checks` heading, one `- ` line each, saying what to run or show and on which code path. An added check only proves a criterion the task already has; never add a new requirement, a new number or a new threshold. The developer must satisfy added checks in the next round.",
       `The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read.",
       describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
@@ -992,15 +1064,20 @@ export class TaskCoordinator {
     const review = await this.readMasked(reviewPath);
     const reviewVerdict = review ? readReviewVerdict(review) : null;
     const reviewSummary = review ? (SUMMARY_PATTERN.exec(review)?.[1]?.trim() ?? null) : null;
-    this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict, reviewSummary: reviewSummary || null });
-    if (reviewVerdict === "clear") {
+    const verification = this.requireTask(taskId).verification;
+    const isCheckFailing = verification !== null && !verification.passed;
+    const verdict = isCheckFailing ? "blocking" : reviewVerdict;
+    const summary = isCheckFailing && reviewVerdict === "clear" ? `Review không thấy lỗi, nhưng kiểm thật của Agent Fleet vẫn fail: ${verification.failures.join("; ")}` : reviewSummary;
+    this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict: verdict, reviewSummary: summary || null });
+    if (review) await this.addEvaluatorChecks(taskId, review);
+    if (verdict === "clear") {
       await this.finishStep(taskId);
       return;
     }
     const task = this.requireTask(taskId);
     const limit = this.host.maxReviewRounds(task.homeProjectId);
     if (task.reviewRound + 1 >= limit) {
-      await this.recoverOrPark(taskId, "review", `The review was still ${reviewVerdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
+      await this.recoverOrPark(taskId, "review", `The review was still ${verdict ?? "without a verdict"} after ${limit} round(s); the last report is ${reviewPath}`);
       await this.host.persist();
       return;
     }
@@ -1027,7 +1104,9 @@ export class TaskCoordinator {
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}, round ${task.reviewRound + 2}.`,
         `A reviewer found problems. Their report is ${reviewPath}: fix every Important finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories.`,
         "Your earlier work is already in this worktree; build on it rather than starting over.",
+        task.verification ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
         describeDecisions(task),
+        this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -1148,6 +1227,7 @@ export class TaskCoordinator {
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
         describeFeatureWorktree(task),
         describeDecisions(task),
+        this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
         "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
@@ -1261,9 +1341,13 @@ export class TaskCoordinator {
     const childLines = children.map((child) => `- ${child.title} — ${child.landings.map((landing) => `\`${landing.branch}\` (${landing.state})`).join(", ") || "no changes"}`);
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
     const passed = task.passedSteps.length > 0 ? `## Passed by a person\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
+    const verification = task.verification ? ((await readOptional(task.verification.path)) ?? "").replace(/^# Checks Agent Fleet ran itself\s*/, "") : "";
+    const checks = verification ? `## Checks Agent Fleet ran itself\n\n${verification.trim()}\n\n` : "";
+    const manual = manualChecksOf(task.description, (task.reviewPath ? await readOptional(task.reviewPath) : null) ?? "");
+    const manualSection = manual.length > 0 ? `## Manual checks for the person merging\n\nThe PR Reviewer Worker does not merge this pull request until every box is ticked.\n\n${manual.map((line) => `- [ ] ${line}`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet after a person passed the steps listed above; check them before merging." : "Opened by Agent Fleet after the goal was met and the review was clear.";
-    return this.host.maskSecrets(`${header}${subTasks}${passed}${decided}${proof}\n---\n${ending} Testing: see the checks above.\n`);
+    return this.host.maskSecrets(`${header}${subTasks}${passed}${decided}${manualSection}${checks}${proof}\n---\n${ending} Testing: see the checks above.\n`);
   }
 
   private async finishLanding(taskId: string): Promise<void> {
@@ -1341,6 +1425,24 @@ export class TaskCoordinator {
     if (task.goal && fullGoal(task.goal.condition, decisions).length > GOAL_CONDITION_LIMIT) throw new TaskError(`With this decision the goal would pass the ${GOAL_CONDITION_LIMIT} characters /goal accepts; shorten the decision or the goal`);
     this.update(taskId, { decisions });
     await this.host.persist();
+  }
+
+  private async addEvaluatorChecks(taskId: string, review: string): Promise<void> {
+    const section = ADDED_CHECKS_PATTERN.exec(review)?.[1] ?? "";
+    const task = this.requireTask(taskId);
+    const known = new Set(task.decisions.map((decision) => decision.note));
+    const source = `${task.description}\n${task.goal?.condition ?? ""}`;
+    const added = section
+      .split(/\r?\n/)
+      .map((line) => /^\s*[-*]\s+(.+)$/.exec(line)?.[1]?.trim() ?? "")
+      .filter((note) => note && !known.has(`Added check: ${note}`) && note.length <= MAX_DECISION_LENGTH - 20 && keepsEveryThreshold(note, source));
+    let decisions = task.decisions;
+    for (const note of added) {
+      const next = [...decisions, { by: "evaluator" as const, note: `Added check: ${note}`, reason: null, at: this.host.now().toISOString() }];
+      if (task.goal && fullGoal(task.goal.condition, next).length > GOAL_CONDITION_LIMIT) break;
+      decisions = next;
+    }
+    if (decisions !== task.decisions) this.update(taskId, { decisions });
   }
 
   private stopIfGoalTooLong(taskId: string): boolean {

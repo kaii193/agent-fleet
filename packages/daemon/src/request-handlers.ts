@@ -24,6 +24,7 @@ const taskDraftShape = {
   title: z.string(),
   description: z.string(),
   goal: z.object({ condition: z.string().trim().min(1).max(MAX_GOAL_LENGTH), rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS) }).nullable(),
+  acceptance: z.array(z.string().max(500)).max(10).default([]),
   mode: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("auto") }),
     z.object({ kind: z.literal("workflow"), workflowId: z.string() }),

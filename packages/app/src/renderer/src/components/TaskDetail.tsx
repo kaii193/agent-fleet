@@ -147,13 +147,28 @@ export function TaskDetail(props: TaskDetailProps) {
           <strong>Needs you:</strong> {task.needsPerson}
         </p>
       )}
+      {(task.acceptance.length > 0 || task.verification) && (
+        <div className="task-decisions" data-testid="task-acceptance">
+          <strong>Acceptance checks Agent Fleet runs itself:</strong>{" "}
+          {task.verification ? (task.verification.passed ? "last run passed" : `last run failed: ${task.verification.failures.join("; ")}`) : "not run yet"}
+          {task.acceptance.length > 0 && (
+            <ul>
+              {task.acceptance.map((command) => (
+                <li key={command} className="mono">
+                  {command}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {task.decisions.length > 0 && (
         <div className="task-decisions" data-testid="task-decisions">
           <strong>Decisions:</strong>
           <ul>
             {task.decisions.map((decision) => (
               <li key={decision.at}>
-                {decision.by === "person" ? "You" : "Task Rescue Worker"}: {decision.reason ?? decision.note}
+                {decision.by === "person" ? "You" : decision.by === "evaluator" ? "Reviewer" : "Task Rescue Worker"}: {decision.reason ?? decision.note}
                 {decision.reason && <span className="muted"> ({decision.note})</span>}
               </li>
             ))}

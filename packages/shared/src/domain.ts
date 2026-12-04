@@ -123,6 +123,8 @@ export interface Task {
   needsPerson: string | null;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
+  acceptance: string[];
+  verification: TaskVerification | null;
   failureReason: string | null;
   isRetryable: boolean;
   retryCount: number;
@@ -162,6 +164,7 @@ export interface RepositorySettings {
   projectId: string;
   linkPaths: string[];
   setupCommands: string[];
+  gates: string[];
   reviewRounds: number;
   landing: LandingMode;
   targetBranch: string | null;
@@ -177,8 +180,16 @@ export interface TaskRecovery {
   runId: string | null;
 }
 
+export interface TaskVerification {
+  passed: boolean;
+  path: string;
+  at: string;
+  failures: string[];
+  repeats: number;
+}
+
 export interface TaskDecision {
-  by: "person" | "rescue-worker";
+  by: "person" | "rescue-worker" | "evaluator";
   note: string;
   reason: string | null;
   at: string;
@@ -233,6 +244,7 @@ export interface PullRequestReview {
   failingChecks: string[];
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   protectedPaths: string[];
+  manualChecks: string[];
   reviewedSha: string | null;
   reviewRunId: string | null;
   reviewVerdict: ReviewVerdict | null;

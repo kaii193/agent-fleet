@@ -50,7 +50,8 @@ import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest
 import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { describeComparisons, isCheckCommand, runChecks, type CheckComparison } from "./check-compare.ts";
+import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
+import type { VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -156,7 +157,7 @@ const MIN_CONCURRENT_RUNS = 1;
 const MAX_CONCURRENT_RUNS = 16;
 const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
 const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
-const DEFAULT_REVIEW_ROUNDS = 3;
+const DEFAULT_REVIEW_ROUNDS = 20;
 const DEFAULT_TARGET_BRANCH = "main";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
 const TEAM_FILE_POLL_MS = 2000;
@@ -889,6 +890,53 @@ export class RunOrchestrator {
     return describeComparisons(comparisons);
   }
 
+  private gatesOf(projectId: string): string[] {
+    return this.repositorySettings.get(projectId)?.gates ?? [];
+  }
+
+  private async gatesFailingAtBase(project: Project, baseCommit: string | null, commands: readonly string[]): Promise<Set<string>> {
+    if (!baseCommit || commands.length === 0) return new Set();
+    const baseName = `gate-${this.deps.createId()}`;
+    const basePath = runWorktreePath(project.repoPath, baseName);
+    try {
+      const repository = this.repositorySettings.get(project.id);
+      await this.deps.prepareWorktree(project.repoPath, baseName, worktreeBranchName(baseName), repository?.linkPaths ?? [], baseCommit, repository?.setupCommands ?? []);
+      const atBase = await runChecks(commands, basePath);
+      return new Set(atBase.filter(isFailure).map((result) => result.command));
+    } catch (error) {
+      this.deps.reportError(`Could not run the failing gates of ${project.name} at the base commit`, error);
+      return new Set();
+    } finally {
+      await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: basePath, worktreeName: baseName }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the gate worktree ${baseName}`, error));
+    }
+  }
+
+  private async verifyTask(taskId: string): Promise<VerificationOutcome> {
+    const task = this.findTask(taskId);
+    if (!task) return { ran: false, passed: true, report: "", failures: [] };
+    const sections: string[] = [];
+    const failures: string[] = [];
+    for (const runId of task.devRunIds) {
+      const run = this.requireRun(runId);
+      const commands = [...this.gatesOf(run.projectId), ...(run.projectId === task.homeProjectId ? task.acceptance : [])];
+      if (!run.worktreePath || commands.length === 0) continue;
+      const project = this.requireProject(run.projectId);
+      const results = await runChecks(commands, run.worktreePath);
+      const gates = new Set(this.gatesOf(run.projectId));
+      const failingGates = results.filter((result) => gates.has(result.command) && isFailure(result)).map((result) => result.command);
+      const failingAtBase = await this.gatesFailingAtBase(project, run.baseCommit, failingGates);
+      const lines = results.map((result) => {
+        if (!isFailure(result)) return describeResult(result);
+        if (failingAtBase.has(result.command)) return `${describeResult(result)}\n\nThis gate fails the same way at the base commit, without the task's changes, so it is an existing failure and does not count against this task.`;
+        failures.push(`${project.name}: \`${result.command}\``);
+        return describeResult(result);
+      });
+      sections.push([`## ${project.name}`, "", ...lines].join("\n"));
+    }
+    if (sections.length === 0) return { ran: false, passed: true, report: "", failures: [] };
+    return { ran: true, passed: failures.length === 0, report: sections.join("\n\n"), failures };
+  }
+
   private async prepareConflictResolution(taskId: string): Promise<string[]> {
     const task = this.findTask(taskId);
     const conflicted: string[] = [];
@@ -1038,6 +1086,8 @@ export class RunOrchestrator {
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
+      verify: (taskId) => this.verifyTask(taskId),
+      gatesOf: (projectId) => this.gatesOf(projectId),
       maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
@@ -1697,7 +1747,7 @@ export class RunOrchestrator {
       args,
       cwd: project.repoPath,
       prompt: run.prompt,
-      env: run.goalRounds === null ? undefined : { [GOAL_ROUND_CAP_ENV]: String(run.goalRounds) },
+      env: run.goalRounds === null ? { ...UTF8_ENV } : { ...UTF8_ENV, [GOAL_ROUND_CAP_ENV]: String(run.goalRounds) },
       onEvent: (event) => this.recordEvent(runId, event),
     });
 

@@ -25,6 +25,7 @@ export type {
   SweepTaskNote,
   Task,
   TaskDecision,
+  TaskVerification,
   TaskGoal,
   TaskLanding,
   TaskRecovery,

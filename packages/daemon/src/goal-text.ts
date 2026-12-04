@@ -26,3 +26,25 @@ export function goalRoom(condition: string | null, decisions: readonly TaskDecis
 export function maxGoalLength(): number {
   return GOAL_CONDITION_LIMIT - withEvidenceRules("").length;
 }
+
+const THRESHOLD_PATTERN = /\d+(?:[.,]\d+)?\s*%|\d+\s*\/\s*\d+|(?:at least|at most|no more than|more than|less than|fewer than|under|over|>=|<=|≥|≤|>|<)\s*\d+(?:[.,]\d+)?/gi;
+
+function thresholdsIn(text: string): string[] {
+  return (text.match(THRESHOLD_PATTERN) ?? []).map((threshold) => threshold.toLowerCase().replace(/\s+/g, ""));
+}
+
+export function keepsEveryThreshold(before: string, after: string): boolean {
+  const kept = new Set(thresholdsIn(after));
+  return thresholdsIn(before).every((threshold) => kept.has(threshold));
+}
+
+const UNPROVABLE_EVIDENCE: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bgit\s+(?:diff|log|show|status|rev-parse|blame|stash|checkout|restore|reset|ls-files|cat-file)\b/i, "a git command (the developer cannot run git; describe the end state of the files instead)"],
+  [/\bexit(?:s|ed)?\s+(?:with\s+)?(?:code\s+|status\s+)?0\b|\bexit\s+(?:code|status)\b|\$\?/i, "an exit code (a command that succeeds prints none; ask for its summary line)"],
+  [/\b(?:full|whole|entire)\s+(?:test\s+)?suite\b|\bthe\s+full\s+`?[^`\n]{0,40}pytest\b|\ball\s+(?:the\s+)?(?:existing\s+)?tests\s+in\s+the\s+repo/i, "the whole test suite (Agent Fleet runs the repository's gates itself; leave them out of the goal)"],
+  [/\b(?:paste|show|report|include)\s+(?:the\s+)?(?:full|whole|complete|entire)\s+output\b|\bthe\s+output\s+of\s+`/i, "the full output pasted (ask for the summary line)"],
+];
+
+export function unprovableEvidenceIn(condition: string): string[] {
+  return UNPROVABLE_EVIDENCE.filter(([pattern]) => pattern.test(condition)).map(([, label]) => label);
+}

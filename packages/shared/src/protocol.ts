@@ -25,6 +25,7 @@ export interface TaskDraftParams {
   title: string;
   description: string;
   goal: TaskGoal | null;
+  acceptance?: string[];
   mode: TaskMode;
   priority: TaskPriority;
   risk: TaskRisk | null;

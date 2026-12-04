@@ -245,6 +245,7 @@ export interface PullRequestReview {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   protectedPaths: string[];
   manualChecks: string[];
+  manualChecksDone: string[];
   reviewedSha: string | null;
   reviewRunId: string | null;
   reviewVerdict: ReviewVerdict | null;

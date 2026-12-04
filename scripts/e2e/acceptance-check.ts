@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
-import { decide, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
+import { decide, manualChecksDoneOf, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
 import { BASELINE_NOTE_PREFIX, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
 import { criteriaOf } from "../../packages/shared/src/acceptance-proof.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
@@ -424,6 +424,17 @@ const ticked = openManualChecksOf("## Manual checks for the person merging\n\n- 
 const waiting = decide({ ...facts, manualChecks: open } as never);
 const ready = decide({ ...facts, manualChecks: ticked } as never);
 check("the PR worker hands a pull request with unticked manual checks to a person, and merges once they are ticked", waiting.decision === "needs-human" && ready.decision === "would-merge" && open.length === 1, `${waiting.decision} / ${ready.decision}`);
+
+const twoChecks = ["Run `node tools/validate-skills.js` and confirm no new error.", "Try it once on a real phone"];
+const agentReport = "# Review\n\n## Manual checks done\n- Run `node tools/validate-skills.js` and confirm no new error\n  validate-skills: 0 errors\n- Something that was never asked\n\nSummary: Ổn.\nVerdict: clear\n";
+const agentDone = manualChecksDoneOf(agentReport, twoChecks);
+const partly = decide({ ...facts, manualChecks: twoChecks, manualChecksDone: agentDone } as never);
+const fully = decide({ ...facts, manualChecks: twoChecks, manualChecksDone: twoChecks } as never);
+check(
+  "manual checks the review agent did with real output no longer wait for a person; only the rest do, and a check nobody asked for is ignored",
+  JSON.stringify(agentDone) === JSON.stringify([twoChecks[0]]) && partly.decision === "needs-human" && partly.reasons[0]?.includes("real phone") === true && !partly.reasons[0]?.includes("validate-skills") && (partly.reasons[1] ?? "").includes("validate-skills") && fully.decision === "would-merge",
+  `${JSON.stringify(agentDone)} | ${partly.decision}: ${partly.reasons.join(" / ")} | ${fully.decision}`,
+);
 
 const failed = results.filter((passed) => !passed).length;
 log(`${results.length - failed}/${results.length} checks passed`);

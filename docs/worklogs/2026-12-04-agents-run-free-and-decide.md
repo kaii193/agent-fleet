@@ -86,3 +86,18 @@ PASS an agent can delete a file in its worktree with the pre-approved remove-fil
 9/9 checks passed
 ```
 `Tests 137 passed (137)` · lint and typecheck clean · acceptance-check 27/27 · epic-check 25/25 · recovery-check 25/25 · rescue-check 20/20 · pr-review-check: the first run failed one check ("merge mode also merges a clear pull request without CI", 30/31); three more runs on the same code passed 31/31, and the check passed on the previous code, so it is flaky rather than broken by this change. Not investigated further.
+
+## Follow-up: the PR Reviewer Worker does the manual checks it can (v0.1.52)
+
+The owner asked why things were waiting. All five open pull requests (gofind-method #29, #30; gofind-assistant #54, #55, #56) were reviewed clear, with CI passing and no conflicts. Each one sat in Needs human only because of unticked manual checks, and many of those were things an agent can do:
+- running `node tools/validate-skills.js`;
+- drafting a task with the skill;
+- running a script.
+
+Now:
+- When a pull request has open manual checks, the PR review agent is told to do every one it can on this machine (scripts, tests, evals, files, a local server or database if one runs), and to list each one it saw pass under `## Manual checks done`, word for word, with the real output.
+- Those checks stop counting against the merge.
+- Only what no agent can do waits for a person: production or staging, a real phone, payments, deploy/.github changes, the owner's choices. The worker's reasons name both lists.
+- A check the agent saw fail is a blocking finding.
+
+Result: acceptance-check 28/28, including "manual checks the review agent did with real output no longer wait for a person; only the rest do, and a check nobody asked for is ignored" · pr-review-check 31/31 · `Tests 137 passed (137)` · lint and typecheck clean. The prompt change has not yet run against a real review agent.

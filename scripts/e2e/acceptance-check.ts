@@ -319,7 +319,7 @@ check(
 const acceptanceReview = reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "";
 check(
   "the reviewer is given the task's criteria and asked for each one's real output, with the exact input and output for what a user asks or sees",
-  acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("> Hỏi: …") && acceptanceReview.includes("No command lines in it"),
+  acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("> Hỏi: …") && acceptanceReview.includes("No command lines in it") && acceptanceReview.includes("a rule you cannot quote does not exist") && planPrompts.every((prompt) => prompt.includes("never block on or forbid a test file")),
   "",
 );
 const part = byId(partTask.id);

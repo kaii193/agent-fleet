@@ -56,3 +56,17 @@ The section is now `## Tiêu chí hoàn thành`, written in Vietnamese with no c
 - The app's task detail now opens with "Tiêu chí hoàn thành": the reviewer's section, or the criteria marked "chưa có bằng chứng". The acceptance commands are folded under "Lệnh Agent Fleet tự chạy để kiểm".
 
 Result: `node scripts/e2e/acceptance-check.ts` 27/27, including "the pull request opens with each criterion in plain words, its result, what was tried and what was seen…" · `Tests 136 passed (136)` · lint and typecheck clean. The app panel is type-checked, not clicked.
+
+## Follow-up: no invented repository rules, tests from the criteria stay (v0.1.48)
+
+Task `44c61aa8` routed all five questions right on the real path (`0/5 câu sai · 3 lần hỏi mỗi câu`), yet its review stayed blocking for five rounds:
+- the planner wrote "quy tắc repo là test viết ở scratchpad", a rule no file in gf-assistant-server states;
+- it then left the developer's test file out of scope, against the goal ("unit tests you write and keep in the repository");
+- the reviewer enforced the plan with two added acceptance commands that fail while the test file exists.
+
+Fix:
+- The planner and the reviewer must quote any repository rule they rely on with its file and line; a rule they cannot quote does not exist.
+- Tests written from the acceptance criteria stay in the repository, and no added check may forbid a file the goal asks for.
+- On the live task, the two test-banning commands were removed with `update_task`, and the task went back through the readiness check.
+
+Result: acceptance-check 27/27 (it now also checks both prompts carry the rule) · epic-check 25/25 · recovery-check 25/25 · lint and typecheck clean.

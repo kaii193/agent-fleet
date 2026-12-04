@@ -70,3 +70,21 @@ Fix:
 - On the live task, the two test-banning commands were removed with `update_task`, and the task went back through the readiness check.
 
 Result: acceptance-check 27/27 (it now also checks both prompts carry the rule) · epic-check 25/25 · recovery-check 25/25 · lint and typecheck clean.
+
+## Correction: nobody asked to keep tests in the repository (v0.1.49)
+
+The owner: "làm gì có yêu cầu giữ unit test trong repo". They had said only that tests follow the AC and the proof, the code is fixed until they pass, and passing them is part of done. "Keep them in the repository" was my reading:
+- I put it into v0.1.43;
+- into the goal of task 44c61aa8;
+- into gofind-method PR #29 (SKILL.md line 99);
+- and into v0.1.48 as "tests stay in the repository".
+
+That reading is what made the planner's scratchpad habit and the goal collide.
+
+Now:
+- The developer writes tests from the criteria and they must pass. Whether they stay is up to the task or a quoted repository rule. With neither, tests written only to check the work are deleted once they pass, which was the default before v0.1.43.
+- The planner and the reviewer: a test file being there or not is never a finding and never a reason to block, unless the task or a quoted rule says so. The rule that repository rules must be quoted with file and line stays.
+- Task `a69bbd2b` (PR #29) was reopened to remove the keep-tests line from the skill.
+- Task `44c61aa8` was running, so its goal still says "keep in the repository". It is left running, and its pull request may carry the test file.
+
+Result: acceptance-check 27/27 · lint and typecheck clean.

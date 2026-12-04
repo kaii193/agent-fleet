@@ -319,7 +319,7 @@ check(
 const acceptanceReview = reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "";
 check(
   "the reviewer is given the task's criteria and asked for each one's real output, with the exact input and output for what a user asks or sees",
-  acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("> Hỏi: …") && acceptanceReview.includes("No command lines in it") && acceptanceReview.includes("a rule you cannot quote does not exist") && planPrompts.every((prompt) => prompt.includes("never block on or forbid a test file")),
+  acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("> Hỏi: …") && acceptanceReview.includes("No command lines in it") && acceptanceReview.includes("a rule you cannot quote does not exist") && planPrompts.every((prompt) => prompt.includes("a test file being there or not is never a finding")),
   "",
 );
 const part = byId(partTask.id);
@@ -393,8 +393,8 @@ check(
 );
 
 check(
-  "the developer is pointed at the repository's own rules and asked for tests written from the acceptance criteria, kept in the repository",
-  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests") && firstDev.text.includes("Write the tests from the task's acceptance criteria") && firstDev.text.includes("keep them in the repository") && !firstDev.text.includes("Delete any test"),
+  "the developer is pointed at the repository's own rules and asked for tests written from the acceptance criteria; keeping them is left to the task or a quoted rule",
+  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests") && firstDev.text.includes("Write the tests from the task's acceptance criteria") && firstDev.text.includes("passing them is part of done") && firstDev.text.includes("is up to the task or a repository rule you can quote") && !firstDev.text.includes("keep them in the repository"),
   "",
 );
 const diagnosis = diagnosisPrompts.find((prompt) => prompt.includes("Never makes progress")) ?? "";

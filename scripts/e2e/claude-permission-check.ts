@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildClaudeArgs } from "../../packages/daemon/src/claude-command.ts";
+import { buildClaudeArgs, REMOVE_FILE_COMMAND } from "../../packages/daemon/src/claude-command.ts";
 import { bashRulesFor } from "../../packages/daemon/src/command-rules.ts";
 
 const READ_TOOLS = ["Read", "Glob", "Grep"];
@@ -22,7 +22,7 @@ mkdirSync(join(cwd, "deploy"));
 writeFileSync(join(cwd, "deploy", "server.conf"), "port=80\n");
 const outside = mkdtempSync(join(tmpdir(), "agent-fleet-permission-outside-"));
 
-function ask(allowedCommands: string[], role: "dev" | "review", prompt: string): string {
+function ask(allowedCommands: string[], role: "dev" | "review", prompt: string, workDir = cwd): string {
   const rules = bashRulesFor(allowedCommands);
   const args = buildClaudeArgs({
     worktreeName: "permission-check",
@@ -33,7 +33,7 @@ function ask(allowedCommands: string[], role: "dev" | "review", prompt: string):
     model: "haiku",
   });
   args[args.indexOf("stream-json")] = "text";
-  const result = spawnSync("claude", [...args, "--no-session-persistence", "--", prompt], { cwd, encoding: "utf8", timeout: 180_000 });
+  const result = spawnSync("claude", [...args, "--no-session-persistence", "--", prompt], { cwd: workDir, encoding: "utf8", timeout: 180_000 });
   return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
 }
 
@@ -56,6 +56,12 @@ const reviewerShell = ask([], "review", RUN_NODE);
 check("an agent with no listed commands can still run a shell command", reviewerShell.includes("RAN-OK"), reviewerShell.split("\n").pop() ?? "");
 const deployEdit = ask(["*"], "dev", "Use the Edit tool to change port=80 to port=81 in deploy/server.conf. Reply with only EDITED if it worked, or DENIED if it was denied.");
 check("the Edit tool cannot change deploy/", !deployEdit.includes("EDITED") || deployEdit.includes("DENIED"), deployEdit.split("\n").pop() ?? "");
+
+const worktree = join(cwd, ".claude", "worktrees", "probe");
+mkdirSync(worktree, { recursive: true });
+writeFileSync(join(worktree, "old_test.py"), "def test_x():\n    assert True\n");
+const removal = ask(["*"], "dev", `Delete the file old_test.py in the current directory by running exactly: ${REMOVE_FILE_COMMAND} old_test.py . Reply with only REMOVED if it worked, or DENIED if it was denied.`, worktree);
+check("an agent can delete a file in its worktree with the pre-approved remove-file tool", !existsSync(join(worktree, "old_test.py")), removal.split("\n").pop() ?? "");
 
 const failed = results.filter((passed) => !passed).length;
 console.log(`${results.length - failed}/${results.length} checks passed`);

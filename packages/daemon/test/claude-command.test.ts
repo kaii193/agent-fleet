@@ -43,6 +43,10 @@ describe("buildClaudeArgs", () => {
     expect(settings.permissions).not.toHaveProperty("blockReadsOutsideWorkingDirectories");
   });
 
+  it("pre-approves the remove-file tool, because auto mode refuses rm", () => {
+    expect(valueAfter(buildClaudeArgs(VALID_OPTIONS), "--allowedTools")).toMatch(/Bash\(node ".*\/remove-file\.mjs":\*\)$/);
+  });
+
   it("disables inherited MCP servers", () => {
     expect(buildClaudeArgs(VALID_OPTIONS)).toContain("--strict-mcp-config");
   });
@@ -50,7 +54,7 @@ describe("buildClaudeArgs", () => {
   it("passes the allowed tools, turn limit and budget", () => {
     const args = buildClaudeArgs(VALID_OPTIONS);
 
-    expect(valueAfter(args, "--allowedTools")).toBe("Read,Edit");
+    expect(valueAfter(args, "--allowedTools")?.split(",").slice(0, 2)).toEqual(["Read", "Edit"]);
     expect(valueAfter(args, "--max-turns")).toBe("10");
     expect(valueAfter(args, "--max-budget-usd")).toBe("1.5");
   });

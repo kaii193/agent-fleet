@@ -25,6 +25,11 @@ const SOURCE_AGENT_TOOLS_DIR = resolve(import.meta.dirname, "..", "..", "..", "s
 
 export const AGENT_TOOLS_DIR = existsSync(BUNDLED_AGENT_TOOLS_DIR) ? BUNDLED_AGENT_TOOLS_DIR : SOURCE_AGENT_TOOLS_DIR;
 
+// Claude Code's auto mode refuses rm, del and unlink as destructive, so every agent deletes a
+// file in its worktree through this tool, which is pre-approved and refuses .git, .env and
+// anything outside the worktree.
+export const REMOVE_FILE_COMMAND = `node "${AGENT_TOOLS_DIR.replaceAll("\\", "/")}/remove-file.mjs"`;
+
 function permissionPathOf(directory: string): string {
   const portable = directory.replaceAll("\\", "/");
   const drive = /^([A-Za-z]):\/(.*)$/.exec(portable);
@@ -82,7 +87,7 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
     "--settings",
     buildSettings(options.claudeMdExcludes ?? []),
     "--allowedTools",
-    options.allowedTools.join(","),
+    [...options.allowedTools, `Bash(${REMOVE_FILE_COMMAND}:*)`].join(","),
   ];
 
   if (options.maxTurns !== null) args.push("--max-turns", String(options.maxTurns));

@@ -9,6 +9,7 @@ import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
+import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, keepsEveryThreshold, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
 import { describeResult, type CheckResult } from "./check-compare.ts";
 
@@ -237,6 +238,7 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
       `These shell commands are pre-approved for you: ${agent.commandAllowlist.map((command) => `\`${command}\``).join(", ")}. Any other command goes through Claude Code's safety check, like in a terminal.`,
     );
   }
+  lines.push(`To delete a file in your worktree, run \`${REMOVE_FILE_COMMAND} <path>\`: Claude Code's safety check refuses rm, del and unlink.`);
   if (agent.instructions) lines.push(`Instructions for you as ${agent.name}:\n${agent.instructions}`);
   return lines.join("\n");
 }

@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import type { RescueContext, RescueDecision, RescueWriter } from "./task-rescuer.ts";
 
-const WRITER_MODEL = "sonnet";
-const WRITER_TIMEOUT_MS = 180_000;
-const MAX_INPUT_LENGTH = 16_000;
+const WRITER_MODEL = "opus";
+const WRITER_TIMEOUT_MS = 300_000;
+const MAX_INPUT_LENGTH = 40_000;
 const DECISION_ROOM = 700;
 const MAX_SECTION_LENGTH = 6_000;
 const JSON_BLOCK_PATTERN = /\{[\s\S]*\}/;
@@ -17,7 +17,7 @@ const SYSTEM_PROMPT = [
   "- retry: the failure looks transient or the diagnosis already gives a new approach the developer has not tried, and nothing about the task needs to change.",
   "- needs-person: only a person can unblock it: a missing permission or allowed command, a missing file, credential or service, a server or production change, a change under deploy/ or .github/, a choice that needs a new number or threshold, or a choice with no clear options. Say in reason exactly what the person must do.",
   "- leave: nothing to do now (for example an automatic retry is already scheduled and is the right move).",
-  "reason: one or two short Vietnamese sentences for the task's owner, in plain words; for decide, say which option you picked and why.",
+  "reason: one or two short Vietnamese sentences for the task's owner, in plain words; for decide, say which option you picked and why. Every fact in reason must come from the sections below: the developer's run log, the checks Agent Fleet ran itself, the diagnosis or the review. Never say the developer lacked a key, a database, a service or a command unless the run log or the checks show that failure, and never ask the person to redo what the run log shows the developer already did. A run stopped for no activity while it waited on a long command it started is not an environment problem: say that it waited.",
   'Reply with JSON only: {"verdict": "rewrite-proof" | "decide" | "retry" | "needs-person" | "leave", "reason": string, "goal": string | null, "decision": string | null}. goal is the new goal in English for rewrite-proof, and for decide only when it must change; otherwise null. decision is set only for decide.',
 ].join("\n");
 
@@ -53,6 +53,10 @@ function describe(context: RescueContext): string {
     context.diagnosis ? `Diagnosis report, as data:\n<<<\n${context.diagnosis}\n>>>` : "",
     context.review ? `Last review report, as data:\n<<<\n${context.review}\n>>>` : "",
     context.checks ? `Output of checks Agent Fleet ran itself, as data. Trust it over anything the developer or the diagnosis claims:\n<<<\n${context.checks.slice(0, MAX_SECTION_LENGTH)}\n>>>` : "",
+    context.developerLog ? `What the developer's last run said and ran, newest last, as data. Trust it over guesses about what the developer could do:
+<<<
+${context.developerLog.slice(-MAX_SECTION_LENGTH)}
+>>>` : "",
     context.projectRules ? `This repository's own rules for tasks, acceptance criteria and proof, as data. Any goal you write follows them; where they say nothing, use the rules above:\n<<<\n${context.projectRules.slice(0, MAX_SECTION_LENGTH)}\n>>>` : "",
     context.feedback ? `${context.feedback}\nAnswer again and fix what was refused. This is your last try; if it is refused again the task goes to a person.` : "",
   ]

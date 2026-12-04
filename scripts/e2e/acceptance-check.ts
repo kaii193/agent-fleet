@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
+import { blockingQuestionsOf } from "../../packages/daemon/src/task-coordinator.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
@@ -54,8 +55,15 @@ git(WORK, "clone", "-q", BARE, REPO);
 const agents: AgentProfile[] = [
   { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: ["p1"], commandAllowlist: ["*"] },
   { id: "reviewer", name: "Reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "planner", name: "Planner", role: "plan", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "supervisor", name: "Supervisor", role: "supervise", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
 ];
-const workflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] }];
+const workflows: Workflow[] = [
+  { id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
+  { id: "plan-dev-review", name: "Plan, develop and review", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] },
+];
+const planPrompts: string[] = [];
+const supervisorPrompts: string[] = [];
 
 const events = new Map<string, RunEvent[]>();
 const devPrompts: Array<{ title: string; text: string }> = [];
@@ -64,6 +72,7 @@ const reviewPrompts: Array<{ title: string; text: string }> = [];
 const devRounds = new Map<string, number>();
 const reviewRounds = new Map<string, number>();
 let idCounter = 0;
+const input_events: RunEvent[] = [];
 
 function instructionsOf(input: StartClaudeRunInput): string {
   const index = input.args.indexOf("--append-system-prompt-file");
@@ -72,6 +81,18 @@ function instructionsOf(input: StartClaudeRunInput): string {
 }
 
 function act(role: string, title: string, text: string, worktree: string): string {
+  if (role === "supervise") {
+    supervisorPrompts.push(text);
+    return "Readiness: ready\nRisk: low\nCommit: feat(calc): make the feature real\nReasons: clear";
+  }
+  if (role === "plan") {
+    planPrompts.push(text);
+    const planPath = /Write the plan to exactly (.+?\.md) \(/.exec(text)?.[1] ?? "";
+    const orderPath = /Then write (.+?order\.json) as JSON/.exec(text)?.[1] ?? "";
+    if (planPath) writeFileSync(planPath, "# Plan\n\n## Real path\nThe guest is stopped by the login wall before the answer.\n\n## Blocking questions\n- The change never reaches the answer a guest gets: should the answering agent read the new data?\n");
+    if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [["calc"]] }));
+    return "done";
+  }
   if (role === "diagnose") {
     diagnosisPrompts.push(text);
     const diagnosisPath = /Write your report to exactly (.+?\.md):/.exec(text)?.[1] ?? "";
@@ -85,7 +106,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
     const addsChecks = title === "Reviewer adds a check" && round === 1;
     const body = addsChecks
-      ? "# Review\n\n## Added checks\n- Show the anchor read from the block the model really receives\n- Keep the block at most 700 tokens\n\nSummary: Cần chứng minh trên đường code thật.\nVerdict: blocking\n"
+      ? "# Review\n\n## Added checks\n- `node accept.mjs --anchor` shows the anchor read from the block the model really receives\n- `node size.mjs` keeps the block at most 700 tokens\n- Show the answer by hand\n\nSummary: Cần chứng minh trên đường code thật.\nVerdict: blocking\n"
       : "# Review\n\n## Manual checks for the person merging\n- Try it once against the running server\n\nSummary: Ổn.\nVerdict: clear\n";
     if (reviewPath) writeFileSync(reviewPath, body);
     return "done";
@@ -102,6 +123,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
   }
   if (title === "Never makes progress") writeFileSync(join(worktree, "feature.txt"), `fake ${round}\n`);
   if (title === "Reviewer adds a check") writeFileSync(join(worktree, "feature.txt"), "real\n");
+  input_events.push({ kind: "assistant-text", text: `Ran the acceptance command for ${title}, round ${round}` });
   return "Goal: met — everything passes";
 }
 
@@ -119,6 +141,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     const resultText = act(role, title, text, worktree);
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
+    for (const event of input_events.splice(0)) input.onEvent(event);
     input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${worktreeName}`, numTurns: 1, totalCostUsd: 0, resultText });
     finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
   }, 50);
@@ -184,19 +207,65 @@ try {
 }
 check("a goal asking for git or an exit code is refused when the task is created", refusedGit.includes("git command") && refusedExit.includes("exit code"), `${refusedGit.slice(0, 70)} | ${refusedExit.slice(0, 70)}`);
 
+const refusalOf = async (goal: string, acceptance: string[]) => {
+  try {
+    await orchestrator.createTask({ ...draft, title: "Lint", description: "x", goal: { condition: goal, rounds: 2 }, acceptance });
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+};
+const contradiction = await refusalOf("Run `.venv/Scripts/python scripts/routing_eval.py --understand --runs 1` three times. Never run --runs 3.", ["AGENTS_DIR=data/agents .venv/Scripts/python scripts/routing_eval.py --understand --runs 3"]);
+const unmeasured = await refusalOf("Before and after ingesting, run `.venv/Scripts/python eval/multi_agent_eval.py --only J1` and quote the summary line; at least 12 of 14 answer.", []);
+const measured = await refusalOf("Run `.venv/Scripts/python eval/multi_agent_eval.py --only J1` and quote the summary line.", [".venv/Scripts/python eval/multi_agent_eval.py --only J1 --grade"]);
+check(
+  "a goal that forbids an acceptance command, or measures with a script no acceptance command runs, is refused; one whose script is an acceptance command is not",
+  contradiction.includes("says not to run") && unmeasured.includes("eval/multi_agent_eval.py") && unmeasured.includes("no acceptance command runs it") && measured === "",
+  `${contradiction.slice(0, 60)} | ${unmeasured.slice(0, 80)} | ${measured.slice(0, 60)}`,
+);
+
 const description = "The feature works for real.\nDone when:\n- feature.txt says real\nManual checks when merging:\n- Try it on a real phone\n\nRefs #1";
 const acceptanceTask = await orchestrator.createTask({ ...draft, title: "Acceptance fails until real", description, acceptance: [ACCEPTANCE] });
 const gateTask = await orchestrator.createTask({ ...draft, title: "Gate fails once", description: "x", acceptance: [ACCEPTANCE] });
 const stuckTask = await orchestrator.createTask({ ...draft, title: "Never makes progress", description: "x", acceptance: [ACCEPTANCE] });
 const addedTask = await orchestrator.createTask({ ...draft, title: "Reviewer adds a check", description: "Keep the block at most 500 tokens.", acceptance: [ACCEPTANCE] });
+const passingTask = await orchestrator.createTask({ ...draft, title: "Check already passes", description: "x", acceptance: [GATE] });
+const blockedPlanTask = await orchestrator.createTask({ ...draft, title: "Plan finds a dead end", description: "x", acceptance: [ACCEPTANCE], mode: { kind: "workflow" as const, workflowId: "plan-dev-review" } });
 const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, addedTask.id];
-await orchestrator.startTasks(ids);
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
   if (!task) throw new Error(`task ${id} vanished`);
   return task;
 };
+const checkDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < checkDeadline && ![...ids, passingTask.id, blockedPlanTask.id].map(byId).every((task) => task.isChecked && task.stage !== "checking")) await sleep(200);
+const alreadyPassing = byId(passingTask.id);
+const baselinePath = join(WORK, "tasks", acceptanceTask.id, "acceptance-at-base.md");
+check(
+  "an acceptance command that already passes on the code before the change sends the task back to its author before any work starts",
+  alreadyPassing.stage === "needs-input" && (alreadyPassing.readinessNote ?? "").includes("already pass on the code before the change") && (alreadyPassing.readinessNote ?? "").includes(GATE) && alreadyPassing.devRunIds.length === 0,
+  `stage=${alreadyPassing.stage} note=${(alreadyPassing.readinessNote ?? "").slice(0, 120)}`,
+);
+check(
+  "an acceptance command that fails before the change lets the task through, and its output before the change is kept",
+  byId(acceptanceTask.id).stage === "on-hold" && existsSync(baselinePath) && readFileSync(baselinePath, "utf8").includes("feature: missing"),
+  `stage=${byId(acceptanceTask.id).stage} baseline=${existsSync(baselinePath)}`,
+);
+check(
+  "the supervisor is told an acceptance command must check the content and fail before the change",
+  supervisorPrompts.some((prompt) => prompt.includes("never only that an answer exists") && prompt.includes("on the code before the change")),
+  `${supervisorPrompts.length} supervisor prompt(s)`,
+);
+await orchestrator.updateTask(passingTask.id, { title: alreadyPassing.title, description: alreadyPassing.description, goal: null, acceptance: [ACCEPTANCE], mode: alreadyPassing.mode, risk: alreadyPassing.risk, priority: alreadyPassing.priority, dependsOn: [], targetBranch: null, integrationBranch: null, parentId: null });
+const recheckDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < recheckDeadline && !(byId(passingTask.id).isChecked && byId(passingTask.id).stage !== "checking")) await sleep(200);
+check(
+  "fixing a task sent back for its acceptance commands checks it again, and it waits in the queue once its command fails before the change",
+  byId(passingTask.id).stage === "on-hold" && byId(passingTask.id).readinessNote === "clear",
+  `stage=${byId(passingTask.id).stage} note=${byId(passingTask.id).readinessNote}`,
+);
+await orchestrator.startTasks([...ids, blockedPlanTask.id]);
 const isSettled = (task: Task) => ["done", "failed", "on-hold"].includes(task.stage) && !task.recovery;
 const deadline = Date.now() + DEADLINE_MS;
 while (Date.now() < deadline) {
@@ -213,7 +282,11 @@ check(
   `stage=${accepted.stage} devRounds=${devRounds.get("Acceptance fails until real")} verification=${JSON.stringify(accepted.verification?.failures)}`,
 );
 const firstDev = devPrompts.find((prompt) => prompt.title === "Acceptance fails until real");
-check("the developer is told which commands Agent Fleet will run itself", firstDev?.text.includes("Agent Fleet itself runs these commands") === true && firstDev.text.includes(GATE) && firstDev.text.includes(ACCEPTANCE), "");
+check(
+  "the developer is told which commands Agent Fleet runs itself, to run the acceptance commands but not the gates, and that a background command may take up to 60 minutes",
+  firstDev?.text.includes("Agent Fleet itself runs the task's acceptance commands") === true && firstDev.text.includes(ACCEPTANCE) && firstDev.text.includes(`gates itself: \`${GATE}\``) && firstDev.text.includes("Do not run them yourself") && firstDev.text.includes("acceptance-at-base.md") && firstDev.text.includes("waits up to 60 minutes"),
+  "",
+);
 const verificationText = accepted.verification ? readFileSync(accepted.verification.path, "utf8") : "";
 check("checks run with UTF-8 output, so Vietnamese prints", verificationText.includes("Tiếng Việt in ra được"), verificationText.slice(0, 160).replace(/\n/g, " | "));
 check("a gate that already fails at the base commit does not count against the task", accepted.verification?.passed === true && verificationText.includes("existing failure"), JSON.stringify(accepted.verification?.failures));
@@ -236,12 +309,32 @@ check(
 );
 
 const added = byId(addedTask.id);
-const notes = added.decisions.map((decision) => `${decision.by}:${decision.note}`);
 const secondDev = devPrompts.filter((prompt) => prompt.title === "Reviewer adds a check")[1];
+const addedVerification = added.verification ? readFileSync(added.verification.path, "utf8") : "";
 check(
-  "a check the reviewer adds is recorded and reaches the developer; one with a new number is dropped",
-  notes.some((note) => note === "evaluator:Added check: Show the anchor read from the block the model really receives") && !notes.some((note) => note.includes("700")) && secondDev?.text.includes("Show the anchor read from the block") === true,
-  notes.join(" | "),
+  "a check the reviewer adds as a command becomes an acceptance command Agent Fleet runs itself; one with a new number and one without a command are dropped",
+  added.stage === "done" && JSON.stringify(added.acceptance) === JSON.stringify([ACCEPTANCE, "node accept.mjs --anchor"]) && added.decisions.length === 0 && secondDev?.text.includes("`node accept.mjs --anchor`") === true && addedVerification.includes("node accept.mjs --anchor`: **passed**"),
+  `stage=${added.stage} acceptance=${JSON.stringify(added.acceptance)} decisions=${added.decisions.length}`,
+);
+const reviewText = reviewPrompts.find((prompt) => prompt.title === "Reviewer adds a check")?.text ?? "";
+check(
+  "the reviewer judges criteria on what the feature really produces and writes added checks as commands",
+  reviewText.includes("read the answer it gives") && reviewText.includes("starts with the exact shell command in backticks") && reviewText.includes("acceptance-at-base.md"),
+  "",
+);
+
+const planDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < planDeadline && byId(blockedPlanTask.id).stage !== "needs-input" && byId(blockedPlanTask.id).stage !== "failed") await sleep(200);
+const planned = byId(blockedPlanTask.id);
+check(
+  "a plan that finds the change never reaches the real path stops the task for a person before development",
+  planned.stage === "needs-input" && (planned.readinessNote ?? "").includes("should the answering agent read the new data?") && devRounds.get("Plan finds a dead end") === undefined && planPrompts.some((prompt) => prompt.includes("## Real path") && prompt.includes("## Blocking questions")),
+  `stage=${planned.stage} note=${(planned.readinessNote ?? "").slice(0, 100)}`,
+);
+check(
+  "a plan whose blocking questions say None does not stop the task",
+  blockingQuestionsOf("# Plan\n\n## Blocking questions\n- None\n").length === 0 && blockingQuestionsOf("## Blocking questions\n- Which agent answers?\n## Open Questions\n- x\n").length === 1,
+  "",
 );
 
 check(
@@ -250,10 +343,12 @@ check(
   "",
 );
 const diagnosis = diagnosisPrompts[0] ?? "";
+const developerLogPath = /The developer's last run, as a log of what it said and ran, newest last: (.+?developer-log\.md)\./.exec(diagnosis)?.[1] ?? "";
+const developerLog = developerLogPath && existsSync(developerLogPath) ? readFileSync(developerLogPath, "utf8") : "";
 check(
-  "the diagnosis gets the output Agent Fleet ran itself and is told not to trust the developer's claims",
-  diagnosis.includes("run by Agent Fleet itself just now") && diagnosis.includes("verification.md") && diagnosis.includes("as unverified"),
-  `${diagnosisPrompts.length} diagnosis run(s)`,
+  "the diagnosis gets the output Agent Fleet ran itself and the developer's run log, and must back every claim about the developer with a line of it",
+  diagnosis.includes("run by Agent Fleet itself just now") && diagnosis.includes("verification.md") && diagnosis.includes("as unverified") && developerLog.includes("said: Ran the acceptance command for Never makes progress") && diagnosis.includes("never say it could not"),
+  `${diagnosisPrompts.length} diagnosis run(s), log ${developerLog.length} chars`,
 );
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {

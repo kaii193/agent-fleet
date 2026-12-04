@@ -4,7 +4,7 @@ export const GOAL_CONDITION_LIMIT = 4000;
 export const MAX_DECISION_LENGTH = 600;
 
 const GOAL_EVIDENCE_RULES =
-  "How to judge this goal, whoever wrote it: count only what this session can show, through the developer's allowed commands and by reading files. The developer cannot run git or tools outside its allowed commands, its successful commands print no exit code, and it has no real services. A part of the goal that needs git history or a diff, an exit code, the full output pasted, a tool the developer may not run, or a real environment is judged by reading the code and the summary lines instead, and never alone makes the goal not met. A real model that one of the allowed commands calls, such as an eval script, is not a real environment: its summary lines count, and a threshold they miss makes the goal not met.";
+  "How to judge this goal, whoever wrote it: count only what this session can show, through the developer's allowed commands and by reading files. The developer cannot run git or tools outside its allowed commands, its successful commands print no exit code, and it has no real services. A part of the goal that needs git history or a diff, an exit code, the full output pasted, a tool the developer may not run, or a real environment is judged by reading the code and the summary lines instead, and never alone makes the goal not met. A real model that one of the allowed commands calls, such as an eval script, is not a real environment: its summary lines count, and a threshold they miss makes the goal not met. The repository's gates and acceptance commands are run by Agent Fleet itself, not by this session: they never decide this goal, and nothing the goal and its decisions do not ask for makes it not met.";
 
 export function withEvidenceRules(condition: string): string {
   return `${condition.trim()} (${GOAL_EVIDENCE_RULES})`;
@@ -47,4 +47,23 @@ const UNPROVABLE_EVIDENCE: ReadonlyArray<readonly [RegExp, string]> = [
 
 export function unprovableEvidenceIn(condition: string): string[] {
   return UNPROVABLE_EVIDENCE.filter(([pattern]) => pattern.test(condition)).map(([, label]) => label);
+}
+
+const FORBIDDEN_RUN_PATTERN = /\b(?:never|do not|don't|must not)\s+run\s+`?([^`.;\n]+?)`?\s*(?=[.;\n]|$)/gi;
+const MIN_FORBIDDEN_PHRASE_LENGTH = 3;
+const MEASURED_SCRIPT_PATTERN = /(?:python[\w.]*|node|tsx|bash|sh)\s+(?:-m\s+)?((?:eval|scripts)[/.][\w./-]+)/g;
+
+export function contradictedCommands(condition: string, commands: readonly string[]): string[] {
+  const forbidden = [...condition.matchAll(FORBIDDEN_RUN_PATTERN)].map((match) => match[1]?.trim() ?? "").filter((phrase) => phrase.length >= MIN_FORBIDDEN_PHRASE_LENGTH);
+  return commands.filter((command) => forbidden.some((phrase) => command.includes(phrase)));
+}
+
+function scriptForms(script: string): string[] {
+  const module = script.replace(/\.(?:py|mjs|js|ts|sh)$/, "").replace(/\//g, ".");
+  return [script, module, `${module.replace(/\./g, "/")}.py`];
+}
+
+export function unacceptedScripts(condition: string, acceptance: readonly string[]): string[] {
+  const scripts = [...new Set([...condition.matchAll(MEASURED_SCRIPT_PATTERN)].map((match) => match[1]?.replace(/\.+$/, "") ?? "").filter(Boolean))];
+  return scripts.filter((script) => !acceptance.some((command) => scriptForms(script).some((form) => command.includes(form))));
 }

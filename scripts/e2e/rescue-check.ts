@@ -69,8 +69,10 @@ const decisions: Record<string, RescueDecision> = {
 };
 const runPrompts: string[] = [];
 const feedbacks: string[] = [];
+const developerLogs: Array<string | null> = [];
 async function rescueTask(context: RescueContext): Promise<RescueDecision> {
   asked.push(context.title);
+  developerLogs.push(context.developerLog);
   if (context.title === "Forgets to shorten the first time") {
     feedbacks.push(context.feedback ?? "");
     return context.feedback
@@ -215,6 +217,8 @@ const isRunningAfter = orchestrator.listWorkers().find((candidate) => candidate.
 check("a running worker says so, a second Run now does not start another check, and it clears when done", isRunningDuring === true && isRunningAfter === false && asked.length === askedBeforeSecondClick, `during=${isRunningDuring} after=${isRunningAfter}`);
 const worker = orchestrator.listWorkers().find((candidate) => candidate.id === "task-rescuer");
 check("the Task Rescue Worker is listed, on and acting by default", worker?.name === "Task Rescue Worker" && worker.kind === "tasks" && worker.isEnabled && worker.mode === "merge", JSON.stringify({ name: worker?.name, kind: worker?.kind, isEnabled: worker?.isEnabled, mode: worker?.mode }));
+
+check("the rescuer is given the developer's run log with every stopped task", developerLogs.length > 0 && developerLogs.every((entry) => typeof entry === "string" && entry.length > 0), `${developerLogs.length} context(s): ${developerLogs[0]}`);
 
 const failed = results.filter((result) => !result.passed);
 console.log(`${results.length - failed.length}/${results.length} checks passed`);

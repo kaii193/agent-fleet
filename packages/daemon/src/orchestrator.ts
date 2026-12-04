@@ -37,6 +37,7 @@ import type {
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
 import { describeRunActivity } from "./run-activity.ts";
+import { describeRunLog } from "./developer-log.ts";
 import { readGoalVerdict, type GoalVerdict } from "./goal-verdict.ts";
 import type { RunContextFiles } from "./run-context.ts";
 import type { RunLog } from "./run-log.ts";
@@ -50,7 +51,7 @@ import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest
 import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
+import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
 import { TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
@@ -131,8 +132,21 @@ interface ActiveRun {
   isGoalArmed: boolean;
   goalVerdict: GoalVerdict | null;
   lastEventAt: number;
+  quietUntil: number;
   stopReason: string | null;
   usageLimitResetAt: Date | null;
+}
+
+const MAX_QUIET_WAIT_MS = 60 * 60_000;
+const WAKE_UP_GRACE_MS = 5 * 60_000;
+const BACKGROUND_COMMAND_PATTERN = /^Command running in background\b/;
+const WAKE_UP_DELAY_PATTERN = /"delaySeconds"\s*:\s*(\d+)/;
+
+function quietWaitMsOf(event: RunEvent): number {
+  if (event.kind === "tool-result" && !event.isError && BACKGROUND_COMMAND_PATTERN.test(event.summary)) return MAX_QUIET_WAIT_MS;
+  if (event.kind !== "tool-call" || event.toolName !== "ScheduleWakeup") return 0;
+  const seconds = Number(WAKE_UP_DELAY_PATTERN.exec(event.inputSummary)?.[1] ?? 0);
+  return Math.min(seconds * 1000 + WAKE_UP_GRACE_MS, MAX_QUIET_WAIT_MS);
 }
 
 const MAX_PROMPT_LENGTH = 20_000;
@@ -346,6 +360,7 @@ export class RunOrchestrator {
       documentsOf: (taskId) => this.taskCoordinator.getDocuments(taskId),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
       taskGuideOf: (projectId) => readTaskGuide(this.requireProject(projectId).repoPath),
+      developerLogOf: (taskId) => this.developerLogOf(taskId),
       rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
       addDecision: (taskId, note, reason) => this.taskCoordinator.addDecision(taskId, "rescue-worker", note, reason),
       resume: async (taskId) => {
@@ -904,6 +919,21 @@ export class RunOrchestrator {
     return this.repositorySettings.get(projectId)?.gates ?? [];
   }
 
+  private async acceptanceAtBase(runId: string, commands: readonly string[]): Promise<CheckResult[] | null> {
+    const worktreePath = this.requireRun(runId).worktreePath;
+    if (!worktreePath || commands.length === 0) return null;
+    return runChecks(commands, worktreePath);
+  }
+
+  private async developerLogOf(taskId: string): Promise<string> {
+    const task = this.findTask(taskId);
+    if (!task) return "The task no longer exists.";
+    const runs = task.devRunIds.map((runId) => this.requireRun(runId));
+    const run = runs.filter((candidate) => candidate.projectId === task.homeProjectId).at(-1) ?? runs.at(-1);
+    if (!run) return "The task has no developer run yet.";
+    return describeRunLog(await this.deps.runLog.read(run.id));
+  }
+
   private async gatesFailingAtBase(project: Project, baseCommit: string | null, commands: readonly string[]): Promise<Set<string>> {
     if (!baseCommit || commands.length === 0) return new Set();
     const baseName = `gate-${this.deps.createId()}`;
@@ -1097,6 +1127,8 @@ export class RunOrchestrator {
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId) => this.verifyTask(taskId),
+      acceptanceAtBase: (runId, commands) => this.acceptanceAtBase(runId, commands),
+      developerLogOf: (taskId) => this.developerLogOf(taskId),
       gatesOf: (projectId) => this.gatesOf(projectId),
       maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
@@ -1268,7 +1300,7 @@ export class RunOrchestrator {
   private async stopStuckRuns(errors: string[]): Promise<SweepStoppedRun[]> {
     const now = this.deps.now().getTime();
     const limitMs = this.deps.sweep.stuckMinutes * MS_PER_MINUTE;
-    const stuck = [...this.activeRuns].filter(([, active]) => active.handle && !active.isStopRequested && now - active.lastEventAt >= limitMs);
+    const stuck = [...this.activeRuns].filter(([, active]) => active.handle && !active.isStopRequested && now - active.lastEventAt >= limitMs && now >= active.quietUntil);
     const stopped: SweepStoppedRun[] = [];
     for (const [runId, active] of stuck) {
       const idleMinutes = Math.floor((now - active.lastEventAt) / MS_PER_MINUTE);
@@ -1696,7 +1728,7 @@ export class RunOrchestrator {
   }
 
   private launchRun(runId: string): void {
-    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), stopReason: null, usageLimitResetAt: null });
+    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), quietUntil: 0, stopReason: null, usageLimitResetAt: null });
     this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
     this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
   }
@@ -1776,7 +1808,12 @@ export class RunOrchestrator {
     const event = this.secrets.maskStrings(rawEvent);
     this.deps.runLog.append(runId, event);
     const activeRun = this.activeRuns.get(runId);
-    if (activeRun) activeRun.lastEventAt = this.deps.now().getTime();
+    if (activeRun) {
+      const now = this.deps.now().getTime();
+      activeRun.lastEventAt = now;
+      const quietWaitMs = quietWaitMsOf(event);
+      if (quietWaitMs > 0) activeRun.quietUntil = Math.max(activeRun.quietUntil, now + quietWaitMs);
+    }
     this.deps.notify({ notification: "run-event", runId, event });
 
     const activity = describeRunActivity(event);

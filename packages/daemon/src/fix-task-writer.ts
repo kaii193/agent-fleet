@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 
-const WRITER_MODEL = "sonnet";
-const WRITER_TIMEOUT_MS = 180_000;
+const WRITER_MODEL = "opus";
+const WRITER_TIMEOUT_MS = 300_000;
 const MAX_INPUT_LENGTH = 12_000;
 const JSON_BLOCK_PATTERN = /\{[\s\S]*\}/;
 const SYSTEM_PROMPT = [

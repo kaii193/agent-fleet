@@ -37,6 +37,7 @@ export interface RescueContext {
   feedback: string | null;
   projectRules: string | null;
   checks: string | null;
+  developerLog: string | null;
 }
 
 export type RescueWriter = (context: RescueContext) => Promise<RescueDecision>;
@@ -46,6 +47,7 @@ export interface TaskRescuerHost {
   documentsOf(taskId: string): Promise<TaskDocuments>;
   developerCommandsOf(projectId: string): string[];
   taskGuideOf(projectId: string): Promise<string | null>;
+  developerLogOf(taskId: string): Promise<string>;
   rewriteGoal(taskId: string, condition: string): Promise<void>;
   addDecision(taskId: string, note: string, reason: string): Promise<void>;
   resume(taskId: string): Promise<void>;
@@ -175,6 +177,7 @@ export class TaskRescuer {
         feedback: null,
         projectRules: await this.host.taskGuideOf(task.homeProjectId),
         checks: documents.verification?.content ?? documents.checks?.content ?? null,
+        developerLog: await this.host.developerLogOf(task.id),
       };
       const first = await this.writer(context);
       const firstChecked = this.guard(task, first);

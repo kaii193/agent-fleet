@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
@@ -7,7 +8,8 @@ import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
-import { fullGoal, GOAL_CONDITION_LIMIT, keepsEveryThreshold, MAX_DECISION_LENGTH, maxGoalLength, unprovableEvidenceIn } from "./goal-text.ts";
+import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, keepsEveryThreshold, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
+import { describeResult, type CheckResult } from "./check-compare.ts";
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -88,6 +90,8 @@ export interface TaskHost {
   computeRunDiff(runId: string): Promise<string>;
   compareChecks(taskId: string): Promise<string>;
   verify(taskId: string): Promise<VerificationOutcome>;
+  acceptanceAtBase(runId: string, commands: readonly string[]): Promise<CheckResult[] | null>;
+  developerLogOf(taskId: string): Promise<string>;
   gatesOf(projectId: string): string[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
   persist(): Promise<void>;
@@ -110,6 +114,11 @@ const MAX_ACCEPTANCE_COMMANDS = 10;
 const MAX_ACCEPTANCE_COMMAND_LENGTH = 500;
 const MAX_NO_PROGRESS_ROUNDS = 3;
 const VERIFICATION_FILE = "verification.md";
+const BASELINE_FILE = "acceptance-at-base.md";
+const DEVELOPER_LOG_FILE = "developer-log.md";
+const CHECK_TIME_LIMIT = "15 minutes";
+const BLOCKING_QUESTIONS_PATTERN = /^##\s*Blocking questions\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
+const ADDED_COMMAND_PATTERN = /^`([^`]+)`/;
 export const TASK_GUIDE_PATH = ".claude/skills/gf-fleet-task/SKILL.md";
 const ADDED_CHECKS_PATTERN = /^##\s*Added checks\s*$([\s\S]*?)(?=^##\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
 const MANUAL_CHECKS_HEADING = /^(?:#+\s*)?(?:\**)?(?:manual checks[^\n]*|kiểm tay[^\n]*)$/im;
@@ -289,6 +298,27 @@ function openPullRequestToReopen(task: Task): { url: string; branch: string } {
   return { url: pullRequest.prUrl, branch: pullRequest.branch };
 }
 
+function listItems(section: string): string[] {
+  return section
+    .split(/\r?\n/)
+    .map((line) => /^\s*[-*]\s+(.+)$/.exec(line)?.[1]?.trim() ?? "")
+    .filter(Boolean);
+}
+
+export function blockingQuestionsOf(plan: string): string[] {
+  const section = BLOCKING_QUESTIONS_PATTERN.exec(plan)?.[1] ?? "";
+  return listItems(section).filter((item) => !/^(?:none|không có|n\/a)\b/i.test(item.replace(/^\**/, "")));
+}
+
+export function baselineProblemOf(results: readonly CheckResult[]): string | null {
+  const timedOut = results.filter((result) => result.isTimedOut).map((result) => `\`${result.command}\``);
+  const passing = results.filter((result) => !result.isTimedOut && result.exitCode === 0).map((result) => `\`${result.command}\``);
+  const problems: string[] = [];
+  if (passing.length > 0) problems.push(`these acceptance commands already pass on the code before the change, so they cannot prove this task: ${passing.join(", ")}. Make each one check what the task changes (for a model answer, the content the answer must hold) and exit non-zero when it is missing`);
+  if (timedOut.length > 0) problems.push(`these acceptance commands ran longer than ${CHECK_TIME_LIMIT}, where Agent Fleet stops a check: ${timedOut.join(", ")}. Make them faster, for example fewer rows or runs`);
+  return problems.length > 0 ? problems.join("; and ") : null;
+}
+
 export function readReviewVerdict(review: string): ReviewVerdict | null {
   const word = VERDICT_PATTERN.exec(review)?.[1]?.toLowerCase() ?? "";
   return VERDICTS[word] ?? null;
@@ -395,10 +425,11 @@ export class TaskCoordinator {
     if (task.stage === "backlog") this.assertNoHeldDependency(validated.dependsOn);
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId).map((child) => child.id);
     const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
-    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false });
+    const isWaitingForInput = task.stage === "needs-input";
+    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
-    if (next.stage !== "backlog" && next.stage !== "on-hold") return next;
+    if (!isWaitingForInput && next.stage !== "backlog" && next.stage !== "on-hold") return next;
     await this.check(taskId);
     return this.requireTask(taskId);
   }
@@ -615,6 +646,12 @@ export class TaskCoordinator {
     if (acceptance.length > MAX_ACCEPTANCE_COMMANDS) throw new TaskError(`A task takes at most ${MAX_ACCEPTANCE_COMMANDS} acceptance commands`);
     if (acceptance.some((command) => command.length > MAX_ACCEPTANCE_COMMAND_LENGTH)) throw new TaskError(`An acceptance command is limited to ${MAX_ACCEPTANCE_COMMAND_LENGTH} characters`);
     if (draft.goal && draft.goal.condition.trim().length > maxGoalLength()) throw new TaskError(`Goals are limited to ${maxGoalLength()} characters, because Claude Code's /goal takes at most ${GOAL_CONDITION_LIMIT} and agent-fleet adds its evidence rules; this one has ${draft.goal.condition.trim().length}`);
+    const contradicted = draft.goal ? contradictedCommands(draft.goal.condition, acceptance) : [];
+    if (contradicted.length > 0) throw new TaskError(`The goal says not to run ${contradicted.map((command) => `\`${command}\``).join(", ")}, but it is an acceptance command Agent Fleet runs itself. Make the goal and the acceptance commands agree`);
+    const unaccepted = draft.goal ? unacceptedScripts(draft.goal.condition, acceptance) : [];
+    if (unaccepted.length > 0) {
+      throw new TaskError(`The goal measures the result with ${unaccepted.map((script) => `\`${script}\``).join(", ")}, but no acceptance command runs it. Add the command that runs it as an acceptance command, written to exit non-zero when the result misses its threshold and to finish within ${CHECK_TIME_LIMIT}: Agent Fleet runs it itself, on the code before the change, where it must fail, and after the change, where it must pass`);
+    }
     const dependsOn = [...new Set(draft.dependsOn)];
     const unknown = dependsOn.filter((dependencyId) => !this.tasks.has(dependencyId));
     if (unknown.length > 0) throw new TaskError(`Unknown tasks in dependsOn: ${unknown.join(", ")}`);
@@ -647,6 +684,7 @@ export class TaskCoordinator {
       "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
       `Acceptance commands Agent Fleet will run itself in the worktree, with the repository's real .env, before the work may land: ${task.acceptance.length > 0 ? task.acceptance.map((command) => `\`${command}\``).join(", ") : "none"}. Repository gates it also runs: ${this.host.gatesOf(home.id).map((command) => `\`${command}\``).join(", ") || "none"}.`,
       "Also not ready: acceptance criteria that contradict each other (name both); a goal that asks for git, an exit code, the whole test suite or the full output; core behaviour pushed to manual checks although a command could check it on this machine; and a task whose result comes from a model or a real service but that has no acceptance command running the code path the product really uses (not an internal helper). Say exactly what to add or change.",
+      "An acceptance command must check what the task changes and exit non-zero when it is missing: for a model's answer, the content the answer must hold for the case described (for example a guest who is not signed in), never only that an answer exists. Agent Fleet runs every acceptance command on the code before the change right after you, and sends the task back to its author when one already passes there or runs longer than 15 minutes.",
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
       "Also read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING) and write the commit and PR title in the format they require. If those rules require the pull request to link a GitHub issue and the task names none (as #123 or an issue URL), the task is not ready: ask for the issue number.",
       "End your reply with exactly these four lines:",
@@ -672,20 +710,42 @@ export class TaskCoordinator {
 
   private async finishReadinessCheck(taskId: string, runId: string): Promise<void> {
     const verdict = readReadinessVerdict(await this.host.finalMessageOf(runId));
+    const baselineProblem = await this.checkAcceptanceAtBase(taskId, runId);
     await this.host.removeRunWorktree(runId);
     const task = this.requireTask(taskId);
     const isReady = verdict?.isReady === true;
     const reasons = verdict?.reasons || (verdict ? "" : "The supervisor did not give a readiness verdict");
     this.update(taskId, {
-      stage: task.isHeld ? "on-hold" : "backlog",
+      stage: baselineProblem ? "needs-input" : task.isHeld ? "on-hold" : "backlog",
       isChecked: true,
       checkRunId: null,
       risk: task.risk ?? verdict?.risk ?? DEFAULT_RISK,
-      readinessNote: isReady ? reasons || null : `Not clear yet; a planner resolves it before development: ${reasons}`,
+      readinessNote: baselineProblem ?? (isReady ? reasons || null : `Not clear yet; a planner resolves it before development: ${reasons}`),
       commitTitle: verdict?.commitTitle ?? null,
       isUnclear: !isReady,
     });
     await this.host.persist();
+  }
+
+  private async checkAcceptanceAtBase(taskId: string, runId: string): Promise<string | null> {
+    const task = this.requireTask(taskId);
+    if (task.acceptance.length === 0) return null;
+    let results: CheckResult[] | null;
+    try {
+      results = await this.host.acceptanceAtBase(runId, task.acceptance);
+    } catch (error) {
+      this.host.reportError(`Could not run the acceptance commands of task ${taskId} on the code before the change`, error);
+      return null;
+    }
+    if (!results) return null;
+    const path = join(this.taskDirectory(taskId), BASELINE_FILE);
+    await writeFile(path, `# Acceptance commands on the code before the change\n\nRun by Agent Fleet in a copy of the target branch, with the repository's real .env, before any work started. Each must fail here and pass after the change.\n\n${this.host.maskSecrets(results.map(describeResult).join("\n"))}\n`, "utf8");
+    const problem = baselineProblemOf(results);
+    return problem ? `Agent Fleet ran the acceptance commands on the code before the change (output: ${path}): ${problem}. Fix the task with update_task; it is checked again.` : null;
+  }
+
+  private baselinePath(taskId: string): string {
+    return join(this.taskDirectory(taskId), BASELINE_FILE);
   }
 
   private async begin(taskId: string, risk: TaskRisk): Promise<void> {
@@ -847,6 +907,9 @@ export class TaskCoordinator {
       task.isUnclear && task.readinessNote ? `Before planning, the supervisor found gaps in this task. Resolve each one from the code and the repositories, choose the option that fits the existing design, and record every decision with its reason under Open Questions: ${task.readinessNote}` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
       "Plan this task. You run unattended: never ask questions; put anything unclear under Open Questions.",
+      "Before the task breakdown, write a `## Real path` section: for each acceptance criterion, follow what the user does (the question asked, the button tapped) through the code the product really runs, from the entry point through routing and the agent or function that answers to the tools, prompts and data it reads, with file and line, for the exact case the criterion describes (for example a guest who is not signed in). Say where this task's change enters that path. If the change never reaches it, for example data the answering agent never reads or a step that stops the user before it, say so plainly: the task would pass its checks and still not work.",
+      "Check every threshold and check of the task against the code as it is now: one that would already pass before the change proves nothing; say so.",
+      "End the plan with a `## Blocking questions` section. List there, one `- ` line each, only what a person must decide before development because it changes what gets built or how it is proven and the code cannot answer it: a change that never reaches the real path, a check that already passes before the change, criteria that contradict each other. Write `- None` when there is none. Decide everything else yourself and record it under Open Questions with your reason. A blocking question stops the task until a person answers it in the task description.",
       `Write the plan to exactly ${join(directory, PLAN_FILE)} (this replaces any default location a skill uses).`,
       `Then write ${join(directory, ORDER_FILE)} as JSON {"order": [["repo-name", ...], ...]}: the repositories that need changes, in the order they must change; repositories in the same inner list can change at the same time.`,
       `Use only these repository names (the first is the current directory):\n${describeRepositories([home, ...others])}`,
@@ -883,6 +946,16 @@ export class TaskCoordinator {
       return;
     }
     this.update(taskId, { planPath, repoOrder: order });
+    const questions = blockingQuestionsOf(plan);
+    if (questions.length > 0) {
+      this.update(taskId, {
+        stage: "needs-input",
+        readinessNote: `The planner needs a person to decide before development (plan: ${planPath}):\n${questions.map((question) => `- ${question}`).join("\n")}\nAnswer in the task description with update_task; the task is then checked and planned again.`,
+        revisionNote: "The plan stopped on blocking questions. The person's answers are now in the task description: resolve every blocking question with them, and keep a question blocking only if the answer is still missing.",
+      });
+      await this.host.persist();
+      return;
+    }
     await this.finishStep(taskId);
   }
 
@@ -997,9 +1070,16 @@ export class TaskCoordinator {
   }
 
   private describeChecks(task: Task, projectId: string): string {
-    const commands = [...this.host.gatesOf(projectId), ...(projectId === task.homeProjectId ? task.acceptance : [])];
-    if (commands.length === 0) return "";
-    return `When you finish, Agent Fleet itself runs these commands in this worktree, with the repository's real .env, and sends the work back to you if any fails, whatever you report: ${commands.map((command) => `\`${command}\``).join(", ")}. Run them yourself before you finish.`;
+    const gates = this.host.gatesOf(projectId);
+    const acceptance = projectId === task.homeProjectId ? task.acceptance : [];
+    const lines: string[] = [];
+    if (acceptance.length > 0) {
+      lines.push(`When you finish, Agent Fleet itself runs the task's acceptance commands in this worktree, with the repository's real .env, and sends the work back to you if any fails, whatever you report: ${acceptance.map((command) => `\`${command}\``).join(", ")}. Run them yourself before you finish; each must finish within ${CHECK_TIME_LIMIT}.`);
+      if (existsSync(this.baselinePath(task.id))) lines.push(`On the code before the change they failed, as they must; that output is ${this.baselinePath(task.id)}.`);
+    }
+    if (gates.length > 0) lines.push(`Agent Fleet also runs the repository's gates itself: ${gates.map((command) => `\`${command}\``).join(", ")}. Do not run them yourself and do not report on them: they are not part of your goal.`);
+    if (lines.length > 0) lines.push("A command that takes longer than a foreground command may run in the background: wait for it to finish, then continue. Agent Fleet waits up to 60 minutes for a background command or a scheduled wake-up before it treats the run as stuck.");
+    return lines.join("\n");
   }
 
   private async writeVerification(taskId: string, outcome: VerificationOutcome): Promise<string | null> {
@@ -1051,7 +1131,9 @@ export class TaskCoordinator {
         ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking, whatever the developer reported.`} Judge every acceptance criterion against that real output and the code, not against what the developer says: block when nothing shows a criterion met on the code path the product really uses, for example a check that calls an internal helper instead of the real entry point.`
         : "No gate or acceptance command is set for this task, so judge every acceptance criterion against the code and the developer's evidence; block when nothing shows a criterion met on the code path the product really uses.",
       `Judge the proof by this repository's own rules in \`${TASK_GUIDE_PATH}\` (inside the worktrees) when that file exists.`,
-      "If a criterion is not proven well enough, you may add a check for it: list it under a `## Added checks` heading, one `- ` line each, saying what to run or show and on which code path. An added check only proves a criterion the task already has; never add a new requirement, a new number or a new threshold. The developer must satisfy added checks in the next round.",
+      "Judge each acceptance criterion on what the feature really produces for the case the criterion describes: for an answer, read the answer it gives and check it holds what the criterion promises; for a UI, what the user sees and can do. Hashes, greps, counts and 'the answer is not empty' never prove such a criterion on their own, and a number that already passed before the change proves nothing.",
+      existsSync(this.baselinePath(taskId)) ? `The acceptance commands' output on the code before the change, which must differ from the output after it, is ${this.baselinePath(taskId)}.` : "",
+      `If a criterion is not proven well enough, add a check for it under a \`## Added checks\` heading, one \`- \` line each, that starts with the exact shell command in backticks and then says what it proves. Agent Fleet runs each such command itself in the developer's worktree, from the repository root with the real .env, on every later round, and sends the work back while it fails. So the command must use only files in the repository (a test or script the developer must add to the repository counts), exit non-zero when the criterion is not met, finish within ${CHECK_TIME_LIMIT}, and agree with the task's goal. An added check only proves a criterion the task already has; never add a new requirement, number or threshold. A line that does not start with a command is ignored.`,
       `The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read.",
       describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
@@ -1170,8 +1252,11 @@ export class TaskCoordinator {
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
     const diagnosisPath = join(directory, DIAGNOSIS_FILE);
     const verificationPath = await this.writeVerification(taskId, await this.host.verify(taskId));
+    const developerLogPath = join(directory, DEVELOPER_LOG_FILE);
+    await writeFile(developerLogPath, `# What the developer's last run did, newest last\n\n${this.host.maskSecrets(await this.host.developerLogOf(taskId))}\n`, "utf8");
     const prompt = [
       `You are the diagnostician for agent-fleet task "${task.title}". It is about to stop because: ${reason}`,
+      `The developer's last run, as a log of what it said and ran, newest last: ${developerLogPath}. Every claim you make about what the developer could or could not do (reach a service, use a key or a database, run a command) must quote the line of that log or of Agent Fleet's own output that shows it; when the log shows the developer did something, never say it could not.`,
       task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
       `The allowed checks were just run twice in the same environment, in the task's worktree and at the base commit without the task's changes: ${evidencePath}`,
       verificationPath ? `The task's acceptance commands and the repository's gates, run by Agent Fleet itself just now in the task's worktree: ${verificationPath}` : "",
@@ -1445,19 +1530,14 @@ export class TaskCoordinator {
   private async addEvaluatorChecks(taskId: string, review: string): Promise<void> {
     const section = ADDED_CHECKS_PATTERN.exec(review)?.[1] ?? "";
     const task = this.requireTask(taskId);
-    const known = new Set(task.decisions.map((decision) => decision.note));
     const source = `${task.description}\n${task.goal?.condition ?? ""}`;
-    const added = section
-      .split(/\r?\n/)
-      .map((line) => /^\s*[-*]\s+(.+)$/.exec(line)?.[1]?.trim() ?? "")
-      .filter((note) => note && !known.has(`Added check: ${note}`) && note.length <= MAX_DECISION_LENGTH - 20 && keepsEveryThreshold(note, source));
-    let decisions = task.decisions;
-    for (const note of added) {
-      const next = [...decisions, { by: "evaluator" as const, note: `Added check: ${note}`, reason: null, at: this.host.now().toISOString() }];
-      if (task.goal && fullGoal(task.goal.condition, next).length > GOAL_CONDITION_LIMIT) break;
-      decisions = next;
-    }
-    if (decisions !== task.decisions) this.update(taskId, { decisions });
+    const commands = listItems(section)
+      .filter((item) => keepsEveryThreshold(item, source))
+      .map((item) => ADDED_COMMAND_PATTERN.exec(item)?.[1]?.trim() ?? "")
+      .filter((command) => command.length > 0 && command.length <= MAX_ACCEPTANCE_COMMAND_LENGTH && !task.acceptance.includes(command));
+    const agreeing = task.goal ? commands.filter((command) => contradictedCommands(task.goal?.condition ?? "", [command]).length === 0) : commands;
+    const acceptance = [...new Set([...task.acceptance, ...agreeing])].slice(0, MAX_ACCEPTANCE_COMMANDS);
+    if (acceptance.length !== task.acceptance.length) this.update(taskId, { acceptance });
   }
 
   private stopIfGoalTooLong(taskId: string): boolean {

@@ -3,10 +3,10 @@ import { join } from "node:path";
 import type { RunMergeResult } from "@agent-fleet/shared";
 import { GitCommandError, runGit } from "./git.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
+import { headerOnly } from "./commit-message.ts";
 
 const GATHER_WORKTREE_NAME = "fleet-gather";
 const GATHER_BRANCH_PREFIX = "fleet/";
-const FLEET_IDENTITY = ["-c", "user.name=agent-fleet", "-c", "user.email=agent-fleet@localhost"];
 const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>)( |$)";
 
 export class GatherWorktreeDirtyError extends Error {
@@ -66,7 +66,7 @@ async function isAncestor(cwd: string, candidate: string, target: string): Promi
 async function commitAgentChanges(worktreePath: string, message: string): Promise<void> {
   if (!(await hasUncommittedChanges(worktreePath))) return;
   await runGit(["add", "--all"], worktreePath);
-  await runGit([...FLEET_IDENTITY, "commit", "-m", message], worktreePath);
+  await runGit(["commit", "-m", headerOnly(message)], worktreePath);
 }
 
 async function startGatherBranch(repoPath: string, branchStamp: string): Promise<string> {
@@ -108,7 +108,7 @@ async function mergeRun(input: RunMergeInput): Promise<RunMergeResult> {
   }
 
   try {
-    await runGit([...FLEET_IDENTITY, "merge", "--no-ff", "-m", `Gather agent run ${input.worktreeName}: ${input.summary}`, runBranch], gather.path);
+    await runGit(["merge", "--no-ff", "-m", headerOnly(`Gather agent run ${input.worktreeName}: ${input.summary}`), runBranch], gather.path);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
     const conflictedFiles = linesOf(await runGit(["diff", "--name-only", "--diff-filter=U"], gather.path));
@@ -126,7 +126,7 @@ async function prepareResolution(repoPath: string, runWorktreeName: string, reso
   await runGit(["worktree", "add", "-q", "-b", worktreeBranchName(resolverWorktreeName), resolverPath, gatherTip], repoPath);
 
   try {
-    await runGit([...FLEET_IDENTITY, "merge", "--no-ff", "--no-commit", worktreeBranchName(runWorktreeName)], resolverPath);
+    await runGit(["merge", "--no-ff", "--no-commit", worktreeBranchName(runWorktreeName)], resolverPath);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
   }
@@ -149,7 +149,7 @@ async function completeResolution(repoPath: string, resolverWorktreeName: string
   const remaining = await filesWithConflictMarkers(resolverPath);
   if (remaining.length > 0) return { outcome: "markers-remain", files: remaining };
 
-  await runGit([...FLEET_IDENTITY, "commit", "--allow-empty", "-m", `Resolve gather conflicts: ${summary}`], resolverPath);
+  await runGit(["commit", "--allow-empty", "-m", headerOnly(`Resolve gather conflicts: ${summary}`)], resolverPath);
   const gatherPath = gatherWorktreePath(repoPath);
   await runGit(["merge", "--ff-only", worktreeBranchName(resolverWorktreeName)], gatherPath);
   return {

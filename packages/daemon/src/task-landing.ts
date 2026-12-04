@@ -3,6 +3,7 @@ import type { PullRequestChecks } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GitCommandError, runGit } from "./git.ts";
 import { summarizeChecks } from "./task-sweep.ts";
+import { headerOnly } from "./commit-message.ts";
 
 export class LandingError extends Error {
   override name = "LandingError";
@@ -36,7 +37,6 @@ export interface LandingGit {
 }
 
 const GH_TIMEOUT_MS = 120_000;
-const FLEET_IDENTITY = ["-c", "user.name=agent-fleet", "-c", "user.email=agent-fleet@localhost"];
 const PULL_REQUEST_STATES: Record<string, PullRequestState> = { OPEN: "OPEN", MERGED: "MERGED", CLOSED: "CLOSED" };
 const pullRequestDetailsSchema = z.object({
   createdAt: z.string(),
@@ -77,7 +77,7 @@ async function mergeOnce(worktreePath: string, branch: string, message: string, 
   await wrapGit(`git fetch origin ${branch}`, () => runGit(["fetch", "--quiet", "origin", branch], worktreePath));
   await wrapGit(`git checkout origin/${branch}`, () => runGit(["checkout", "--quiet", "--detach", `origin/${branch}`], worktreePath));
   try {
-    await runGit([...FLEET_IDENTITY, "merge", "--no-ff", "-m", message, workCommit], worktreePath);
+    await runGit(["merge", "--no-ff", "-m", headerOnly(message), workCommit], worktreePath);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
     const conflicted = (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath).catch(() => "")).trim().split("\n").filter(Boolean);
@@ -104,7 +104,7 @@ export const systemLandingGit: LandingGit = {
     const status = await wrapGit("git status", () => runGit(["status", "--porcelain"], worktreePath));
     if (status.trim()) {
       await wrapGit("git add", () => runGit(["add", "--all"], worktreePath));
-      await wrapGit("git commit", () => runGit([...FLEET_IDENTITY, "commit", "-q", "-m", message], worktreePath));
+      await wrapGit("git commit", () => runGit(["commit", "-q", "-m", headerOnly(message)], worktreePath));
     }
     const ahead = await wrapGit("git rev-list", () => runGit(["rev-list", "--count", `${baseCommit}..HEAD`], worktreePath));
     return Number(ahead.trim()) > 0;
@@ -148,7 +148,7 @@ export const systemLandingGit: LandingGit = {
   async mergeForResolution(worktreePath, branch, message) {
     await wrapGit(`git fetch origin ${branch}`, () => runGit(["fetch", "--quiet", "origin", branch], worktreePath));
     try {
-      await runGit([...FLEET_IDENTITY, "merge", "--no-ff", "-m", message, `origin/${branch}`], worktreePath);
+      await runGit(["merge", "--no-ff", "-m", headerOnly(message), `origin/${branch}`], worktreePath);
       return [];
     } catch (error) {
       if (!(error instanceof GitCommandError)) throw error;

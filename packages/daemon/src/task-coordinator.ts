@@ -110,6 +110,7 @@ const MAX_ACCEPTANCE_COMMANDS = 10;
 const MAX_ACCEPTANCE_COMMAND_LENGTH = 500;
 const MAX_NO_PROGRESS_ROUNDS = 3;
 const VERIFICATION_FILE = "verification.md";
+export const TASK_GUIDE_PATH = ".claude/skills/gf-fleet-task/SKILL.md";
 const ADDED_CHECKS_PATTERN = /^##\s*Added checks\s*$([\s\S]*?)(?=^##\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
 const MANUAL_CHECKS_HEADING = /^(?:#+\s*)?(?:\**)?(?:manual checks[^\n]*|kiểm tay[^\n]*)$/im;
 const MAX_DESCRIPTION_LENGTH = 20_000;
@@ -641,6 +642,8 @@ export class TaskCoordinator {
       `Goal for the implement step: ${task.goal ? task.goal.condition : "(none given; the developer will loop on the plan's acceptance criteria)"}`,
       `Developers and the only shell commands each may run:\n${this.host.describeDevelopersFor(home.id)}`,
       describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
+      `This repository's own rules for writing tasks, acceptance criteria and proof are in \`${TASK_GUIDE_PATH}\` in your working directory when that file exists. Judge the task against them first; the rules below apply only where the repository says nothing.`,
+      "Check that the goal and the acceptance commands together prove every 'Done when' line of the task; a line with no proof makes the task not ready, so name it.",
       "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
       `Acceptance commands Agent Fleet will run itself in the worktree, with the repository's real .env, before the work may land: ${task.acceptance.length > 0 ? task.acceptance.map((command) => `\`${command}\``).join(", ") : "none"}. Repository gates it also runs: ${this.host.gatesOf(home.id).map((command) => `\`${command}\``).join(", ") || "none"}.`,
       "Also not ready: acceptance criteria that contradict each other (name both); a goal that asks for git, an exit code, the whole test suite or the full output; core behaviour pushed to manual checks although a command could check it on this machine; and a task whose result comes from a model or a real service but that has no acceptance command running the code path the product really uses (not an internal helper). Say exactly what to add or change.",
@@ -732,6 +735,7 @@ export class TaskCoordinator {
       checks: await this.readDocument(join(directory, CHECK_EVIDENCE_FILE)),
       pullRequest: await this.readDocument(join(directory, PR_BODY_FILE)),
       proof: await this.readDocument(join(directory, PROOF_FILE)),
+      verification: await this.readDocument(task.verification?.path ?? join(directory, VERIFICATION_FILE)),
     };
   }
 
@@ -947,7 +951,7 @@ export class TaskCoordinator {
         describeDecisions(task),
         this.describeChecks(task, projectId),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
-        "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real check before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.",
+        `Prove the change the way this repository's own rules say: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete any test you wrote only to check your work once it passes, unless the task or the repository's rules ask to keep it. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real check before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.`,
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -998,14 +1002,20 @@ export class TaskCoordinator {
     return `When you finish, Agent Fleet itself runs these commands in this worktree, with the repository's real .env, and sends the work back to you if any fails, whatever you report: ${commands.map((command) => `\`${command}\``).join(", ")}. Run them yourself before you finish.`;
   }
 
+  private async writeVerification(taskId: string, outcome: VerificationOutcome): Promise<string | null> {
+    if (!outcome.ran) return null;
+    const path = join(this.taskDirectory(taskId), VERIFICATION_FILE);
+    await writeFile(path, `# Checks Agent Fleet ran itself\n\n${this.host.maskSecrets(outcome.report)}\n`, "utf8");
+    return path;
+  }
+
   private async verify(taskId: string): Promise<boolean> {
     const outcome = await this.host.verify(taskId);
-    if (!outcome.ran) {
+    const path = await this.writeVerification(taskId, outcome);
+    if (!path) {
       this.update(taskId, { verification: null });
       return true;
     }
-    const path = join(this.taskDirectory(taskId), VERIFICATION_FILE);
-    await writeFile(path, `# Checks Agent Fleet ran itself\n\n${this.host.maskSecrets(outcome.report)}\n`, "utf8");
     const previous = this.requireTask(taskId).verification;
     const isSameFailure = !outcome.passed && previous !== null && !previous.passed && previous.failures.join("\n") === outcome.failures.join("\n");
     const repeats = isSameFailure ? previous.repeats + 1 : 0;
@@ -1040,6 +1050,7 @@ export class TaskCoordinator {
       task.verification
         ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking, whatever the developer reported.`} Judge every acceptance criterion against that real output and the code, not against what the developer says: block when nothing shows a criterion met on the code path the product really uses, for example a check that calls an internal helper instead of the real entry point.`
         : "No gate or acceptance command is set for this task, so judge every acceptance criterion against the code and the developer's evidence; block when nothing shows a criterion met on the code path the product really uses.",
+      `Judge the proof by this repository's own rules in \`${TASK_GUIDE_PATH}\` (inside the worktrees) when that file exists.`,
       "If a criterion is not proven well enough, you may add a check for it: list it under a `## Added checks` heading, one `- ` line each, saying what to run or show and on which code path. An added check only proves a criterion the task already has; never add a new requirement, a new number or a new threshold. The developer must satisfy added checks in the next round.",
       `The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read.",
@@ -1158,10 +1169,14 @@ export class TaskCoordinator {
     if (!agent) throw new TaskError(`Task ${taskId} has no developer to diagnose with`);
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
     const diagnosisPath = join(directory, DIAGNOSIS_FILE);
+    const verificationPath = await this.writeVerification(taskId, await this.host.verify(taskId));
     const prompt = [
       `You are the diagnostician for agent-fleet task "${task.title}". It is about to stop because: ${reason}`,
       task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
       `The allowed checks were just run twice in the same environment, in the task's worktree and at the base commit without the task's changes: ${evidencePath}`,
+      verificationPath ? `The task's acceptance commands and the repository's gates, run by Agent Fleet itself just now in the task's worktree: ${verificationPath}` : "",
+      "Treat what the developer reported (passed, PASS, done, works) as unverified. Trust only output Agent Fleet ran itself and what you read in the code, and say so plainly when that output contradicts the developer.",
+      `Judge the proof by this repository's own rules in \`${TASK_GUIDE_PATH}\` (inside the worktrees) when that file exists.`,
       task.reviewPath ? `The last review report is ${task.reviewPath}.` : "",
       `The task's worktrees, with its changes, are among the extra directories you can read: ${devWorktrees.join(", ")}`,
       describeFeatureWorktree(task),
@@ -1229,7 +1244,7 @@ export class TaskCoordinator {
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
-        "Verify the change yourself with unit tests you write for exactly the behaviour you changed, including its edge and failure cases, and run only those through the allowed test command (pass their file or a name filter). Do not run the repository's existing test files, whole suites, integration or end-to-end tests. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete the tests you wrote once they pass, unless the task asks to keep a test. Mocking collaborators inside a unit test is fine. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.",
+        `Prove the change the way this repository's own rules say: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Delete any test you wrote only to check your work once it passes, unless the task or the repository's rules ask to keep it. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.`,
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");

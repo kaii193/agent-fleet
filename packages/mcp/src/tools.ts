@@ -157,10 +157,13 @@ export const TOOLS: readonly McpTool[] = [
     name: "get_task_writing_guide",
     title: "How to write Agent Fleet tasks",
     description:
-      "Return the team's guide for turning a request and its architecture into Agent Fleet tasks: how to pin the goal and the check that proves it (gf-write-requirement), then how to shape, draft, confirm and create the tasks (gf-fleet-task). Call it before writing or creating any task, and follow it.",
-    input: z.object({}),
-    async run() {
-      const sections = await readTaskWritingGuide(skillsDirectory(process.env));
+      "Return the team's guide for turning a request and its architecture into Agent Fleet tasks: how to pin the goal and the check that proves it (gf-write-requirement), then how to shape, draft, confirm and create the tasks (gf-fleet-task). Pass `repository`: when that repository has its own `.claude/skills/gf-fleet-task/SKILL.md`, its rules for acceptance criteria and proof replace the general ones. Call it before writing or creating any task, and follow it.",
+    input: z.object({
+      repository: z.string().min(1).optional().describe("The main repository of the tasks you will write: its name from list_repositories, or its path."),
+    }),
+    async run(args, daemon) {
+      const repoPath = args.repository ? findRepository(await daemon("listProjects", {}), args.repository).repoPath : null;
+      const sections = await readTaskWritingGuide(skillsDirectory(process.env), repoPath);
       const missing = sections.filter((section) => section.content === null);
       if (missing.length > 0) {
         throw new ToolInputError(`The task-writing guide is not installed: ${missing.map((section) => section.path).join(", ")} not found. Install the gofind-method skills (they go to ~/.claude/skills), then call this again.`);

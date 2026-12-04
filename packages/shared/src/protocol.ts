@@ -18,6 +18,7 @@ export interface TaskDocuments {
   checks: TaskDocument | null;
   pullRequest: TaskDocument | null;
   proof: TaskDocument | null;
+  verification: TaskDocument | null;
 }
 
 export interface TaskDraftParams {

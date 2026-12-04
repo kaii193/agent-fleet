@@ -23,6 +23,12 @@ async function readSection(directory: string, skill: string): Promise<GuideSecti
   }
 }
 
-export function readTaskWritingGuide(directory: string): Promise<GuideSection[]> {
-  return Promise.all(GUIDE_SKILLS.map((skill) => readSection(directory, skill)));
+export const PROJECT_GUIDE_SKILL = "gf-fleet-task";
+
+export async function readTaskWritingGuide(directory: string, repoPath: string | null = null): Promise<GuideSection[]> {
+  const sections = await Promise.all(GUIDE_SKILLS.map((skill) => readSection(directory, skill)));
+  if (!repoPath) return sections;
+  const project = await readSection(join(repoPath, ".claude", "skills"), PROJECT_GUIDE_SKILL);
+  if (project.content === null) return sections;
+  return sections.map((section) => (section.skill === PROJECT_GUIDE_SKILL ? project : section));
 }

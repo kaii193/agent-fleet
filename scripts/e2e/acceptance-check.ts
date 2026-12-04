@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
+import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
@@ -41,6 +42,8 @@ git(seed, "init", "-q", "-b", "main");
 writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
 writeFileSync(join(seed, "accept.mjs"), `import { existsSync, readFileSync } from "node:fs";\nconst value = existsSync("feature.txt") ? readFileSync("feature.txt", "utf8").trim() : "missing";\nconsole.log("feature: " + value + " — Tiếng Việt in ra được");\nprocess.exit(value === "real" ? 0 : 1);\n`);
 writeFileSync(join(seed, "gate.mjs"), `import { existsSync } from "node:fs";\nif (existsSync("lint-error.txt")) { console.log("1 lint error"); process.exit(1); }\nconsole.log("All checks passed");\n`);
+mkdirSync(join(seed, ".claude", "skills", "gf-fleet-task"), { recursive: true });
+writeFileSync(join(seed, ".claude", "skills", "gf-fleet-task", "SKILL.md"), "---\nname: gf-fleet-task\n---\n# Calc rules\nPROJECT-RULE-42: prove every change with node accept.mjs.\n");
 writeFileSync(join(seed, "legacy-gate.mjs"), `console.log("1 failed, 561 passed (an old test already broken on the base branch)");\nprocess.exit(1);\n`);
 git(seed, "add", "-A");
 git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
@@ -56,6 +59,7 @@ const workflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", s
 
 const events = new Map<string, RunEvent[]>();
 const devPrompts: Array<{ title: string; text: string }> = [];
+const diagnosisPrompts: string[] = [];
 const reviewPrompts: Array<{ title: string; text: string }> = [];
 const devRounds = new Map<string, number>();
 const reviewRounds = new Map<string, number>();
@@ -69,6 +73,7 @@ function instructionsOf(input: StartClaudeRunInput): string {
 
 function act(role: string, title: string, text: string, worktree: string): string {
   if (role === "diagnose") {
+    diagnosisPrompts.push(text);
     const diagnosisPath = /Write your report to exactly (.+?\.md):/.exec(text)?.[1] ?? "";
     if (diagnosisPath) writeFileSync(diagnosisPath, "# Diagnosis\n\n## Next approach\nNone.\n\nSummary: Không tiến triển.\nNeeded: a person\nDiagnosis: spec\n");
     return "done";
@@ -237,6 +242,30 @@ check(
   "a check the reviewer adds is recorded and reaches the developer; one with a new number is dropped",
   notes.some((note) => note === "evaluator:Added check: Show the anchor read from the block the model really receives") && !notes.some((note) => note.includes("700")) && secondDev?.text.includes("Show the anchor read from the block") === true,
   notes.join(" | "),
+);
+
+check(
+  "the developer is pointed at the repository's own rules and asked for tests of the feature itself",
+  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests"),
+  "",
+);
+const diagnosis = diagnosisPrompts[0] ?? "";
+check(
+  "the diagnosis gets the output Agent Fleet ran itself and is told not to trust the developer's claims",
+  diagnosis.includes("run by Agent Fleet itself just now") && diagnosis.includes("verification.md") && diagnosis.includes("as unverified"),
+  `${diagnosisPrompts.length} diagnosis run(s)`,
+);
+const globalSkills = join(WORK, "global-skills");
+for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {
+  mkdirSync(join(globalSkills, skill), { recursive: true });
+  writeFileSync(join(globalSkills, skill, "SKILL.md"), `---\nname: ${skill}\n---\nGENERAL ${skill}\n`);
+}
+const guide = await readTaskWritingGuide(globalSkills, REPO);
+const general = await readTaskWritingGuide(globalSkills, null);
+check(
+  "the task-writing guide uses the repository's own gf-fleet-task skill when it has one, and the general one otherwise",
+  guide.find((section) => section.skill === "gf-fleet-task")?.content?.includes("PROJECT-RULE-42") === true && guide.find((section) => section.skill === "gf-write-requirement")?.content === "GENERAL gf-write-requirement" && general.find((section) => section.skill === "gf-fleet-task")?.content === "GENERAL gf-fleet-task",
+  guide.map((section) => `${section.skill}: ${section.content?.slice(0, 40)}`).join(" | "),
 );
 
 const facts = { isDraft: false, labels: [], mergeable: "MERGEABLE" as const, checks: "passing" as const, failingChecks: [], reviewedSha: "a", headSha: "a", reviewVerdict: "clear" as const, reviewError: null, reviewSummary: null, protectedPaths: [], fixTaskIds: [], fixRequestedSha: null, unfixableReason: null, baseRef: "dev" };

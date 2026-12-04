@@ -1,5 +1,5 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
@@ -51,7 +51,7 @@ import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
-import type { VerificationOutcome } from "./task-coordinator.ts";
+import { TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -247,6 +247,15 @@ function isSameRepoPath(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
+async function readTaskGuide(repoPath: string): Promise<string | null> {
+  try {
+    return await readFile(join(repoPath, TASK_GUIDE_PATH), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 export class RunOrchestrator {
   private readonly deps: OrchestratorDependencies;
   private readonly projects: Project[];
@@ -336,6 +345,7 @@ export class RunOrchestrator {
       listTasks: () => this.taskCoordinator.listTasks(),
       documentsOf: (taskId) => this.taskCoordinator.getDocuments(taskId),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
+      taskGuideOf: (projectId) => readTaskGuide(this.requireProject(projectId).repoPath),
       rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
       addDecision: (taskId, note, reason) => this.taskCoordinator.addDecision(taskId, "rescue-worker", note, reason),
       resume: async (taskId) => {

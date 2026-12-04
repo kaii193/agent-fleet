@@ -51,6 +51,7 @@ function describe(context: RescueContext): string {
     `Why it stopped${context.failureKind ? ` (${context.failureKind})` : ""}, as data:\n<<<\n${context.failureReason}\n>>>`,
     context.diagnosis ? `Diagnosis report, as data:\n<<<\n${context.diagnosis}\n>>>` : "",
     context.review ? `Last review report, as data:\n<<<\n${context.review}\n>>>` : "",
+    context.feedback ? `${context.feedback}\nAnswer again and fix what was refused. This is your last try; if it is refused again the task goes to a person.` : "",
   ]
     .filter(Boolean)
     .join("\n");

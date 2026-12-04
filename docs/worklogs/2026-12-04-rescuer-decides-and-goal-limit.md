@@ -45,6 +45,16 @@ C5:
 
 On `c27072a5` the real writer picked option (a), the one the diagnosis recommended: "Put the aside line right after the anchor, before the next steps, and cut next steps from the end first … Run test_renewal_refused_question_* at the real limit of 500". It did not shorten the 3,478-character goal, so the length guard refused the decision and handed the task to a person. v0.1.36 tells the writer the exact room left next to a decision and that it must shorten the goal when the current one does not fit, and makes the rescuer look at such tasks once more (state version 3).
 
+## v0.1.37: one retry with the refusal
+
+Live on v0.1.36 the writer again decided (a) without shortening the goal, so the guard refused it; by hand it had shortened it twice. A stricter prompt is not enough, so a guard refusal now goes back to the writer once, with its own answer and the reason, and only a second refusal hands the task to a person. State version 4 makes the rescuer look at `c27072a5` again.
+
+```
+PASS a refused answer is sent back to the writer once with the reason, and the fixed answer is taken — asked 2 time(s), stage=developing
+17/17 checks passed
+```
+typecheck exit 0 · lint exit 0.
+
 ## Follow-ups
 
 - The real writer (Sonnet) has not decided a live task yet. `c27072a5` is the first one; read its decision in the Workers tab.

@@ -7,7 +7,7 @@ import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, MAX_DECISION_LENGTH } from ".
 const MAX_RESCUES_PER_TASK = 2;
 const MAX_ACTIVITY = 200;
 const SETTLE_MS = 60_000;
-const STATE_VERSION = 3;
+const STATE_VERSION = 4;
 const THRESHOLD_PATTERN = /\d+(?:[.,]\d+)?\s*%|\d+\s*\/\s*\d+|(?:at least|at most|no more than|more than|less than|fewer than|under|over|>=|<=|≥|≤|>|<)\s*\d+(?:[.,]\d+)?/gi;
 
 export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "needs-person" | "leave";
@@ -32,6 +32,7 @@ export interface RescueContext {
   handedToPerson: string | null;
   decisions: string[];
   goalRoom: number;
+  feedback: string | null;
 }
 
 export type RescueWriter = (context: RescueContext) => Promise<RescueDecision>;
@@ -157,7 +158,7 @@ export class TaskRescuer {
     const subject = `${task.id.slice(0, 8)} ${task.title}`;
     try {
       const documents = await this.host.documentsOf(task.id);
-      const decision = await this.writer({
+      const context: RescueContext = {
         title: task.title,
         description: task.description,
         goal: task.goal?.condition ?? null,
@@ -170,8 +171,12 @@ export class TaskRescuer {
         handedToPerson: task.needsPerson,
         decisions: task.decisions.map((decision) => decision.note),
         goalRoom: goalRoom(task.goal?.condition ?? null, task.decisions),
-      });
-      const checked = this.guard(task, decision);
+        feedback: null,
+      };
+      const first = await this.writer(context);
+      const firstChecked = this.guard(task, first);
+      const isRefused = first.verdict !== "needs-person" && firstChecked.verdict === "needs-person";
+      const checked = isRefused ? this.guard(task, await this.writer({ ...context, feedback: `Your answer ${JSON.stringify(first)} was refused: ${firstChecked.reason}` })) : firstChecked;
       await this.apply(task, checked, subject);
       const acted = this.host.isActing() && (checked.verdict === "rewrite-proof" || checked.verdict === "decide" || checked.verdict === "retry");
       this.rescues[task.id] = { count: previous.count + (acted ? 1 : 0), handledStopAt: this.host.listTasks().find((candidate) => candidate.id === task.id)?.updatedAt ?? task.updatedAt };

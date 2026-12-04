@@ -44,6 +44,7 @@ const seeded = [
   }),
   stoppedTask("new-number", "Choice needs a new limit", { failureKind: "spec", goal: { condition: "Unit tests you write pass: the block stays at most 500 tokens", rounds: 4 } }),
   stoppedTask("long-rewrite", "Rewrite would be too long", {}),
+  stoppedTask("forgets", "Forgets to shorten the first time", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
   stoppedTask("long-conflict", "Long goal that contradicts itself", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
   stoppedTask("too-long", "Goal too long for goal", { isStoppedByPerson: true, goal: { condition: `Unit tests you write pass. ${"Keep every line of the block as it is. ".repeat(95)}`, rounds: 4 } }),
 ];
@@ -63,8 +64,15 @@ const decisions: Record<string, RescueDecision> = {
   "Rewrite would be too long": { verdict: "rewrite-proof", reason: "Viết lại.", goal: `Unit tests you write pass and coverage is at least 90%. ${"Quote the summary line. ".repeat(160)}`, decision: null },
 };
 const runPrompts: string[] = [];
+const feedbacks: string[] = [];
 async function rescueTask(context: RescueContext): Promise<RescueDecision> {
   asked.push(context.title);
+  if (context.title === "Forgets to shorten the first time") {
+    feedbacks.push(context.feedback ?? "");
+    return context.feedback
+      ? { verdict: "decide", reason: "Chọn (a), lần này có rút gọn goal.", goal: "Unit tests you write pass: the block stays at most 500 tokens, the aside line follows the anchor", decision: "Put the aside line right after the anchor." }
+      : { verdict: "decide", reason: "Chọn (a).", goal: null, decision: "Put the aside line right after the anchor." };
+  }
   return decisions[context.title] ?? { verdict: "leave", reason: "Không có gì để làm.", goal: null, decision: null };
 }
 
@@ -158,6 +166,8 @@ check(
 check("the decision reaches the developer's goal", runPrompts.some((prompt) => prompt.startsWith("/goal ") && prompt.includes("Put the aside line right after the anchor")), `${runPrompts.length} run(s) started`);
 const longConflict = task("long-conflict");
 check("a decision can shorten a goal that no longer fits, keeping its numbers", longConflict?.stage !== "failed" && longConflict?.goal?.condition.startsWith("Unit tests you write pass: the block stays at most 500 tokens, the anchor") === true && longConflict.decisions.length === 1, `stage=${longConflict?.stage} goal=${longConflict?.goal?.condition.slice(0, 80)}`);
+const forgets = task("forgets");
+check("a refused answer is sent back to the writer once with the reason, and the fixed answer is taken", feedbacks.length === 2 && feedbacks[0] === "" && feedbacks[1]?.includes("4000") === true && forgets?.stage !== "failed" && forgets?.decisions.length === 1, `asked ${feedbacks.length} time(s), stage=${forgets?.stage}`);
 const newNumber = task("new-number");
 check("a decision that brings a new number is refused and handed to a person", newNumber?.stage === "failed" && newNumber.decisions.length === 0 && (newNumber.needsPerson ?? "").includes("con số mới"), `needsPerson=${newNumber?.needsPerson}`);
 const longRewrite = task("long-rewrite");

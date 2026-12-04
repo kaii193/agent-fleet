@@ -5,7 +5,7 @@ import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
-import { BASELINE_NOTE_PREFIX, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
+import { BASELINE_NOTE_PREFIX, criteriaOf, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
@@ -110,9 +110,16 @@ function act(role: string, title: string, text: string, worktree: string): strin
     reviewRounds.set(title, round);
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
     const addsChecks = title === "Reviewer adds a check" && round === 1;
+    const proofs: Record<string, string> = {
+      "Acceptance fails until real": "## Acceptance criteria\n- [x] feature.txt says real\n  Proof: `node accept.mjs`\n  ```\n  feature: real — Tiếng Việt in ra được\n  ```\n\n",
+      "Review proves only part": round === 1
+        ? "## Acceptance criteria\n- [x] asking hi answers hello\n  Proof: `node chat.mjs hi`\n  ```\n  Q: hi\n  A: hello\n  ```\n- [ ] asking bye answers goodbye\n  Proof: nothing printed the answer yet\n\n"
+        : "## Acceptance criteria\n- [x] asking hi answers hello\n  Proof: `node chat.mjs hi`\n  ```\n  Q: hi\n  A: hello\n  ```\n- [x] asking bye answers goodbye\n  Proof: `node chat.mjs bye`\n  ```\n  Q: bye\n  A: goodbye\n  ```\n\n",
+    };
+    const proof = proofs[title] ?? "";
     const body = addsChecks
       ? "# Review\n\n## Added checks\n- `node accept.mjs --anchor` shows the anchor read from the block the model really receives\n- `node size.mjs` keeps the block at most 700 tokens\n- Show the answer by hand\n\nSummary: Cần chứng minh trên đường code thật.\nVerdict: blocking\n"
-      : "# Review\n\n## Manual checks for the person merging\n- Try it once against the running server\n\nSummary: Ổn.\nVerdict: clear\n";
+      : `# Review\n\n${proof}## Manual checks for the person merging\n- Try it once against the running server\n\nSummary: Ổn.\nVerdict: clear\n`;
     if (reviewPath) writeFileSync(reviewPath, body);
     return "done";
   }
@@ -127,7 +134,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
     else rmSync(join(worktree, "lint-error.txt"), { force: true });
   }
   if (title === "Never makes progress") writeFileSync(join(worktree, "feature.txt"), `fake ${round}\n`);
-  if (title === "Reviewer adds a check" || title === "Plan finds a dead end" || title === "Planner replaces a passing check") writeFileSync(join(worktree, "feature.txt"), "real\n");
+  if (title === "Reviewer adds a check" || title === "Plan finds a dead end" || title === "Planner replaces a passing check" || title === "Review proves only part") writeFileSync(join(worktree, "feature.txt"), "real\n");
   input_events.push({ kind: "assistant-text", text: `Ran the acceptance command for ${title}, round ${round}` });
   return "Goal: met — everything passes";
 }
@@ -241,7 +248,8 @@ const deadEndTask = await orchestrator.createTask({ ...planned, title: "Plan fin
 const replacedTask = await orchestrator.createTask({ ...planned, title: "Planner replaces a passing check", acceptance: [GATE] });
 const personTask = await orchestrator.createTask({ ...planned, title: "Plan needs a person", acceptance: [ACCEPTANCE] });
 const noPlannerTask = await orchestrator.createTask({ ...draft, title: "No planner for a passing check", description: "x", acceptance: [GATE] });
-const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, addedTask.id, deadEndTask.id, replacedTask.id];
+const partTask = await orchestrator.createTask({ ...draft, title: "Review proves only part", description: "Chat answers greetings.\n\nXong khi:\n- asking hi answers hello\n- asking bye answers goodbye\n\nKiểm tra khi merge:\n- none", acceptance: [ACCEPTANCE] });
+const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, addedTask.id, deadEndTask.id, replacedTask.id, partTask.id];
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
@@ -303,9 +311,26 @@ check("a gate that already fails at the base commit does not count against the t
 const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8")) as Array<{ title: string; body: string }>;
 const body = ledger.find((pr) => pr.body.includes("Try it on a real phone"))?.body ?? "";
 check(
-  "the pull request carries the real check output and the manual checks as boxes",
-  body.includes("## Checks Agent Fleet ran itself") && body.includes("feature: real") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
-  body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [")).join(" | "),
+  "the pull request opens with each acceptance criterion and the real output that proves it, then the manual checks as boxes, with the full check output folded away",
+  body.indexOf("## Acceptance criteria and proof") >= 0 && body.indexOf("## Acceptance criteria and proof") < body.indexOf("## Manual checks") && body.includes("- [x] feature.txt says real") && body.includes("feature: real") && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
+  body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [") || line.startsWith("<summary>")).join(" | "),
+);
+const acceptanceReview = reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "";
+check(
+  "the reviewer is given the task's criteria and asked for each one's real output, with the exact input and output for what a user asks or sees",
+  acceptanceReview.includes("`## Acceptance criteria`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("the exact input and the output the feature gave"),
+  "",
+);
+const part = byId(partTask.id);
+check(
+  "a review that leaves a criterion unproven is blocking even when it says clear, and the task lands once every criterion has its proof",
+  part.stage === "done" && reviewRounds.get("Review proves only part") === 2 && devRounds.get("Review proves only part") === 2,
+  `stage=${part.stage} reviewRounds=${reviewRounds.get("Review proves only part")} devRounds=${devRounds.get("Review proves only part")}`,
+);
+check(
+  "criteria are read from a Vietnamese 'Xong khi' list and stop at the next heading",
+  JSON.stringify(criteriaOf("x\n\nXong khi:\n- a\n- b\n\nKiểm tra khi merge:\n- none")) === JSON.stringify(["a", "b"]) && JSON.stringify(criteriaOf("Done when:\n- c\nManual checks when merging:\n- d")) === JSON.stringify(["c"]),
+  JSON.stringify(criteriaOf("Done when:\n- c\nManual checks when merging:\n- d")),
 );
 
 const gated = byId(gateTask.id);

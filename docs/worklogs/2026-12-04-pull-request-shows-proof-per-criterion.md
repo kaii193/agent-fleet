@@ -1,0 +1,39 @@
+# The pull request opens with each acceptance criterion and the real output that proves it
+
+**Status:** DONE, checked with fake agents. A real reviewer has not yet written the new section; the first real task to pass review will show it.
+
+## Goal
+
+The owner could not tell from a finished task whether the feature worked: "ko biết xong tính năng chưa AC đâu, proof dễ thấy đâu, ví dụ như hành trình chat thì tôi phải thấy được input output chứ". PR gofind-assistant#55 showed:
+- no acceptance criteria;
+- the gate output;
+- a 30-line dump of every command the developer ran;
+- the one user-facing criterion (the chat answer no longer carries the failure line) pushed to a manual check.
+
+## Success criteria
+
+- C1 The reviewer gets the task's criteria (from "Done when" / "Xong khi") and writes a `## Acceptance criteria` section. Each criterion gets a line marked `[x]`, `[ ]` or `[manual]`, a `Proof:` line naming the command or test, and the real output lines. For anything a user asks or sees, those lines are the exact input and the output, for example the question and the answer.
+- C2 A review that leaves a criterion `[ ]`, or proves fewer criteria than the task has, is blocking even when it says clear.
+- C3 The pull request opens with that section. The manual checks follow. The full gate output and the developer's commands are folded into `<details>`.
+- C4 The developer and the acceptance commands print what they prove (for chat, each question and the answer or block), so the reviewer has real lines to quote.
+- C5 Gates pass.
+
+## Result
+
+`node scripts/e2e/acceptance-check.ts`:
+```
+PASS the pull request opens with each acceptance criterion and the real output that proves it, then the manual checks as boxes, with the full check output folded away
+PASS the reviewer is given the task's criteria and asked for each one's real output, with the exact input and output for what a user asks or sees
+PASS a review that leaves a criterion unproven is blocking even when it says clear, and the task lands once every criterion has its proof
+PASS criteria are read from a Vietnamese 'Xong khi' list and stop at the next heading
+27/27 checks passed
+```
+C5:
+- lint exit 0 · `Tests 136 passed (136)`;
+- rescue-check 20/20 · recovery-check 25/25 · epic-check 25/25 · pr-review-check 31/31 · commit-identity-check 3/3 · restart-resume-check exit 0 · sweep-check exit 0.
+
+## Decisions
+
+- The section is written by the reviewer, not the developer: the reviewer is the independent reader, and must quote output Agent Fleet ran itself or a test run.
+- A task with no "Done when" list keeps working as before: nothing is enforced, because there are no criteria to prove.
+- `[manual]` is allowed only when no command on this machine can check the criterion, and such a criterion is also listed under the manual checks the PR Reviewer Worker waits on.

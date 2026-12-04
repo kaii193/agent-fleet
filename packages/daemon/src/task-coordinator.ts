@@ -122,6 +122,11 @@ const PLAN_DECISIONS_PATTERN = /^##\s*Decisions\s*$([\s\S]*?)(?=^##\s|(?![\s\S])
 const PLAN_ACCEPTANCE_PATTERN = /^##\s*Acceptance commands\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
 const PLAN_NEEDS_PERSON_PATTERN = /^##\s*Needs a person\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
 const NONE_ITEM_PATTERN = /^(?:none|không có|n\/a)\b/i;
+const CRITERIA_HEADING_PATTERN = /^\s*(?:#+\s*)?\**\s*(?:done when|xong khi|acceptance criteria)\s*:?\s*\**\s*$/i;
+const CRITERION_ITEM_PATTERN = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/;
+const ACCEPTANCE_PROOF_PATTERN = /^##\s*Acceptance criteria\s*$([\s\S]*?)(?=^##\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
+const UNPROVEN_ITEM_PATTERN = /^\s*[-*]\s+\[\s\]\s+(.+)$/;
+const PROOF_ITEM_PATTERN = /^\s*[-*]\s+\[(?:\s|x|X|manual)\]\s+/;
 export const BASELINE_NOTE_PREFIX = "The acceptance commands cannot prove this task yet:";
 const ADDED_COMMAND_PATTERN = /^`([^`]+)`/;
 export const TASK_GUIDE_PATH = ".claude/skills/gf-fleet-task/SKILL.md";
@@ -312,6 +317,40 @@ function listItems(section: string): string[] {
 
 function sectionItems(plan: string, pattern: RegExp): string[] {
   return listItems(pattern.exec(plan)?.[1] ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
+}
+
+export function criteriaOf(description: string): string[] {
+  const lines = description.split(/\r?\n/);
+  const start = lines.findIndex((line) => CRITERIA_HEADING_PATTERN.test(line));
+  if (start === -1) return [];
+  const criteria: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim()) {
+      if (criteria.length > 0) break;
+      continue;
+    }
+    const item = CRITERION_ITEM_PATTERN.exec(line)?.[1]?.trim();
+    if (!item) break;
+    criteria.push(item);
+  }
+  return criteria;
+}
+
+export function acceptanceProofOf(review: string): string | null {
+  const section = ACCEPTANCE_PROOF_PATTERN.exec(review)?.[1]?.trim();
+  return section ? section : null;
+}
+
+export function proofGapOf(review: string, criteria: readonly string[]): string | null {
+  if (criteria.length === 0) return null;
+  const section = acceptanceProofOf(review);
+  if (!section) return "the review has no `## Acceptance criteria` section proving each criterion";
+  const lines = section.split(/\r?\n/);
+  const unproven = lines.map((line) => UNPROVEN_ITEM_PATTERN.exec(line)?.[1]?.trim() ?? "").filter(Boolean);
+  if (unproven.length > 0) return `these criteria are not shown met yet: ${unproven.join("; ")}`;
+  const reported = lines.filter((line) => PROOF_ITEM_PATTERN.test(line)).length;
+  if (reported < criteria.length) return `the review proves ${reported} of the ${criteria.length} criteria; every one needs its own line`;
+  return null;
 }
 
 export function planDecisionsOf(plan: string): string[] {
@@ -703,7 +742,7 @@ export class TaskCoordinator {
       "Ready means: the outcome is clear enough to tell finished from unfinished, and it can be proven with the developers' allowed commands or by reading files. A vague wish, a missing acceptance check, or a goal that needs commands nobody may run is not ready.",
       `Acceptance commands Agent Fleet will run itself in the worktree, with the repository's real .env, before the work may land: ${task.acceptance.length > 0 ? task.acceptance.map((command) => `\`${command}\``).join(", ") : "none"}. Repository gates it also runs: ${this.host.gatesOf(home.id).map((command) => `\`${command}\``).join(", ") || "none"}.`,
       "Also not ready: acceptance criteria that contradict each other (name both); a goal that asks for git, an exit code, the whole test suite or the full output; core behaviour pushed to manual checks although a command could check it on this machine; and a task whose result comes from a model or a real service but that has no acceptance command running the code path the product really uses (not an internal helper). Say exactly what to add or change.",
-      "An acceptance command must check what the task changes and exit non-zero when it is missing: for a model's answer, the content the answer must hold for the case described (for example a guest who is not signed in), never only that an answer exists. Agent Fleet runs every acceptance command on the code before the change right after you, and sends the task back to its author when one already passes there or runs longer than 15 minutes.",
+      "An acceptance command must check what the task changes, print the input it used and the output it got (for a chat feature, each question and the answer or block returned), and exit non-zero when the result is missing: for a model's answer, the content the answer must hold for the case described (for example a guest who is not signed in), never only that an answer exists. Agent Fleet runs every acceptance command on the code before the change right after you, and sends the task back to its author when one already passes there or runs longer than 15 minutes.",
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
       "Also read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING) and write the commit and PR title in the format they require. If those rules require the pull request to link a GitHub issue and the task names none (as #123 or an issue URL), the task is not ready: ask for the issue number.",
       "End your reply with exactly these four lines:",
@@ -1089,7 +1128,7 @@ export class TaskCoordinator {
         describeDecisions(task),
         this.describeChecks(task, projectId),
         "You run unattended: never ask questions. If something blocks you, write what blocks you and stop.",
-        `Prove the change the way this repository's own rules say: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); keep them in the repository, because passing them is part of done and the repository's gates run them again. When a test fails, fix the code, not the test. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real check before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.`,
+        `Prove the change the way this repository's own rules say: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); keep them in the repository, because passing them is part of done and the repository's gates run them again. When a test fails, fix the code, not the test. Make every check you add print what it proves, so a person can read it: for anything a user asks or sees, print the exact input and the output the feature gave (the question asked and the answer or block returned). Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real check before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.`,
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -1203,6 +1242,16 @@ export class TaskCoordinator {
       "The repositories with the changes applied are among the extra directories you can read.",
       describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
       "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
+      criteriaOf(task.description).length > 0
+        ? [
+            "Start the report with a `## Acceptance criteria` section that the task's owner reads first, in the pull request. For each criterion below, in this order, write:",
+            "- a line `- [x] <criterion>` when real output shows it met, `- [ ] <criterion>` when it is not met or nothing shows it, or `- [manual] <criterion>` only when no command on this machine can check it (then also list it under the manual checks);",
+            "- under it, an indented `Proof:` line naming the command or test that shows it;",
+            "- then an indented fenced block with the real output lines that show it, copied from Agent Fleet's own output or a test run, never written by you. For anything a user asks or sees (a chat question, a screen, a message), the block holds the exact input and the output the feature gave, for example the question asked and the answer or journey block returned.",
+            "Any `- [ ]` line makes the verdict blocking; the developer then makes a check print what the criterion needs. The criteria:",
+            ...criteriaOf(task.description).map((criterion, index) => `${index + 1}. ${criterion}`),
+          ].join("\n")
+        : "",
       `Write your report to exactly ${reviewPath}. Name file and line for every finding.`,
       "The developer also runs unattended, with no real environment, credentials or person to ask. Block only on problems the developer can fix in code with the tools it has. Checks that need a running environment, real services, credentials or a person go under a `## Manual checks for the person merging` section; they never make the verdict blocking.",
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what must be fixed and why it matters, or that the change is fine>`; no file paths or jargon there.",
@@ -1224,8 +1273,13 @@ export class TaskCoordinator {
     const reviewSummary = review ? (SUMMARY_PATTERN.exec(review)?.[1]?.trim() ?? null) : null;
     const verification = this.requireTask(taskId).verification;
     const isCheckFailing = verification !== null && !verification.passed;
-    const verdict = isCheckFailing ? "blocking" : reviewVerdict;
-    const summary = isCheckFailing && reviewVerdict === "clear" ? `Review không thấy lỗi, nhưng kiểm thật của Agent Fleet vẫn fail: ${verification.failures.join("; ")}` : reviewSummary;
+    const proofGap = review ? proofGapOf(review, criteriaOf(this.requireTask(taskId).description)) : null;
+    const verdict = isCheckFailing || proofGap ? "blocking" : reviewVerdict;
+    const summary = isCheckFailing && reviewVerdict === "clear"
+      ? `Review không thấy lỗi, nhưng kiểm thật của Agent Fleet vẫn fail: ${verification.failures.join("; ")}`
+      : proofGap && reviewVerdict === "clear"
+        ? `Chưa có bằng chứng cho từng tiêu chí: ${proofGap}`
+        : reviewSummary;
     this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict: verdict, reviewSummary: summary || null });
     if (review) await this.addEvaluatorChecks(taskId, review);
     if (verdict === "clear") {
@@ -1394,7 +1448,7 @@ export class TaskCoordinator {
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
-        `Prove the change the way this repository's own rules say: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); keep them in the repository, because passing them is part of done and the repository's gates run them again. When a test fails, fix the code, not the test. Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.`,
+        `Prove the change the way this repository's own rules say: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); keep them in the repository, because passing them is part of done and the repository's gates run them again. When a test fails, fix the code, not the test. Make every check you add print what it proves, so a person can read it: for anything a user asks or sees, print the exact input and the output the feature gave (the question asked and the answer or block returned). Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.`,
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
@@ -1431,6 +1485,8 @@ export class TaskCoordinator {
   private async writeProof(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
     const lines = [`# Proof: ${task.title}`, "", `Workflow: ${task.workflowName} · risk: ${task.risk ?? "unknown"} · review rounds: ${task.reviewRound + 1}`, ""];
+    const acceptanceProof = task.reviewPath ? acceptanceProofOf((await readOptional(task.reviewPath)) ?? "") : null;
+    if (acceptanceProof) lines.push("## Acceptance criteria and proof", "", acceptanceProof, "");
     lines.push("## Goal", "", task.goal ? task.goal.condition : "No explicit goal; the developers looped on the plan's acceptance criteria.", "");
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
@@ -1507,12 +1563,19 @@ export class TaskCoordinator {
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
     const passed = task.passedSteps.length > 0 ? `## Passed by a person\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
     const verification = task.verification ? ((await readOptional(task.verification.path)) ?? "").replace(/^# Checks Agent Fleet ran itself\s*/, "") : "";
-    const checks = verification ? `## Checks Agent Fleet ran itself\n\n${verification.trim()}\n\n` : "";
+    const checks = verification ? `<details><summary>Checks Agent Fleet ran itself (full output)</summary>\n\n${verification.trim()}\n\n</details>\n\n` : "";
+    const acceptanceProof = task.reviewPath ? acceptanceProofOf((await readOptional(task.reviewPath)) ?? "") : null;
+    const criteriaSection = acceptanceProof
+      ? `## Acceptance criteria and proof\n\nEach criterion with the real output that shows it, written by the reviewer from output Agent Fleet ran itself.\n\n${acceptanceProof}\n\n`
+      : criteriaOf(task.description).length > 0
+        ? `## Acceptance criteria\n\nThe review gave no criterion-by-criterion proof:\n\n${criteriaOf(task.description).map((criterion) => `- ${criterion}`).join("\n")}\n\n`
+        : "";
+    const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
     const manual = manualChecksOf(task.description, (task.reviewPath ? await readOptional(task.reviewPath) : null) ?? "");
     const manualSection = manual.length > 0 ? `## Manual checks for the person merging\n\nThe PR Reviewer Worker does not merge this pull request until every box is ticked.\n\n${manual.map((line) => `- [ ] ${line}`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet after a person passed the steps listed above; check them before merging." : "Opened by Agent Fleet after the goal was met and the review was clear.";
-    return this.host.maskSecrets(`${header}${subTasks}${passed}${decided}${manualSection}${checks}${proof}\n---\n${ending} Testing: see the checks above.\n`);
+    return this.host.maskSecrets(`${header}${criteriaSection}${subTasks}${passed}${decided}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
   }
 
   private async finishLanding(taskId: string): Promise<void> {

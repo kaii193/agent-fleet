@@ -41,7 +41,12 @@ C5:
 
 `restart-resume-check` failed at first because its seeded tasks had no `decisions`. Real state is parsed with a default of `[]`; the fixture now sets it.
 
+## First live decision (v0.1.35)
+
+On `c27072a5` the real writer picked option (a), the one the diagnosis recommended: "Put the aside line right after the anchor, before the next steps, and cut next steps from the end first … Run test_renewal_refused_question_* at the real limit of 500". It did not shorten the 3,478-character goal, so the length guard refused the decision and handed the task to a person. v0.1.36 tells the writer the exact room left next to a decision and that it must shorten the goal when the current one does not fit, and makes the rescuer look at such tasks once more (state version 3).
+
 ## Follow-ups
 
 - The real writer (Sonnet) has not decided a live task yet. `c27072a5` is the first one; read its decision in the Workers tab.
+- Tried the v0.1.36 writer by hand on `c27072a5` twice: both times `decide`, option (a), new goal 3,829 characters with the decision (limit 4,000), every threshold kept, no new number. Sonnet still carried over two parts the earlier rewrite had added: `git rev-parse` and the full pytest summary. The evidence rules tell the checker to judge parts needing git by reading the code, so they cannot alone fail the goal; a stronger writer model would follow the "replace evidence the developer can never produce" rule better.
 - The 4,000-character limit was taken from Claude Code's own error text. If Claude Code changes it, `GOAL_CONDITION_LIMIT` in `goal-text.ts` must follow.

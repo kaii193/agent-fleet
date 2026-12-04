@@ -7,7 +7,7 @@ import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, MAX_DECISION_LENGTH } from ".
 const MAX_RESCUES_PER_TASK = 2;
 const MAX_ACTIVITY = 200;
 const SETTLE_MS = 60_000;
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 const THRESHOLD_PATTERN = /\d+(?:[.,]\d+)?\s*%|\d+\s*\/\s*\d+|(?:at least|at most|no more than|more than|less than|fewer than|under|over|>=|<=|≥|≤|>|<)\s*\d+(?:[.,]\d+)?/gi;
 
 export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "needs-person" | "leave";

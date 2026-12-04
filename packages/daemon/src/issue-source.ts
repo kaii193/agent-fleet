@@ -48,7 +48,14 @@ export const ghIssueReader: IssueReader = {
           reject(new IssueSourceError(`gh issue list failed in ${repoPath}: ${shorten(stderr || error.message)}`));
           return;
         }
-        const parsed = issueListSchema.safeParse(JSON.parse(stdout));
+        let json: unknown;
+        try {
+          json = JSON.parse(stdout);
+        } catch (parseError) {
+          reject(new IssueSourceError(`gh issue list returned text that is not JSON: ${shorten(parseError instanceof Error ? parseError.message : String(parseError))}`));
+          return;
+        }
+        const parsed = issueListSchema.safeParse(json);
         if (!parsed.success) {
           reject(new IssueSourceError(`gh issue list returned an unexpected shape: ${shorten(parsed.error.message)}`));
           return;

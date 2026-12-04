@@ -101,3 +101,20 @@ Now:
 - A check the agent saw fail is a blocking finding.
 
 Result: acceptance-check 28/28, including "manual checks the review agent did with real output no longer wait for a person; only the rest do, and a check nobody asked for is ignored" · pr-review-check 31/31 · `Tests 137 passed (137)` · lint and typecheck clean. The prompt change has not yet run against a real review agent.
+
+## Follow-up: the daemon crashed on a writer's reply (v0.1.53)
+
+At 09:51:55 UTC the daemon exited with `SyntaxError: Unexpected non-whitespace character after JSON at position 2226`, thrown inside a child process `close` handler. The cause was the fix-task writer, now on opus:
+- it replied with prose and more than one brace block;
+- the greedy `/\{[\s\S]*\}/` joined them into invalid JSON;
+- `JSON.parse` ran unguarded inside the event callback.
+
+The PR re-review had asked it for a fix task.
+
+Now:
+- `json-block.ts` reads every top-level object that parses and never throws.
+- The fix-task writer and the rescue writer each take the last object that matches their schema.
+- `gh issue list`, which had the same unguarded parse inside an `execFile` callback, now rejects instead of throwing.
+- A dev run that finishes after its task has moved past the review step no longer calls `startReview`, which had logged "Task 44c61aa8 has no step 4" after a reopen. The exact race was not reproduced.
+
+Result: acceptance-check 29/29, including a reply with an unmatched `{`, prose braces, the real object and an extra object after it · rescue-check 20/20 · pr-review-check 31/31 · recovery-check 25/25 · epic-check 25/25 · `Tests 137 passed (137)` · lint and typecheck clean.

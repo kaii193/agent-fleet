@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import type { RescueContext, RescueDecision, RescueWriter } from "./task-rescuer.ts";
+import { jsonObjectsIn } from "./json-block.ts";
 
 const WRITER_MODEL = "opus";
 const WRITER_TIMEOUT_MS = 300_000;
 const MAX_INPUT_LENGTH = 40_000;
 const DECISION_ROOM = 700;
 const MAX_SECTION_LENGTH = 6_000;
-const JSON_BLOCK_PATTERN = /\{[\s\S]*\}/;
 const SYSTEM_PROMPT = [
   "You are the Task Rescue Worker of Agent Fleet. An Agent Fleet task stopped. Developer agents run unattended in a git worktree with the allowed commands listed below; they cannot run git (not even read-only commands), reach servers they have no credentials for, or ask anyone. Decide what happens next. No person approves your decision, but every decision is logged, written into the pull request and shown to the task's owner, who can overrule it.",
   "Choose exactly one verdict:",
@@ -65,14 +65,7 @@ ${context.developerLog.slice(-MAX_SECTION_LENGTH)}
 }
 
 function parseJsonBlock(output: string): unknown {
-  const json = JSON_BLOCK_PATTERN.exec(output)?.[0];
-  if (!json) return null;
-  try {
-    return JSON.parse(json);
-  } catch (error) {
-    if (error instanceof SyntaxError) return null;
-    throw error;
-  }
+  return jsonObjectsIn(output).reverse().find((candidate) => decisionSchema.safeParse(candidate).success) ?? null;
 }
 
 export function createRescueWriter(claudeExecutable: string): RescueWriter {

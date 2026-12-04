@@ -1447,6 +1447,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     if (!task.fixRunIds.every((runId) => this.host.requireRun(runId).status === "succeeded")) return;
     this.update(taskId, { fixRunIds: [] });
+    if (task.steps[task.stepIndex]?.role !== "review" && !task.steps.some((step, index) => index >= task.stepIndex && step.role === "review")) return;
     await this.startReview(taskId);
   }
 

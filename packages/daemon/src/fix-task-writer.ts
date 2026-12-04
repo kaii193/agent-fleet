@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { z } from "zod";
+import { lastMatchingIn } from "./json-block.ts";
 
 const WRITER_MODEL = "opus";
 const WRITER_TIMEOUT_MS = 300_000;
 const MAX_INPUT_LENGTH = 12_000;
-const JSON_BLOCK_PATTERN = /\{[\s\S]*\}/;
 const SYSTEM_PROMPT = [
   "You are the task writer inside the PR Reviewer Worker of Agent Fleet. A pull request's CI failed, or the worker's own review of it found blocking problems. Write exactly one Agent Fleet task that clears them by fixing code on the pull request's own branch. No person reads or approves your task; a developer agent runs it unattended.",
   "Title: what will be true afterwards, under 80 characters.",
@@ -63,13 +63,12 @@ export function createFixTaskWriter(claudeExecutable: string): FixTaskWriter {
       child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString("utf8")));
       child.once("error", (error) => reject(new FixTaskWriterError(`Could not run ${claudeExecutable} to write the fix task for #${context.number}: ${error.message}`)));
       child.once("close", (exitCode) => {
-        const json = JSON_BLOCK_PATTERN.exec(output)?.[0];
-        const parsed = json ? writtenSchema.safeParse(JSON.parse(json)) : null;
-        if (exitCode !== 0 || !parsed?.success) {
+        const written = lastMatchingIn(output, writtenSchema);
+        if (exitCode !== 0 || !written) {
           reject(new FixTaskWriterError(`Writing the fix task for #${context.number} failed (exit ${exitCode ?? "signal"}): ${(errors || output).slice(-300)}`));
           return;
         }
-        resolve(parsed.data);
+        resolve(written);
       });
       const input = [
         `Repository: ${context.repository}`,

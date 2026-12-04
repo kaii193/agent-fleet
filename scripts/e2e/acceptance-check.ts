@@ -7,6 +7,7 @@ import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, manualChecksDoneOf, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
 import { BASELINE_NOTE_PREFIX, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
 import { criteriaOf } from "../../packages/shared/src/acceptance-proof.ts";
+import { lastMatchingIn } from "../../packages/daemon/src/json-block.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
@@ -434,6 +435,28 @@ check(
   "manual checks the review agent did with real output no longer wait for a person; only the rest do, and a check nobody asked for is ignored",
   JSON.stringify(agentDone) === JSON.stringify([twoChecks[0]]) && partly.decision === "needs-human" && partly.reasons[0]?.includes("real phone") === true && !partly.reasons[0]?.includes("validate-skills") && (partly.reasons[1] ?? "").includes("validate-skills") && fully.decision === "would-merge",
   `${JSON.stringify(agentDone)} | ${partly.decision}: ${partly.reasons.join(" / ")} | ${fully.decision}`,
+);
+
+const writerReply = 'An unmatched { here. I looked at {the log} first.\n```json\n{"canFix": true, "title": "Fix {lint} on #5", "blocker": null}\n```\nThen {"note": "x"} is extra';
+let thrown = "";
+let parsedReply: unknown = null;
+let parsedBroken: unknown = "unset";
+try {
+  const writtenShape = {
+    safeParse: (value: unknown) => {
+      const candidate = value as { canFix?: unknown; title?: unknown };
+      return typeof candidate.canFix === "boolean" && typeof candidate.title === "string" ? { success: true as const, data: candidate as { canFix: boolean; title: string } } : { success: false as const };
+    },
+  };
+  parsedReply = lastMatchingIn(writerReply, writtenShape);
+  parsedBroken = lastMatchingIn('{"canFix": true, "title": "cut off', writtenShape);
+} catch (error) {
+  thrown = error instanceof Error ? error.message : String(error);
+}
+check(
+  "a writer reply with prose and several brace blocks, one of them extra, yields the object matching the expected shape without throwing (a parse error crashed the daemon), and a cut-off reply reads as nothing",
+  thrown === "" && (parsedReply as { canFix?: boolean; title?: string } | null)?.canFix === true && (parsedReply as { title?: string }).title === "Fix {lint} on #5" && parsedBroken === null,
+  `${thrown} ${JSON.stringify(parsedReply)} ${JSON.stringify(parsedBroken)}`,
 );
 
 const failed = results.filter((passed) => !passed).length;

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, PROOF_SECTION_HEADING, proofGapOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -122,11 +123,6 @@ const PLAN_DECISIONS_PATTERN = /^##\s*Decisions\s*$([\s\S]*?)(?=^##\s|(?![\s\S])
 const PLAN_ACCEPTANCE_PATTERN = /^##\s*Acceptance commands\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
 const PLAN_NEEDS_PERSON_PATTERN = /^##\s*Needs a person\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
 const NONE_ITEM_PATTERN = /^(?:none|không có|n\/a)\b/i;
-const CRITERIA_HEADING_PATTERN = /^\s*(?:#+\s*)?\**\s*(?:done when|xong khi|acceptance criteria)\s*:?\s*\**\s*$/i;
-const CRITERION_ITEM_PATTERN = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/;
-const ACCEPTANCE_PROOF_PATTERN = /^##\s*Acceptance criteria\s*$([\s\S]*?)(?=^##\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
-const UNPROVEN_ITEM_PATTERN = /^\s*[-*]\s+\[\s\]\s+(.+)$/;
-const PROOF_ITEM_PATTERN = /^\s*[-*]\s+\[(?:\s|x|X|manual)\]\s+/;
 export const BASELINE_NOTE_PREFIX = "The acceptance commands cannot prove this task yet:";
 const ADDED_COMMAND_PATTERN = /^`([^`]+)`/;
 export const TASK_GUIDE_PATH = ".claude/skills/gf-fleet-task/SKILL.md";
@@ -317,40 +313,6 @@ function listItems(section: string): string[] {
 
 function sectionItems(plan: string, pattern: RegExp): string[] {
   return listItems(pattern.exec(plan)?.[1] ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
-}
-
-export function criteriaOf(description: string): string[] {
-  const lines = description.split(/\r?\n/);
-  const start = lines.findIndex((line) => CRITERIA_HEADING_PATTERN.test(line));
-  if (start === -1) return [];
-  const criteria: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (!line.trim()) {
-      if (criteria.length > 0) break;
-      continue;
-    }
-    const item = CRITERION_ITEM_PATTERN.exec(line)?.[1]?.trim();
-    if (!item) break;
-    criteria.push(item);
-  }
-  return criteria;
-}
-
-export function acceptanceProofOf(review: string): string | null {
-  const section = ACCEPTANCE_PROOF_PATTERN.exec(review)?.[1]?.trim();
-  return section ? section : null;
-}
-
-export function proofGapOf(review: string, criteria: readonly string[]): string | null {
-  if (criteria.length === 0) return null;
-  const section = acceptanceProofOf(review);
-  if (!section) return "the review has no `## Acceptance criteria` section proving each criterion";
-  const lines = section.split(/\r?\n/);
-  const unproven = lines.map((line) => UNPROVEN_ITEM_PATTERN.exec(line)?.[1]?.trim() ?? "").filter(Boolean);
-  if (unproven.length > 0) return `these criteria are not shown met yet: ${unproven.join("; ")}`;
-  const reported = lines.filter((line) => PROOF_ITEM_PATTERN.test(line)).length;
-  if (reported < criteria.length) return `the review proves ${reported} of the ${criteria.length} criteria; every one needs its own line`;
-  return null;
 }
 
 export function planDecisionsOf(plan: string): string[] {
@@ -1244,11 +1206,13 @@ export class TaskCoordinator {
       "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
       criteriaOf(task.description).length > 0
         ? [
-            "Start the report with a `## Acceptance criteria` section that the task's owner reads first, in the pull request. For each criterion below, in this order, write:",
-            "- a line `- [x] <criterion>` when real output shows it met, `- [ ] <criterion>` when it is not met or nothing shows it, or `- [manual] <criterion>` only when no command on this machine can check it (then also list it under the manual checks);",
-            "- under it, an indented `Proof:` line naming the command or test that shows it;",
-            "- then an indented fenced block with the real output lines that show it, copied from Agent Fleet's own output or a test run, never written by you. For anything a user asks or sees (a chat question, a screen, a message), the block holds the exact input and the output the feature gave, for example the question asked and the answer or journey block returned.",
-            "Any `- [ ]` line makes the verdict blocking; the developer then makes a check print what the criterion needs. The criteria:",
+            `Start the report with a \`${PROOF_SECTION_HEADING}\` section, written in Vietnamese for the task's owner, who reads it first in the pull request and must see at a glance what was promised and what really happened. No command lines in it except the last small line of each criterion. For each criterion below, in this order:`,
+            "`### <n>. <the criterion, word for word>`",
+            "`**Kết quả:** Đạt` when real output shows it met, `**Kết quả:** Chưa đạt` when it is not met or nothing shows it, or `**Kết quả:** Kiểm tay` only when no command on this machine can check it (then also list it under the manual checks).",
+            "`**Đã thử:**` one plain sentence: what was tried, for which case (who asks, signed in or not, which screen), without commands.",
+            "`**Thấy được:**` then a quote (`> ` lines) of three to ten lines of real output copied word for word, never written by you and never a whole log. For anything a user asks or sees: `> Hỏi: …` and `> Trả lời: …` (or the block, message or screen text it showed). For a change with nothing a user sees: `> Trước khi sửa: …` and `> Sau khi sửa: …`.",
+            "Last, a small line: <sub>Lệnh: `<command or test>`</sub>. Leave a blank line between the heading, Kết quả, Đã thử, Thấy được and Lệnh, so each shows on its own line.",
+            "Any `Chưa đạt` makes the verdict blocking; the developer then makes a check print what the criterion needs. The criteria:",
             ...criteriaOf(task.description).map((criterion, index) => `${index + 1}. ${criterion}`),
           ].join("\n")
         : "",
@@ -1486,7 +1450,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const lines = [`# Proof: ${task.title}`, "", `Workflow: ${task.workflowName} · risk: ${task.risk ?? "unknown"} · review rounds: ${task.reviewRound + 1}`, ""];
     const acceptanceProof = task.reviewPath ? acceptanceProofOf((await readOptional(task.reviewPath)) ?? "") : null;
-    if (acceptanceProof) lines.push("## Acceptance criteria and proof", "", acceptanceProof, "");
+    if (acceptanceProof) lines.push(PROOF_SECTION_HEADING, "", acceptanceProof, "");
     lines.push("## Goal", "", task.goal ? task.goal.condition : "No explicit goal; the developers looped on the plan's acceptance criteria.", "");
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
@@ -1566,9 +1530,9 @@ export class TaskCoordinator {
     const checks = verification ? `<details><summary>Checks Agent Fleet ran itself (full output)</summary>\n\n${verification.trim()}\n\n</details>\n\n` : "";
     const acceptanceProof = task.reviewPath ? acceptanceProofOf((await readOptional(task.reviewPath)) ?? "") : null;
     const criteriaSection = acceptanceProof
-      ? `## Acceptance criteria and proof\n\nEach criterion with the real output that shows it, written by the reviewer from output Agent Fleet ran itself.\n\n${acceptanceProof}\n\n`
+      ? `${PROOF_SECTION_HEADING}\n\nMỗi tiêu chí, đã thử gì và thấy gì, chép từ output thật mà Agent Fleet tự chạy.\n\n${acceptanceProof}\n\n`
       : criteriaOf(task.description).length > 0
-        ? `## Acceptance criteria\n\nThe review gave no criterion-by-criterion proof:\n\n${criteriaOf(task.description).map((criterion) => `- ${criterion}`).join("\n")}\n\n`
+        ? `${PROOF_SECTION_HEADING}\n\nReview chưa ghi bằng chứng cho từng tiêu chí:\n\n${criteriaOf(task.description).map((criterion) => `- ${criterion}`).join("\n")}\n\n`
         : "";
     const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
     const manual = manualChecksOf(task.description, (task.reviewPath ? await readOptional(task.reviewPath) : null) ?? "");

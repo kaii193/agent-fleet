@@ -5,7 +5,8 @@ import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
-import { BASELINE_NOTE_PREFIX, criteriaOf, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
+import { BASELINE_NOTE_PREFIX, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
+import { criteriaOf } from "../../packages/shared/src/acceptance-proof.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
@@ -111,10 +112,10 @@ function act(role: string, title: string, text: string, worktree: string): strin
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
     const addsChecks = title === "Reviewer adds a check" && round === 1;
     const proofs: Record<string, string> = {
-      "Acceptance fails until real": "## Acceptance criteria\n- [x] feature.txt says real\n  Proof: `node accept.mjs`\n  ```\n  feature: real — Tiếng Việt in ra được\n  ```\n\n",
+      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** đọc tính năng sau khi sửa.\n\n**Thấy được:**\n> feature: real — Tiếng Việt in ra được\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n",
       "Review proves only part": round === 1
-        ? "## Acceptance criteria\n- [x] asking hi answers hello\n  Proof: `node chat.mjs hi`\n  ```\n  Q: hi\n  A: hello\n  ```\n- [ ] asking bye answers goodbye\n  Proof: nothing printed the answer yet\n\n"
-        : "## Acceptance criteria\n- [x] asking hi answers hello\n  Proof: `node chat.mjs hi`\n  ```\n  Q: hi\n  A: hello\n  ```\n- [x] asking bye answers goodbye\n  Proof: `node chat.mjs bye`\n  ```\n  Q: bye\n  A: goodbye\n  ```\n\n",
+        ? "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Thấy được:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Chưa đạt\n\n**Đã thử:** chưa có lệnh nào in câu trả lời.\n\n"
+        : "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Thấy được:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi bye.\n\n**Thấy được:**\n> Hỏi: bye\n> Trả lời: goodbye\n\n",
     };
     const proof = proofs[title] ?? "";
     const body = addsChecks
@@ -311,14 +312,14 @@ check("a gate that already fails at the base commit does not count against the t
 const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8")) as Array<{ title: string; body: string }>;
 const body = ledger.find((pr) => pr.body.includes("Try it on a real phone"))?.body ?? "";
 check(
-  "the pull request opens with each acceptance criterion and the real output that proves it, then the manual checks as boxes, with the full check output folded away",
-  body.indexOf("## Acceptance criteria and proof") >= 0 && body.indexOf("## Acceptance criteria and proof") < body.indexOf("## Manual checks") && body.includes("- [x] feature.txt says real") && body.includes("feature: real") && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
+  "the pull request opens with each criterion in plain words, its result, what was tried and what was seen, then the manual checks as boxes, with the full check output folded away",
+  body.indexOf("## Tiêu chí hoàn thành") >= 0 && body.indexOf("## Tiêu chí hoàn thành") < body.indexOf("## Manual checks") && body.includes("### 1. feature.txt says real") && body.includes("**Kết quả:** Đạt") && body.includes("> feature: real") && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
   body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [") || line.startsWith("<summary>")).join(" | "),
 );
 const acceptanceReview = reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "";
 check(
   "the reviewer is given the task's criteria and asked for each one's real output, with the exact input and output for what a user asks or sees",
-  acceptanceReview.includes("`## Acceptance criteria`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("the exact input and the output the feature gave"),
+  acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("> Hỏi: …") && acceptanceReview.includes("No command lines in it"),
   "",
 );
 const part = byId(partTask.id);

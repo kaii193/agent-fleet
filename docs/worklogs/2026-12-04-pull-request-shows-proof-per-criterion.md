@@ -37,3 +37,22 @@ C5:
 - The section is written by the reviewer, not the developer: the reviewer is the independent reader, and must quote output Agent Fleet ran itself or a test run.
 - A task with no "Done when" list keeps working as before: nothing is enforced, because there are no criteria to prove.
 - `[manual]` is allowed only when no command on this machine can check the criterion, and such a criterion is also listed under the manual checks the PR Reviewer Worker waits on.
+
+## Follow-up: readable criteria and proof (v0.1.47)
+
+The owner: "ý là giờ tôi review ko quan sát được rõ ràng AC chính xác là gì và Proof ra sao toàn dòng lệnh". The first format still showed `[x]` lines with `Proof:` commands and code blocks.
+
+The section is now `## Tiêu chí hoàn thành`, written in Vietnamese with no command lines except a last small one. Each criterion looks like this:
+```
+### 1. <criterion, word for word>
+**Kết quả:** Đạt | Chưa đạt | Kiểm tay
+**Đã thử:** <one plain sentence: what was tried, for which case>
+**Thấy được:**
+> Hỏi: … / Trả lời: …   (or Trước khi sửa / Sau khi sửa)
+<sub>Lệnh: `…`</sub>
+```
+- `Chưa đạt`, or fewer results than criteria, makes the review blocking.
+- The parsing moved to `packages/shared/src/acceptance-proof.ts`, so the app uses the same rules.
+- The app's task detail now opens with "Tiêu chí hoàn thành": the reviewer's section, or the criteria marked "chưa có bằng chứng". The acceptance commands are folded under "Lệnh Agent Fleet tự chạy để kiểm".
+
+Result: `node scripts/e2e/acceptance-check.ts` 27/27, including "the pull request opens with each criterion in plain words, its result, what was tried and what was seen…" · `Tests 136 passed (136)` · lint and typecheck clean. The app panel is type-checked, not clicked.

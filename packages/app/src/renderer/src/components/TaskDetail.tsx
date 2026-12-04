@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf } from "@agent-fleet/shared";
 import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
 import { canReopen } from "../task-menu";
 import { Markdown } from "./Markdown";
@@ -83,6 +84,45 @@ function describeGoal(run: Run): string {
   return `goal loop · ${run.goalFeedbackCount} checks so far`;
 }
 
+function TaskCriteria({ task, review }: { task: Task; review: string | null }) {
+  const criteria = criteriaOf(task.description);
+  const proof = review ? acceptanceProofOf(review) : null;
+  if (criteria.length === 0 && !proof && task.acceptance.length === 0 && !task.verification) return null;
+  const checkStatus = task.verification ? (task.verification.passed ? "lần chạy gần nhất: đạt" : `lần chạy gần nhất: lỗi ở ${task.verification.failures.join("; ")}`) : "chưa chạy";
+  return (
+    <section className="task-decisions task-criteria" data-testid="task-acceptance">
+      <strong>Tiêu chí hoàn thành</strong>
+      {proof ? (
+        <Markdown text={proof.replace(/<\/?sub>/g, "")} testId="task-criteria-proof" />
+      ) : (
+        criteria.length > 0 && (
+          <ul data-testid="task-criteria-list">
+            {criteria.map((criterion) => (
+              <li key={criterion}>
+                {criterion} <span className="muted">— chưa có bằng chứng</span>
+              </li>
+            ))}
+          </ul>
+        )
+      )}
+      {(task.acceptance.length > 0 || task.verification) && (
+        <details>
+          <summary className="muted">
+            Lệnh Agent Fleet tự chạy để kiểm ({task.acceptance.length}) — {checkStatus}
+          </summary>
+          <ul>
+            {task.acceptance.map((command) => (
+              <li key={command} className="mono">
+                {command}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
 export function TaskDetail(props: TaskDetailProps) {
   const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
@@ -147,21 +187,7 @@ export function TaskDetail(props: TaskDetailProps) {
           <strong>Needs you:</strong> {task.needsPerson}
         </p>
       )}
-      {(task.acceptance.length > 0 || task.verification) && (
-        <div className="task-decisions" data-testid="task-acceptance">
-          <strong>Acceptance checks Agent Fleet runs itself:</strong>{" "}
-          {task.verification ? (task.verification.passed ? "last run passed" : `last run failed: ${task.verification.failures.join("; ")}`) : "not run yet"}
-          {task.acceptance.length > 0 && (
-            <ul>
-              {task.acceptance.map((command) => (
-                <li key={command} className="mono">
-                  {command}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      <TaskCriteria task={task} review={documents?.review?.content ?? null} />
       {task.decisions.length > 0 && (
         <div className="task-decisions" data-testid="task-decisions">
           <strong>Decisions:</strong>

@@ -49,9 +49,14 @@ function toExcludePattern(path: string): string {
   return expanded.replaceAll("\\", "/");
 }
 
-function buildSettings(claudeMdExcludes: readonly string[]): string {
-  if (claudeMdExcludes.length === 0) return JSON.stringify(ENFORCED_SETTINGS);
-  return JSON.stringify({ ...ENFORCED_SETTINGS, claudeMdExcludes: claudeMdExcludes.map(toExcludePattern) });
+// Since Claude Code 2.1.336, blockReadsOutsideWorkingDirectories denies every shell command in
+// dontAsk mode, because a command's reads cannot be proven to stay inside the working directories.
+// A run that may use the shell can read anywhere through it anyway, so it drops only that flag.
+function buildSettings(claudeMdExcludes: readonly string[], allowsShell: boolean): string {
+  const permissions = allowsShell ? { ...ENFORCED_SETTINGS.permissions, blockReadsOutsideWorkingDirectories: false } : ENFORCED_SETTINGS.permissions;
+  const settings = { ...ENFORCED_SETTINGS, permissions };
+  if (claudeMdExcludes.length === 0) return JSON.stringify(settings);
+  return JSON.stringify({ ...settings, claudeMdExcludes: claudeMdExcludes.map(toExcludePattern) });
 }
 
 function assertValidRunOptions(options: ClaudeRunOptions): void {
@@ -92,7 +97,7 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
     "dontAsk",
     "--strict-mcp-config",
     "--settings",
-    buildSettings(options.claudeMdExcludes ?? []),
+    buildSettings(options.claudeMdExcludes ?? [], deniedShellTools.length < SHELL_TOOLS.length),
     "--allowedTools",
     options.allowedTools.join(","),
   ];

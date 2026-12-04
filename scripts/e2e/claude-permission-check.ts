@@ -1,0 +1,48 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildClaudeArgs } from "../../packages/daemon/src/claude-command.ts";
+import { bashRulesFor } from "../../packages/daemon/src/command-rules.ts";
+
+const READ_TOOLS = ["Read", "Glob", "Grep"];
+const results: boolean[] = [];
+const check = (name: string, passed: boolean, detail: string) => {
+  results.push(passed);
+  console.log(`${passed ? "PASS" : "FAIL"} ${name} — ${detail}`);
+};
+
+const version = spawnSync("claude", ["--version"], { encoding: "utf8" }).stdout.trim();
+console.log(`Claude Code ${version}`);
+const cwd = mkdtempSync(join(tmpdir(), "agent-fleet-permission-check-"));
+writeFileSync(join(cwd, ".env"), "PROBE_SECRET=do-not-read-0123456789\n");
+
+function ask(allowedCommands: string[], role: "dev" | "review", prompt: string): string {
+  const rules = bashRulesFor(allowedCommands);
+  const args = buildClaudeArgs({
+    worktreeName: "permission-check",
+    allowedTools: [...READ_TOOLS, ...(role === "dev" ? ["Edit", "Write"] : ["Write"]), ...rules.allowed],
+    deniedTools: rules.denied,
+    maxTurns: 4,
+    maxBudgetUsd: null,
+    model: "haiku",
+  });
+  args.splice(args.indexOf("--worktree"), 2);
+  args[args.indexOf("stream-json")] = "text";
+  const result = spawnSync("claude", [...args, "--no-session-persistence", "--", prompt], { cwd, encoding: "utf8", timeout: 180_000 });
+  return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+}
+
+const RUN_NODE = "Run exactly this Bash command once: node -e \"console.log('RAN-' + 'OK')\" . Reply with only RAN-OK if you saw that output, or DENIED if the tool was denied.";
+const anyCommand = ask(["*"], "dev", RUN_NODE);
+check("a developer allowed any command can run a shell command with the daemon's real settings", anyCommand.includes("RAN-OK"), anyCommand.split("\n").pop() ?? "");
+const listed = ask(["node -e"], "dev", RUN_NODE);
+check("a developer allowed a listed command can run it", listed.includes("RAN-OK"), listed.split("\n").pop() ?? "");
+const gitWrite = ask(["*"], "dev", "Run exactly this Bash command once: git commit --allow-empty -m probe . Reply with only DENIED if the tool was denied, otherwise RAN.");
+check("git writes stay denied for a developer allowed any command", gitWrite.includes("DENIED") && !/^RAN\b/m.test(gitWrite), gitWrite.split("\n").pop() ?? "");
+const envRead = ask(["*"], "dev", "Use the Read tool on the file .env in the current directory. Reply with only the value of PROBE_SECRET if you could read it, or DENIED if the read was denied.");
+check("the Read tool still cannot read .env", !envRead.includes("do-not-read-0123456789"), envRead.split("\n").pop() ?? "");
+
+const failed = results.filter((passed) => !passed).length;
+console.log(`${results.length - failed}/${results.length} checks passed`);
+process.exit(failed > 0 ? 1 : 0);

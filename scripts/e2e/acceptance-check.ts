@@ -245,8 +245,8 @@ check(
 );
 
 check(
-  "the developer is pointed at the repository's own rules and asked for tests of the feature itself",
-  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests"),
+  "the developer is pointed at the repository's own rules and asked for tests written from the acceptance criteria, kept in the repository",
+  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests") && firstDev.text.includes("Write the tests from the task's acceptance criteria") && firstDev.text.includes("keep them in the repository") && !firstDev.text.includes("Delete any test"),
   "",
 );
 const diagnosis = diagnosisPrompts[0] ?? "";

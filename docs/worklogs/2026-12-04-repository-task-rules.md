@@ -33,6 +33,15 @@ C5:
 - typecheck exit 0 · lint exit 0 · `Tests 138 passed (138)`;
 - rescue-check 19/19 · recovery-check 25/25 · pr-review-check 31/31 · epic-check 25/25 · commit-identity-check 3/3 · restart-resume-check 4 PASS · sweep-check exit 0.
 
+## Tests written from the acceptance criteria are kept
+
+The person's rule: tests are written from the acceptance criteria and passing them is part of done, for UI tasks too. The dev prompt said to delete tests written only to check the work; it now says to write one or more tests per criterion (for a UI change, render the real component or page and assert what the user sees and can do), keep them in the repository so the gates run them again, and fix the code, not the test, when one fails.
+
+```
+PASS the developer is pointed at the repository's own rules and asked for tests written from the acceptance criteria, kept in the repository
+13/13 checks passed
+```
+
 ## Follow-ups
 
 - Task `784fae62` now has `check_journey_anchor.py` as its acceptance command, so Agent Fleet runs the real-embedding check itself before every review.

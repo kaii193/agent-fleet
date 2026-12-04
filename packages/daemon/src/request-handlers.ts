@@ -193,6 +193,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async rejectTask(params) {
       return orchestrator.rejectTask(parseParams("rejectTask", taskIdSchema, params).taskId);
     },
+    async answerTask(params) {
+      const { taskId, note } = parseParams("answerTask", taskChangesSchema, params);
+      return orchestrator.answerTask(taskId, note);
+    },
     async reopenTask(params) {
       const { taskId, note } = parseParams("reopenTask", taskChangesSchema, params);
       return orchestrator.reopenTask(taskId, note);

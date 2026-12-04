@@ -373,6 +373,21 @@ export const TOOLS: readonly McpTool[] = [
     },
   }),
   defineTool({
+    name: "answer_task",
+    title: "Answer a Stopped Agent Fleet task and resume it",
+    description:
+      "Record the user's decision on a Stopped task (for example which option to take when it says it needs a person) and resume it from the step that stopped. The decision is given to the developer, the goal checker and the reviewer, wins over the parts of the task it contradicts, and is listed in the pull request. Use it only with the user's own decision.",
+    input: z.object({
+      task_id: z.string().min(1).describe(`Task id, or a unique prefix of at least ${MIN_TASK_ID_PREFIX} characters.`),
+      decision: z.string().min(1).max(600).describe("The decision, in plain words: what to do and which part of the task it overrides."),
+    }),
+    async run(args, daemon) {
+      const [tasks, projects] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {})]);
+      const task = await daemon("answerTask", { taskId: findTask(tasks, args.task_id).id, note: args.decision });
+      return { ...summarizeTask(task, projects), next: describeNextStep(task) };
+    },
+  }),
+  defineTool({
     name: "stop_tasks",
     title: "Stop Agent Fleet tasks",
     description:

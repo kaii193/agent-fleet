@@ -122,6 +122,7 @@ export interface Task {
   reopenNote: string | null;
   needsPerson: string | null;
   isStoppedByPerson: boolean;
+  decisions: TaskDecision[];
   failureReason: string | null;
   isRetryable: boolean;
   retryCount: number;
@@ -174,6 +175,13 @@ export interface TaskRecovery {
   kind: "goal" | "review" | "landing";
   reason: string;
   runId: string | null;
+}
+
+export interface TaskDecision {
+  by: "person" | "rescue-worker";
+  note: string;
+  reason: string | null;
+  at: string;
 }
 
 export interface TaskLanding {

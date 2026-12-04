@@ -24,6 +24,7 @@ interface TaskDetailProps {
   onDelete: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
   onReopen: (taskId: string, note: string) => Promise<void>;
+  onAnswer: (taskId: string, note: string) => Promise<void>;
   onSelectRun: (runId: string) => void;
   onOpenFile: (path: string) => void;
   onArchive: (taskId: string) => Promise<void>;
@@ -83,10 +84,11 @@ function describeGoal(run: Run): string {
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onReopen, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [reopenNote, setReopenNote] = useState("");
+  const [answer, setAnswer] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
   const waitingStep = task.stage === "awaiting-approval" ? task.steps[task.stepIndex] : undefined;
@@ -145,6 +147,19 @@ export function TaskDetail(props: TaskDetailProps) {
           <strong>Needs you:</strong> {task.needsPerson}
         </p>
       )}
+      {task.decisions.length > 0 && (
+        <div className="task-decisions" data-testid="task-decisions">
+          <strong>Decisions:</strong>
+          <ul>
+            {task.decisions.map((decision) => (
+              <li key={decision.at}>
+                {decision.by === "person" ? "You" : "Task Rescue Worker"}: {decision.reason ?? decision.note}
+                {decision.reason && <span className="muted"> ({decision.note})</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {task.failureSummary && <p className="failure-summary-detail" data-testid="failure-summary">{task.failureSummary}</p>}
       {task.failureReason &&
         (task.failureSummary ? (
@@ -191,9 +206,30 @@ export function TaskDetail(props: TaskDetailProps) {
             Stopped. Resume runs the step that stopped again; earlier steps are kept.
             {task.steps.length > 0 && " Pass marks it Done: the remaining steps are skipped and the pull request is opened with the work as it is; the pull request says that you passed it."}
           </p>
+          {task.steps.length > 0 && (
+            <textarea
+              data-testid="task-answer-input"
+              rows={3}
+              placeholder={task.needsPerson ? "Your answer, e.g. which option to take. It overrides the parts of the task it contradicts." : "Optional: a decision for the agents, e.g. which option to take."}
+              value={answer}
+              onChange={(event) => setAnswer(event.target.value)}
+            />
+          )}
           <div className="actions">
-            <button type="button" className="primary" data-testid="resume-task-button" disabled={isBusy} onClick={() => act(() => onStart(task.id))}>
-              Resume
+            <button
+              type="button"
+              className="primary"
+              data-testid="resume-task-button"
+              disabled={isBusy}
+              onClick={() =>
+                act(async () => {
+                  if (answer.trim()) await onAnswer(task.id, answer);
+                  else await onStart(task.id);
+                  setAnswer("");
+                })
+              }
+            >
+              {answer.trim() ? "Answer and resume" : "Resume"}
             </button>
             {task.steps.length > 0 && (
               <button type="button" data-testid="pass-task-button" disabled={isBusy} onClick={() => act(() => onPass(task.id))}>

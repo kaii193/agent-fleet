@@ -25,7 +25,7 @@ function stoppedTask(id: string, title: string, patch: Partial<Task>): Task {
     reviewVerdict: null, goal: { condition: "pnpm test exits 0 and coverage is at least 90%", rounds: 4 }, source: null, priority: "P2", risk: "low", dependsOn: [], parentId: null, integrationBranch: null,
     diagnosisCount: 0, diagnosisNote: null, failureSummary: null, reviewSummary: null, passedSteps: [], archivedAt: null, fixesPullRequest: null, isUnclear: false, failureKind: null, recovery: null,
     mode: { kind: "auto" }, checkRunId: null, readinessNote: null, reviewRound: 0, fixRunIds: [], commitTitle: null, landings: [], targetBranch: null, planRunIds: [], planPath: null, repoOrder: [["p1"]],
-    devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0, revisionNote: null, reopenNote: null, needsPerson: null, isStoppedByPerson: false,
+    devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0, revisionNote: null, reopenNote: null, needsPerson: null, isStoppedByPerson: false, decisions: [],
     failureReason: "The goal was not met: the developer cannot see an exit code", isRetryable: false, retryCount: 1, isChecked: true, isHeld: false, createdAt: at, updatedAt: at, ...patch,
   };
 }
@@ -37,20 +37,35 @@ const seeded = [
   stoppedTask("person-stopped", "Stopped by a person", { isStoppedByPerson: true }),
   stoppedTask("just-stopped", "Stopped a moment ago", { updatedAt: new Date(NOW - 5_000).toISOString() }),
   stoppedTask("used-up", "Rescued twice already", {}),
+  stoppedTask("conflict", "Criteria contradict each other", {
+    failureKind: "spec",
+    needsPerson: "Anh/chị cần chọn: (a) đặt dòng phụ ngay sau neo, hoặc (b) chấp nhận dòng phụ có thể mất.",
+    goal: { condition: "Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority", rounds: 4 },
+  }),
+  stoppedTask("new-number", "Choice needs a new limit", { failureKind: "spec", goal: { condition: "Unit tests you write pass: the block stays at most 500 tokens", rounds: 4 } }),
+  stoppedTask("long-rewrite", "Rewrite would be too long", {}),
+  stoppedTask("long-conflict", "Long goal that contradicts itself", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
+  stoppedTask("too-long", "Goal too long for goal", { isStoppedByPerson: true, goal: { condition: `Unit tests you write pass. ${"Keep every line of the block as it is. ".repeat(95)}`, rounds: 4 } }),
 ];
 mkdirSync(work, { recursive: true });
-writeFileSync(join(work, "task-rescues.json"), JSON.stringify({ rescues: { "used-up": { count: 2, handledStopAt: null } }, activity: [] }));
+const conflictStoppedAt = seeded.find((task) => task.id === "conflict")?.updatedAt ?? null;
+writeFileSync(join(work, "task-rescues.json"), JSON.stringify({ rescues: { "used-up": { count: 2, handledStopAt: null }, conflict: { count: 1, handledStopAt: conflictStoppedAt } }, activity: [] }));
 for (const task of seeded) mkdirSync(join(tasksRoot, task.id), { recursive: true });
 
 const asked: string[] = [];
 const decisions: Record<string, RescueDecision> = {
-  "Goal asks for an exit code": { verdict: "rewrite-proof", reason: "Goal đòi exit code mà agent không thấy được.", goal: "Unit tests you write pass and coverage is at least 90%; quote the summary lines" },
-  "Needs an embedding key": { verdict: "needs-person", reason: "Cần đặt OPENAI_API_KEY vào .env của repo.", goal: null },
-  "Writer would drop the threshold": { verdict: "rewrite-proof", reason: "Đổi cách chứng minh.", goal: "Unit tests you write pass; quote the summary line" },
+  "Goal asks for an exit code": { verdict: "rewrite-proof", reason: "Goal đòi exit code mà agent không thấy được.", goal: "Unit tests you write pass and coverage is at least 90%; quote the summary lines", decision: null },
+  "Needs an embedding key": { verdict: "needs-person", reason: "Cần đặt OPENAI_API_KEY vào .env của repo.", goal: null, decision: null },
+  "Writer would drop the threshold": { verdict: "rewrite-proof", reason: "Đổi cách chứng minh.", goal: "Unit tests you write pass; quote the summary line", decision: null },
+  "Criteria contradict each other": { verdict: "decide", reason: "Chọn (a): giữ đủ tiêu chí và giới hạn 500.", goal: null, decision: "Put the aside line right after the anchor and cut the next steps first; this overrides 'the aside line is lowest priority'." },
+  "Choice needs a new limit": { verdict: "decide", reason: "Nâng giới hạn.", goal: null, decision: "Raise the block limit to at most 700 tokens." },
+  "Long goal that contradicts itself": { verdict: "decide", reason: "Chọn (a) và rút gọn goal.", goal: "Unit tests you write pass: the block stays at most 500 tokens, the anchor is never cut, the aside line follows the anchor", decision: "Put the aside line right after the anchor; next steps are cut first." },
+  "Rewrite would be too long": { verdict: "rewrite-proof", reason: "Viết lại.", goal: `Unit tests you write pass and coverage is at least 90%. ${"Quote the summary line. ".repeat(160)}`, decision: null },
 };
+const runPrompts: string[] = [];
 async function rescueTask(context: RescueContext): Promise<RescueDecision> {
   asked.push(context.title);
-  return decisions[context.title] ?? { verdict: "leave", reason: "Không có gì để làm.", goal: null };
+  return decisions[context.title] ?? { verdict: "leave", reason: "Không có gì để làm.", goal: null, decision: null };
 }
 
 const deps: OrchestratorDependencies = {
@@ -60,7 +75,8 @@ const deps: OrchestratorDependencies = {
   },
   runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
   git: { resolveRepoRoot: async () => REPO_PATH, readHeadCommit: async () => "abc123" },
-  startRun: (): ClaudeRunHandle => {
+  startRun: (input): ClaudeRunHandle => {
+    runPrompts.push(input.prompt);
     let finish: (exit: ClaudeRunExit) => void = () => undefined;
     const finished = new Promise<ClaudeRunExit>((done) => {
       finish = done;
@@ -108,7 +124,7 @@ const deps: OrchestratorDependencies = {
   skills: { listSkills: async () => [] },
   tasksRoot,
   agent: { executable: "claude", allowedTools: ["Read"], maxTurns: 5, maxBudgetUsd: 1, model: "sonnet" },
-  maxConcurrentRuns: 4,
+  maxConcurrentRuns: 8,
   notify: () => undefined,
   reportError: (message, error) => console.error("reportError:", message, error instanceof Error ? error.message : error),
   now: () => new Date(NOW),
@@ -133,11 +149,42 @@ check("a rewrite that drops a threshold is refused and handed to a person", weak
 check("tasks a person stopped, and tasks that stopped a moment ago, are left alone", !asked.includes("Stopped by a person") && !asked.includes("Stopped a moment ago") && task("person-stopped")?.needsPerson === null, `asked=${asked.join(" | ")}`);
 const usedUp = task("used-up");
 check("a task rescued twice already goes to Needs human without asking the writer again", !asked.includes("Rescued twice already") && (usedUp?.needsPerson ?? "").includes("2 lần"), `needsPerson=${usedUp?.needsPerson}`);
-check("the activity log records each decision", activity.some((entry) => entry.kind === "task-rescued" && entry.pullRequest?.startsWith("unprovab")) && activity.filter((entry) => entry.kind === "needs-person").length === 3, activity.map((entry) => `${entry.kind}:${entry.pullRequest ?? "-"}`).join(", "));
+const conflict = task("conflict");
+check(
+  "a task handed to a person under the old rules is looked at again, and a contradiction is decided, logged and resumed",
+  asked.includes("Criteria contradict each other") && conflict?.stage !== "failed" && conflict?.needsPerson === null && conflict.decisions[0]?.by === "rescue-worker" && conflict.decisions[0].reason === "Chọn (a): giữ đủ tiêu chí và giới hạn 500.",
+  `stage=${conflict?.stage} needsPerson=${conflict?.needsPerson} decisions=${JSON.stringify(conflict?.decisions)}`,
+);
+check("the decision reaches the developer's goal", runPrompts.some((prompt) => prompt.startsWith("/goal ") && prompt.includes("Put the aside line right after the anchor")), `${runPrompts.length} run(s) started`);
+const longConflict = task("long-conflict");
+check("a decision can shorten a goal that no longer fits, keeping its numbers", longConflict?.stage !== "failed" && longConflict?.goal?.condition.startsWith("Unit tests you write pass: the block stays at most 500 tokens, the anchor") === true && longConflict.decisions.length === 1, `stage=${longConflict?.stage} goal=${longConflict?.goal?.condition.slice(0, 80)}`);
+const newNumber = task("new-number");
+check("a decision that brings a new number is refused and handed to a person", newNumber?.stage === "failed" && newNumber.decisions.length === 0 && (newNumber.needsPerson ?? "").includes("con số mới"), `needsPerson=${newNumber?.needsPerson}`);
+const longRewrite = task("long-rewrite");
+check("a rewritten goal too long for /goal is refused", longRewrite?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && (longRewrite.needsPerson ?? "").includes("4000"), `needsPerson=${longRewrite?.needsPerson}`);
+const kinds = activity.map((entry) => `${entry.kind}:${entry.pullRequest?.slice(0, 8) ?? "-"}`);
+check(
+  "the activity log records each decision",
+  kinds.includes("task-rescued:unprovab") && kinds.includes("task-decided:conflict") && ["needs-ke", "weakenin", "used-up ", "new-numb", "long-rew"].every((prefix) => kinds.includes(`needs-person:${prefix}`)),
+  kinds.join(", "),
+);
 
 const askedBefore = asked.length;
 await orchestrator.runWorkerNow("task-rescuer");
 check("a stop is handled once: the next check asks nothing about the same stops", asked.length === askedBefore, `asked ${askedBefore} then ${asked.length}`);
+const answered = await orchestrator.answerTask("needs-key", "Dùng embedding giả trong test; bỏ phần chạy với key thật.");
+check("a person's answer is recorded and the task resumes", answered.stage !== "failed" && answered.needsPerson === null && answered.decisions[0]?.by === "person", `stage=${answered.stage} decisions=${JSON.stringify(answered.decisions)}`);
+await orchestrator.startTasks(["too-long"]);
+for (let waited = 0; waited < 3_000 && task("too-long")?.stage === "backlog"; waited += 50) await new Promise((resume) => setTimeout(resume, 50));
+const tooLong = task("too-long");
+check("a goal longer than /goal accepts stops at once with what to shorten, instead of a run that never starts", tooLong?.stage === "failed" && (tooLong.failureReason ?? "").includes("too long for /goal"), `stage=${tooLong?.stage} reason=${tooLong?.failureReason?.slice(0, 120)}`);
+let refusal = "";
+try {
+  await orchestrator.createTask({ homeProjectId: "p1", title: "Huge goal", description: "x", goal: { condition: "y".repeat(3500), rounds: 4 }, mode: { kind: "goal-only" }, priority: "P2", risk: "low", dependsOn: [], targetBranch: null, parentId: null, integrationBranch: null, hold: true });
+} catch (error) {
+  refusal = error instanceof Error ? error.message : String(error);
+}
+check("a new task whose goal will not fit /goal is refused with the limit", refusal.startsWith("Goals are limited to"), refusal);
 const worker = orchestrator.listWorkers().find((candidate) => candidate.id === "task-rescuer");
 check("the Task Rescue Worker is listed, on and acting by default", worker?.name === "Task Rescue Worker" && worker.kind === "tasks" && worker.isEnabled && worker.mode === "merge", JSON.stringify({ name: worker?.name, kind: worker?.kind, isEnabled: worker?.isEnabled, mode: worker?.mode }));
 

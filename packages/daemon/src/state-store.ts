@@ -149,6 +149,7 @@ const taskSchema = z.object({
   reopenNote: z.string().nullable().default(null),
   needsPerson: z.string().nullable().default(null),
   isStoppedByPerson: z.boolean().default(false),
+  decisions: z.array(z.object({ by: z.enum(["person", "rescue-worker"]), note: z.string(), reason: z.string().nullable().default(null), at: z.string() })).default([]),
   failureReason: z.string().nullable(),
   isRetryable: z.boolean().default(false),
   retryCount: z.number().int().min(0).default(0),

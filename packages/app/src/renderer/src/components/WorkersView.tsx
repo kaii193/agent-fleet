@@ -25,6 +25,7 @@ const ACTIVITY_LABELS: Record<WorkerActivityKind, string> = {
   "needs-person": "Needs you",
   "task-rescued": "Proof rewritten, resumed",
   "task-retried": "Resumed",
+  "task-decided": "Decided, resumed",
 };
 const MODE_LABELS: Record<WorkerKind, Record<WorkerMode, string>> = {
   "pull-requests": { shadow: "Shadow: review and say what it would do", merge: "Merge: squash-merge what passes" },

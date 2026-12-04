@@ -335,6 +335,7 @@ export class RunOrchestrator {
       documentsOf: (taskId) => this.taskCoordinator.getDocuments(taskId),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
       rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
+      addDecision: (taskId, note, reason) => this.taskCoordinator.addDecision(taskId, "rescue-worker", note, reason),
       resume: async (taskId) => {
         await this.startTasks([taskId]);
       },
@@ -997,6 +998,13 @@ export class RunOrchestrator {
   async reopenTask(taskId: string, note: string): Promise<Task> {
     const task = await this.taskCoordinator.reopen(taskId, note);
     this.pumpTasks();
+    return task;
+  }
+
+  async answerTask(taskId: string, note: string): Promise<Task> {
+    await this.taskCoordinator.addDecision(taskId, "person", note, null);
+    const [task] = await this.startTasks([taskId]);
+    if (!task) throw new OrchestratorError(`Task ${taskId} did not start`);
     return task;
   }
 

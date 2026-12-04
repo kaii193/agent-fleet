@@ -24,6 +24,7 @@ export type {
   SweepStoppedRun,
   SweepTaskNote,
   Task,
+  TaskDecision,
   TaskGoal,
   TaskLanding,
   TaskRecovery,

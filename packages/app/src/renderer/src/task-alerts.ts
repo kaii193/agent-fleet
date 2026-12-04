@@ -18,6 +18,10 @@ function hasPullRequestToMerge(task: Task): boolean {
 export function alertFor(previous: Task | undefined, next: Task): TaskAlert | null {
   if (!previous) return null;
   if (next.needsPerson && next.needsPerson !== previous.needsPerson) return { title: `Task needs you: ${next.title}`, body: next.needsPerson };
+  const decided = next.decisions.at(-1);
+  if (decided?.by === "rescue-worker" && next.decisions.length > previous.decisions.length) {
+    return { title: `Agent decided for: ${next.title}`, body: `${decided.reason ?? decided.note} Stop the task and answer it if you disagree.` };
+  }
   if (wasStoppedWhileWorking(previous, next)) {
     return { title: `Task stopped and needs you: ${next.title}`, body: next.readinessNote ?? next.failureReason ?? "Open Agent Fleet to see why." };
   }

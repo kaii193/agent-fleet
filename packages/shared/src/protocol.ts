@@ -67,6 +67,7 @@ export interface DaemonMethods {
   approveTask: { params: { taskId: string }; result: Task };
   passTask: { params: { taskId: string }; result: Task };
   reopenTask: { params: { taskId: string; note: string }; result: Task };
+  answerTask: { params: { taskId: string; note: string }; result: Task };
   archiveTasks: { params: { taskIds: string[] }; result: Task[] };
   listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
   saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
@@ -137,7 +138,7 @@ export interface WorkerSettings {
   maxParallelReviews: number;
 }
 
-export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed" | "fix-task-created" | "needs-person" | "task-rescued" | "task-retried";
+export type WorkerActivityKind = "check" | "review-started" | "review-finished" | "merged" | "merge-failed" | "fix-task-created" | "needs-person" | "task-rescued" | "task-retried" | "task-decided";
 
 export interface WorkerActivity {
   at: string;
@@ -200,6 +201,7 @@ export const DAEMON_METHOD_NAMES = [
   "rejectTask",
   "requestTaskChanges",
   "reopenTask",
+  "answerTask",
   "getTaskDocuments",
   "listWorkspaces",
   "createWorkspace",

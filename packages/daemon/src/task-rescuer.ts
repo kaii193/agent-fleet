@@ -2,18 +2,21 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Task, TaskDocuments, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
+import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, MAX_DECISION_LENGTH } from "./goal-text.ts";
 
 const MAX_RESCUES_PER_TASK = 2;
 const MAX_ACTIVITY = 200;
 const SETTLE_MS = 60_000;
+const STATE_VERSION = 2;
 const THRESHOLD_PATTERN = /\d+(?:[.,]\d+)?\s*%|\d+\s*\/\s*\d+|(?:at least|at most|no more than|more than|less than|fewer than|under|over|>=|<=|≥|≤|>|<)\s*\d+(?:[.,]\d+)?/gi;
 
-export type RescueVerdict = "rewrite-proof" | "retry" | "needs-person" | "leave";
+export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "needs-person" | "leave";
 
 export interface RescueDecision {
   verdict: RescueVerdict;
   reason: string;
   goal: string | null;
+  decision: string | null;
 }
 
 export interface RescueContext {
@@ -26,6 +29,9 @@ export interface RescueContext {
   review: string | null;
   developerCommands: string[];
   attempt: number;
+  handedToPerson: string | null;
+  decisions: string[];
+  goalRoom: number;
 }
 
 export type RescueWriter = (context: RescueContext) => Promise<RescueDecision>;
@@ -35,6 +41,7 @@ export interface TaskRescuerHost {
   documentsOf(taskId: string): Promise<TaskDocuments>;
   developerCommandsOf(projectId: string): string[];
   rewriteGoal(taskId: string, condition: string): Promise<void>;
+  addDecision(taskId: string, note: string, reason: string): Promise<void>;
   resume(taskId: string): Promise<void>;
   markNeedsPerson(taskId: string, action: string): Promise<void>;
   isActing(): boolean;
@@ -43,10 +50,11 @@ export interface TaskRescuerHost {
 }
 
 const savedSchema = z.object({
+  version: z.number().int().default(1),
   rescues: z.record(z.string(), z.object({ count: z.number().int().min(0), handledStopAt: z.string().nullable() })).default({}),
   activity: z.array(z.object({
     at: z.string(),
-    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created", "needs-person", "task-rescued", "task-retried"]),
+    kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created", "needs-person", "task-rescued", "task-retried", "task-decided"]),
     pullRequest: z.string().nullable(),
     url: z.string().nullable(),
     detail: z.string(),
@@ -67,6 +75,10 @@ export function keepsEveryThreshold(before: string, after: string): boolean {
   return thresholdsIn(before).every((threshold) => kept.has(threshold));
 }
 
+function refuse(reason: string): RescueDecision {
+  return { verdict: "needs-person", reason, goal: null, decision: null };
+}
+
 export class TaskRescuer {
   private readonly host: TaskRescuerHost;
   private readonly writer: RescueWriter;
@@ -85,7 +97,7 @@ export class TaskRescuer {
   async load(): Promise<void> {
     try {
       const saved = savedSchema.parse(JSON.parse(await readFile(this.statePath, "utf8")));
-      this.rescues = saved.rescues;
+      this.rescues = saved.version < STATE_VERSION ? Object.fromEntries(Object.entries(saved.rescues).map(([taskId, rescue]) => [taskId, { ...rescue, handledStopAt: null }])) : saved.rescues;
       this.activity = saved.activity;
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
@@ -119,7 +131,7 @@ export class TaskRescuer {
   }
 
   private isStoppedOnItsOwn(task: Task): boolean {
-    if (task.stage !== "failed" || task.steps.length === 0 || task.isStoppedByPerson || task.needsPerson) return false;
+    if (task.stage !== "failed" || task.steps.length === 0 || task.isStoppedByPerson) return false;
     if (this.rescues[task.id]?.handledStopAt === task.updatedAt) return false;
     return this.host.now().getTime() - Date.parse(task.updatedAt) >= SETTLE_MS;
   }
@@ -155,10 +167,13 @@ export class TaskRescuer {
         review: documents.review?.content ?? null,
         developerCommands: this.host.developerCommandsOf(task.homeProjectId),
         attempt: previous.count + 1,
+        handedToPerson: task.needsPerson,
+        decisions: task.decisions.map((decision) => decision.note),
+        goalRoom: goalRoom(task.goal?.condition ?? null, task.decisions),
       });
       const checked = this.guard(task, decision);
       await this.apply(task, checked, subject);
-      const acted = this.host.isActing() && (checked.verdict === "rewrite-proof" || checked.verdict === "retry");
+      const acted = this.host.isActing() && (checked.verdict === "rewrite-proof" || checked.verdict === "decide" || checked.verdict === "retry");
       this.rescues[task.id] = { count: previous.count + (acted ? 1 : 0), handledStopAt: this.host.listTasks().find((candidate) => candidate.id === task.id)?.updatedAt ?? task.updatedAt };
     } catch (error) {
       this.host.reportError(`The Task Rescue Worker could not handle task ${task.id}`, error);
@@ -167,12 +182,26 @@ export class TaskRescuer {
   }
 
   private guard(task: Task, decision: RescueDecision): RescueDecision {
+    if (decision.verdict === "decide") return this.guardDecision(task, decision);
     if (decision.verdict !== "rewrite-proof") return decision;
-    if (!task.goal || !decision.goal?.trim()) return { verdict: "needs-person", reason: `Worker muốn sửa cách chứng minh nhưng không đưa ra goal mới: ${decision.reason}`, goal: null };
-    if (!keepsEveryThreshold(task.goal.condition, decision.goal)) {
-      return { verdict: "needs-person", reason: `Goal mới làm mất một ngưỡng hoặc con số của goal cũ, nên worker không tự sửa. Lý do worker muốn sửa: ${decision.reason}`, goal: null };
-    }
+    if (!task.goal || !decision.goal?.trim()) return refuse(`Worker muốn sửa cách chứng minh nhưng không đưa ra goal mới: ${decision.reason}`);
+    if (!keepsEveryThreshold(task.goal.condition, decision.goal)) return refuse(`Goal mới làm mất một ngưỡng hoặc con số của goal cũ, nên worker không tự sửa. Lý do worker muốn sửa: ${decision.reason}`);
+    if (fullGoal(decision.goal, task.decisions).length > GOAL_CONDITION_LIMIT) return refuse(`Goal mới worker viết dài quá giới hạn ${GOAL_CONDITION_LIMIT} ký tự của /goal, nên worker không tự sửa. Lý do worker muốn sửa: ${decision.reason}`);
     return decision;
+  }
+
+  private guardDecision(task: Task, decision: RescueDecision): RescueDecision {
+    const note = decision.decision?.trim() ?? "";
+    if (!note) return refuse(`Worker muốn tự quyết nhưng không ghi quyết định: ${decision.reason}`);
+    if (note.length > MAX_DECISION_LENGTH) return refuse(`Quyết định worker viết dài quá ${MAX_DECISION_LENGTH} ký tự, nên worker không tự quyết. Lý do: ${decision.reason}`);
+    if (!keepsEveryThreshold(note, `${task.description}\n${task.goal?.condition ?? ""}`)) return refuse(`Quyết định của worker đưa vào một ngưỡng hoặc con số mới mà task không có, nên cần người quyết. Worker đề xuất: ${note}`);
+    const goal = decision.goal?.trim() || null;
+    if (goal && !task.goal) return refuse(`Worker muốn viết lại goal nhưng task không có goal. Worker đề xuất: ${note}`);
+    if (goal && task.goal && !keepsEveryThreshold(task.goal.condition, goal)) return refuse(`Goal worker viết lại cùng quyết định làm mất một ngưỡng hoặc con số, nên cần người quyết. Worker đề xuất: ${note}`);
+    const decisions = [...task.decisions, { by: "rescue-worker" as const, note, reason: decision.reason, at: this.host.now().toISOString() }];
+    const condition = goal ?? task.goal?.condition ?? null;
+    if (condition && fullGoal(condition, decisions).length > GOAL_CONDITION_LIMIT) return refuse(`Thêm quyết định này thì goal dài quá giới hạn ${GOAL_CONDITION_LIMIT} ký tự của /goal; cần người rút gọn goal. Worker đề xuất: ${note}`);
+    return { ...decision, goal, decision: note };
   }
 
   private async apply(task: Task, decision: RescueDecision, subject: string): Promise<void> {
@@ -195,6 +224,15 @@ export class TaskRescuer {
       this.record({ kind: "task-rescued", subject, detail: `${would}${isActing ? "Rewrote" : "rewrite"} how the goal is proven and ${isActing ? "resumed" : "resume"}: ${decision.reason}\nNew goal: ${decision.goal}` });
       return;
     }
+    if (decision.verdict === "decide" && decision.decision) {
+      if (isActing) {
+        if (decision.goal) await this.host.rewriteGoal(task.id, decision.goal);
+        await this.host.addDecision(task.id, decision.decision, decision.reason);
+        await this.host.resume(task.id);
+      }
+      this.record({ kind: "task-decided", subject, detail: `${would}${isActing ? "Decided and resumed" : "decide and resume"}: ${decision.reason}\nDecision: ${decision.decision}${decision.goal ? `\nNew goal: ${decision.goal}` : ""}` });
+      return;
+    }
     if (isActing) await this.host.resume(task.id);
     this.record({ kind: "task-retried", subject, detail: `${would}${isActing ? "Resumed" : "resume"} as it is: ${decision.reason}` });
   }
@@ -206,6 +244,6 @@ export class TaskRescuer {
 
   private async save(): Promise<void> {
     await mkdir(dirname(this.statePath), { recursive: true });
-    await writeFile(this.statePath, `${JSON.stringify({ rescues: this.rescues, activity: this.activity }, null, 2)}\n`, "utf8");
+    await writeFile(this.statePath, `${JSON.stringify({ version: STATE_VERSION, rescues: this.rescues, activity: this.activity }, null, 2)}\n`, "utf8");
   }
 }

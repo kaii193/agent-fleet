@@ -239,6 +239,7 @@ export class TaskRescuer {
       const todo = decision.decision?.trim() || decision.reason;
       if (isActing) {
         await this.host.addPersonTodo(task.id, todo);
+        await this.host.addDecision(task.id, `Leave this to the person merging and list it under Cần người làm; do not try it again: ${todo}`.slice(0, MAX_DECISION_LENGTH), decision.reason).catch((error: unknown) => this.host.reportError(`Could not record the person-only part of task ${task.id} as a decision`, error));
         await this.host.resume(task.id);
       }
       this.record({ kind: "task-decided", subject, detail: `${would}${isActing ? "Listed for the person merging and resumed the rest" : "list for the person merging and resume the rest"}: ${decision.reason}\nFor the person: ${todo}` });

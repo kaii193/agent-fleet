@@ -165,8 +165,8 @@ const unprovable = task("unprovable");
 check("an unprovable goal is rewritten, keeping its threshold, and the task resumes", unprovable?.goal?.condition.startsWith("Unit tests you write pass and coverage is at least 90%") === true && unprovable.stage !== "failed" && unprovable.description.includes("at least 90%"), `stage=${unprovable?.stage} goal=${unprovable?.goal?.condition}`);
 const needsKey = task("needs-key");
 check(
-  "work only a person can do is listed for the person merging and the task resumes instead of waiting",
-  needsKey?.stage !== "failed" && needsKey?.needsPerson === null && needsKey.personTodos.includes("Đặt OPENAI_API_KEY vào .env của repo rồi chạy lại phần gọi embedding thật."),
+  "work only a person can do is listed for the person merging, recorded as a decision so the goal stops asking for it, and the task resumes instead of waiting",
+  needsKey?.stage !== "failed" && needsKey?.needsPerson === null && needsKey.personTodos.includes("Đặt OPENAI_API_KEY vào .env của repo rồi chạy lại phần gọi embedding thật.") && needsKey.decisions.some((decision) => decision.by === "rescue-worker" && decision.note.startsWith("Leave this to the person merging")),
   `stage=${needsKey?.stage} needsPerson=${needsKey?.needsPerson} todos=${JSON.stringify(needsKey?.personTodos)}`,
 );
 const weakening = task("weakening");

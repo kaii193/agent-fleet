@@ -74,6 +74,7 @@ const diagnosisPrompts: string[] = [];
 const reviewPrompts: Array<{ title: string; text: string }> = [];
 const devRounds = new Map<string, number>();
 const proofFolderReady: boolean[] = [];
+const sameGapRuns: string[] = [];
 const reviewRounds = new Map<string, number>();
 let idCounter = 0;
 const input_events: RunEvent[] = [];
@@ -164,6 +165,14 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const text = instructionsOf(input);
     const role = worktreeName.split("-")[0] ?? "";
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
+    if (role === "dev" && title === "Same goal gap") {
+      sameGapRuns.push(worktreeName);
+      input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
+      input.onEvent({ kind: "assistant-text", text: "Goal set: the check passes" });
+      input.onEvent({ kind: "goal-feedback", text: "[the check passes]: AC2 is not shown: every eval run printed 'signed-in: skipped (EVAL_GOFIND_TOKEN not set)', so the signed-in check never ran." });
+      input.onEvent({ kind: "goal-feedback", text: "[the check passes]: AC2 is not shown. Every eval run in the transcript printed 'signed-in: skipped (EVAL_GOFIND_TOKEN not set)', so the signed-in check never ran and the goal is not met." });
+      return;
+    }
     const resultText = act(role, title, text, worktree);
     input.onEvent({ kind: "session-started", sessionId: `s${worktreeName}`, cwd: worktree, model: "fake" });
     if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: the plan's acceptance criteria" });
@@ -261,7 +270,8 @@ const criteriaTask = await orchestrator.createTask({ ...planned, title: "Plan wr
 const personTask = await orchestrator.createTask({ ...planned, title: "Plan needs a person", acceptance: [ACCEPTANCE] });
 const issueTask = await orchestrator.createTask({ ...draft, title: "Needs an issue", description: "Make the feature real.\nDone when:\n- feature.txt says real", acceptance: [ACCEPTANCE] });
 const partTask = await orchestrator.createTask({ ...draft, title: "Review proves only part", description: "Chat answers greetings.\n\nXong khi:\n- asking hi answers hello\n- asking bye answers goodbye\n\nKiểm tra khi merge:\n- none", acceptance: [ACCEPTANCE] });
-const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, deadEndTask.id, criteriaTask.id, personTask.id, issueTask.id, partTask.id];
+const sameGapTask = await orchestrator.createTask({ ...draft, title: "Same goal gap", description: "x", goal: { condition: "the check passes", rounds: 8 } });
+const ids = [sameGapTask.id, acceptanceTask.id, gateTask.id, stuckTask.id, deadEndTask.id, criteriaTask.id, personTask.id, issueTask.id, partTask.id];
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
@@ -437,6 +447,18 @@ check(
   "a run shows Finished only once its process has exited; a turn that ends while it keeps working says so instead",
   finishedRuns.length > 0 && finishedRuns.every((run) => run.lastActivity === `Finished: ${run.status}`) && turnLabels > 0,
   [...new Set(finishedRuns.map((run) => run.lastActivity))].join(" | "),
+);
+const sameGap = byId(sameGapTask.id);
+const sameGapRun = orchestrator.listRuns().find((run) => run.taskId === sameGapTask.id && run.role === "dev");
+check(
+  "a goal check that names the same gap two rounds in a row stops the loop at once and hands the task to its recovery, not to a person",
+  sameGapRun?.status === "succeeded" && sameGapRun.goalOutcome === "not-met" && (sameGapRun.goalFeedback ?? "").includes("same gap two rounds in a row") && sameGap.diagnosisCount >= 1 && !sameGap.isStoppedByPerson && sameGap.needsPerson === null,
+  `run=${sameGapRun?.status}/${sameGapRun?.goalOutcome} stage=${sameGap.stage} diagnoses=${sameGap.diagnosisCount} stoppedByPerson=${sameGap.isStoppedByPerson}`,
+);
+check(
+  "the developer and QC are told that a difference within an eval's own spread is model noise, not a regression",
+  firstDev?.text.includes("is noise, not a regression; do not chase it") === true && (reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "").includes("is model noise and never a finding"),
+  "",
 );
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {

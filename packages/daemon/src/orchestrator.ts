@@ -69,6 +69,7 @@ import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { PlainSummarizer } from "./plain-summary.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
+import { isSameGoalFeedback } from "./goal-text.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -135,6 +136,7 @@ interface ActiveRun {
   quietUntil: number;
   stopReason: string | null;
   usageLimitResetAt: Date | null;
+  isGoalRepeated?: boolean;
 }
 
 const MAX_QUIET_WAIT_MS = 60 * 60_000;
@@ -1830,7 +1832,9 @@ export class RunOrchestrator {
       this.requireActiveRun(runId).isGoalArmed = true;
     }
     if (event.kind === "goal-feedback") {
+      const previous = this.requireRun(runId).goalFeedback;
       this.updateRun(runId, { ...patch, goalFeedbackCount: this.requireRun(runId).goalFeedbackCount + 1, goalFeedback: event.text });
+      if (isSameGoalFeedback(previous, event.text)) this.endRepeatedGoal(runId, event.text);
       return;
     }
     if (event.kind === "goal-gave-up") {
@@ -1848,6 +1852,17 @@ export class RunOrchestrator {
     if (activity) this.updateRun(runId, patch);
   }
 
+  // Another round on a gap the developer could not close last round only spends money; stop the
+  // loop and let the task's recovery (diagnosis, then the Task Rescue Worker) decide.
+  private endRepeatedGoal(runId: string, feedback: string): void {
+    const active = this.activeRuns.get(runId);
+    if (!active?.handle || active.isStopRequested) return;
+    active.isStopRequested = true;
+    active.isGoalRepeated = true;
+    this.updateRun(runId, { goalOutcome: "not-met", goalFeedback: `${feedback}\nThe goal check named the same gap two rounds in a row, so Agent Fleet stopped the loop instead of trying again.` });
+    active.handle.stop().catch((error: unknown) => this.deps.reportError(`Stopping run ${runId} after a repeated goal check failed`, error));
+  }
+
   private async finishRun(runId: string, exit: ClaudeRunExit): Promise<void> {
     const active = this.requireActiveRun(runId);
     this.activeRuns.delete(runId);
@@ -1859,7 +1874,9 @@ export class RunOrchestrator {
       ? { status: "failed" as const, failureReason: `Claude usage limit reached; agents wait until ${limitResetAt.toLocaleTimeString()}` }
       : active.stopReason
         ? { status: "failed" as const, failureReason: active.stopReason }
-        : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
+        : active.isGoalRepeated
+          ? { status: "succeeded" as const, failureReason: null }
+          : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
     if (limitResetAt) this.updateRun(runId, { usageLimitResetAt: limitResetAt.toISOString() });
     this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), lastActivity: describeRunEnd(outcome.status), finishedAt: this.deps.now().toISOString() });
     await this.persist();

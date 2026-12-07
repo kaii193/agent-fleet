@@ -67,3 +67,24 @@ export function unacceptedScripts(condition: string, acceptance: readonly string
   const scripts = [...new Set([...condition.matchAll(MEASURED_SCRIPT_PATTERN)].map((match) => match[1]?.replace(/\.+$/, "") ?? "").filter(Boolean))];
   return scripts.filter((script) => !acceptance.some((command) => scriptForms(script).some((form) => command.includes(form))));
 }
+
+const FEEDBACK_WORD_PATTERN = /[\p{L}\p{N}_]{3,}/gu;
+const FEEDBACK_WORDS_LENGTH = 400;
+const SAME_FEEDBACK_SIMILARITY = 0.55;
+
+function feedbackWordsOf(feedback: string): Set<string> {
+  const reasonStart = feedback.startsWith("[") ? feedback.indexOf("]: ") : -1;
+  const reason = (reasonStart >= 0 ? feedback.slice(reasonStart + 3) : feedback).slice(0, FEEDBACK_WORDS_LENGTH).toLowerCase();
+  return new Set(reason.match(FEEDBACK_WORD_PATTERN) ?? []);
+}
+
+// The goal checker words the same gap differently each round, so two rounds are "the same" when
+// most of the words of their reasons are shared, not when the texts match.
+export function isSameGoalFeedback(previous: string | null, next: string): boolean {
+  if (!previous) return false;
+  const before = feedbackWordsOf(previous);
+  const after = feedbackWordsOf(next);
+  if (before.size === 0 || after.size === 0) return false;
+  const shared = [...after].filter((word) => before.has(word)).length;
+  return shared / (before.size + after.size - shared) >= SAME_FEEDBACK_SIMILARITY;
+}

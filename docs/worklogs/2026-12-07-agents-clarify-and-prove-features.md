@@ -188,3 +188,23 @@ PASS the planner, the developer and QC are told to prove each criterion with its
 Unit tests 137/137; lint and typecheck clean.
 
 **Follow-up task:** making the evals themselves faster in gf-assistant-server (`--only` and parallel calls with retry on 429) is task 40341864, On hold.
+
+## Follow-up (v0.1.60): stop a goal loop that repeats itself, and ignore model noise
+
+The owner asked "vấn đề là vì sao dài lâu vậy chứ". Counting from the run logs:
+- **0b87908c:** the feature worked early (signed-out 9/10, then 10/10). The goal check then failed 7 rounds in a row on the same gap, "AC2 is not shown: every eval run printed 'signed-in: skipped (EVAL_GOFIND_TOKEN not set)'". Each round re-ran `private_appointment_eval`, and a 49-minute recovery round followed: 66 + 49 minutes and about $11 for something no agent could do without a test account.
+- **279733de:** 15 eval or test runs in its 95-minute dev run, part of it spent chasing a one-question difference (62 vs 63 out of 77) that is model noise. The reviewer then re-ran the same evals (19 minutes).
+
+**Change:**
+- **Repeated gap:** when the goal check names the same gap two rounds in a row, Agent Fleet stops the run. Rounds count as the same when most words of their reasons are shared (`isSameGoalFeedback`, Jaccard ≥ 0.55 on the first 400 characters of the reason). The run settles as goal not met and the task goes to its recovery: a diagnosis, then the Task Rescue Worker. It is never handed to a person.
+- **Person-only work:** the rescuer's person-part verdict now also records a decision ("Leave this to the person merging and list it under Cần người làm; do not try it again: …"). The resumed goal then stops asking for it.
+- **Model noise:** the developer and QC are told that a difference within the spread an eval reports across runs, or of one case in a suite of dozens, is model noise, not a regression.
+
+**Result:**
+- On the real 0b87908c rounds, the repeat rule gives `first, false, true, true, true, true, true`, so it would have stopped after round 3 instead of 7. Two pairs of different gaps give `false, false`.
+- acceptance-check passed 35/35, including:
+  ```
+  PASS a goal check that names the same gap two rounds in a row stops the loop at once and hands the task to its recovery, not to a person — run=succeeded/not-met stage=failed diagnoses=1 stoppedByPerson=false
+  PASS the developer and QC are told that a difference within an eval's own spread is model noise, not a regression
+  ```
+- rescue-check passed 20/20, with "work only a person can do is listed for the person merging, recorded as a decision so the goal stops asking for it". Unit tests 137/137; lint and typecheck clean.

@@ -51,7 +51,7 @@ const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["prs", "PRs"],
   ["workers", "Workers"],
   ["agents", "Agents"],
-  ["team", "Team"],
+  ["workflows", "Workflows"],
 ];
 
 function toAction(notification: DaemonNotification): AppAction {
@@ -697,20 +697,12 @@ export function App() {
                   }
                 }}
               />
-            ) : state.view === "team" ? (
-              <TeamView key={refreshCount} onError={reportError} />
+            ) : state.view === "workflows" ? (
+              <TeamView key={refreshCount} onError={reportError} section="workflows" />
             ) : (
               <>
-                <AgentsView
-                  runs={visibleRuns}
-                  projects={state.projects}
-                  workspaces={state.workspaces}
-                  daemonInfo={state.daemonInfo}
-                  selectedRunId={state.selectedRunId}
-                  now={now}
-                  onSelectRun={selectRun}
-                  onSetMaxConcurrentRuns={setMaxConcurrentRuns}
-                />
+                <TeamView key={`agents-${refreshCount}`} onError={reportError} section="agents" />
+                <AgentsView daemonInfo={state.daemonInfo} onSetMaxConcurrentRuns={setMaxConcurrentRuns} />
                 <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
               </>
             )}

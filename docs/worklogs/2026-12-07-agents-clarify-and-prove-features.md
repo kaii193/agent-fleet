@@ -261,3 +261,22 @@ The owner: "giờ đã có Proof, máy test vậy thì user sẽ test thế nào
 PASS QC writes plain steps a person follows on the deployed app for each criterion, and the pull request shows them after the proof as boxes that never hold the merge — ## Tiêu chí hoàn thành | ## Cách người dùng kiểm thử | ## Cần người làm | …
 ```
 Unit tests 137/137; lint and typecheck clean.
+
+## Follow-up (v0.1.64): Agents and Workflows tabs
+
+The owner asked how the Agents tab differs from Runs, then said "Nên gộp lại chứ" and "Tách Workflow với Agents ở Tab Teams ra mới đúng". Before this change:
+- the Agents tab showed the agent setup plus a flat list of individual runs, which repeated the Runs tab;
+- the Team tab mixed workflows, agents, shared skills and GitHub issue sources.
+
+**Change:**
+- **Agents:** the agent cards by role (Plans, Develops, Reviews), "Skills every agent uses", the agent setup (model, tools, limits, parallel slots) and storage. The duplicate run list is gone; runs stay in the Runs tab.
+- **Workflows:** "How tasks flow" and "GitHub issues".
+- The Team tab is gone.
+
+**Result:** the built app, rendered over CDP against an isolated daemon:
+```
+tabs: ["tab-fleet:Runs","tab-tasks:Tasks","tab-prs:PRs","tab-workers:Workers","tab-agents:Agents","tab-workflows:Workflows"]
+agents headings: ["Plans","Develops (one per repository)","Reviews","Skills every agent uses","Agent setup","Storage"]
+workflows headings: ["How tasks flow","GitHub issues"]
+```
+Lint and typecheck clean. `scripts/e2e/run-e2e.mjs` still clicks `tab-agents`, which still exists; that suite already failed on master in phase basic before this change.

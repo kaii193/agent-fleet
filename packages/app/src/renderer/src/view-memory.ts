@@ -2,7 +2,7 @@ import type { BoardFilter, BoardView } from "./app-state";
 
 const VIEW_KEY = "agent-fleet.view";
 const FILTER_KEY = "agent-fleet.filter";
-const VIEWS: readonly BoardView[] = ["fleet", "tasks", "prs", "workers", "agents", "team"];
+const VIEWS: readonly BoardView[] = ["fleet", "tasks", "prs", "workers", "agents", "workflows"];
 
 function readItem(key: string): string | null {
   try {

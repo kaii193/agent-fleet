@@ -26,6 +26,7 @@ function shortCommand(command: string): string {
 
 interface TeamViewProps {
   onError: (error: unknown) => void;
+  section: "agents" | "workflows";
 }
 
 interface Team {
@@ -94,7 +95,7 @@ function Chips({ items, className = "chip" }: { items: readonly string[]; classN
   );
 }
 
-export function TeamView({ onError }: TeamViewProps) {
+export function TeamView({ onError, section }: TeamViewProps) {
   const [team, setTeam] = useState<Team | null>(null);
   const [editor, setEditor] = useState<Editor>(null);
   const closeEditor = useCallback(() => setEditor(null), []);
@@ -129,6 +130,7 @@ export function TeamView({ onError }: TeamViewProps) {
   return (
     <div className="team">
       <TeamFileBar status={team.teamFile} onSetPath={(path) => submit(() => callDaemon("setTeamFile", { path }))} />
+      {section === "workflows" && (
       <TeamSection
         title="How tasks flow"
         addLabel="New workflow"
@@ -165,8 +167,9 @@ export function TeamView({ onError }: TeamViewProps) {
           </button>
         ))}
       </TeamSection>
+      )}
 
-      {ROLE_ORDER.map((role) => {
+      {section === "agents" && ROLE_ORDER.map((role) => {
         const agents = team.agents.filter((agent) => agent.role === role);
         if (agents.length === 0) return null;
         return (
@@ -202,6 +205,7 @@ export function TeamView({ onError }: TeamViewProps) {
         );
       })}
 
+      {section === "agents" && (
       <TeamSection title="Skills every agent uses">
         {team.workspaces.map((workspace) => (
           <button
@@ -220,7 +224,9 @@ export function TeamView({ onError }: TeamViewProps) {
           </button>
         ))}
       </TeamSection>
+      )}
 
+      {section === "workflows" && (
       <TeamSection title="GitHub issues">
         {team.projects.map((project) => {
           const source = team.issueSources.find((candidate) => candidate.projectId === project.id);
@@ -239,6 +245,7 @@ export function TeamView({ onError }: TeamViewProps) {
           );
         })}
       </TeamSection>
+      )}
 
       {editor?.kind === "issue-source" && (
         <Modal title={`GitHub issues for ${editor.project.name}`} onClose={closeEditor}>

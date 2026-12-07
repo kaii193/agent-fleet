@@ -12,13 +12,14 @@ const SETTLE_MS = 60_000;
 const STATE_VERSION = 4;
 const MAX_GOAL_GROWTH = 300;
 
-export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "person-part" | "leave";
+export type RescueVerdict = "rewrite-proof" | "fix-command" | "decide" | "retry" | "person-part" | "leave";
 
 export interface RescueDecision {
   verdict: RescueVerdict;
   reason: string;
   goal: string | null;
   decision: string | null;
+  acceptance?: string[] | null;
   isRefused?: boolean;
 }
 
@@ -31,6 +32,7 @@ export interface RescueContext {
   diagnosis: string | null;
   review: string | null;
   developerCommands: string[];
+  acceptance: string[];
   attempt: number;
   handedToPerson: string | null;
   decisions: string[];
@@ -50,6 +52,7 @@ export interface TaskRescuerHost {
   taskGuideOf(projectId: string): Promise<string | null>;
   developerLogOf(taskId: string): Promise<string>;
   rewriteGoal(taskId: string, condition: string): Promise<void>;
+  rewriteAcceptance(taskId: string, commands: readonly string[]): Promise<void>;
   addDecision(taskId: string, note: string, reason: string): Promise<void>;
   resume(taskId: string): Promise<void>;
   landUnfinished(taskId: string, reason: string): Promise<boolean>;
@@ -173,6 +176,7 @@ export class TaskRescuer {
         diagnosis: documents.diagnosis?.content ?? null,
         review: documents.review?.content ?? null,
         developerCommands: this.host.developerCommandsOf(task.homeProjectId),
+        acceptance: task.acceptance,
         attempt: previous.count + 1,
         handedToPerson: task.needsPerson,
         decisions: task.decisions.map((decision) => decision.note),
@@ -197,6 +201,12 @@ export class TaskRescuer {
 
   private guard(task: Task, decision: RescueDecision): RescueDecision {
     if (decision.verdict === "decide") return this.guardDecision(task, decision);
+    if (decision.verdict === "fix-command") {
+      const commands = (decision.acceptance ?? []).map((command) => command.trim()).filter(Boolean);
+      if (commands.length === 0) return refuse(`Worker muốn sửa lệnh nghiệm thu nhưng không đưa lệnh mới: ${decision.reason}`);
+      if (commands.length > task.acceptance.length + 1) return refuse(`Worker thêm quá nhiều lệnh nghiệm thu mới, tức là thêm yêu cầu, nên worker không tự sửa: ${decision.reason}`);
+      return { ...decision, acceptance: commands };
+    }
     if (decision.verdict !== "rewrite-proof") return decision;
     if (!task.goal || !decision.goal?.trim()) return refuse(`Worker muốn sửa cách chứng minh nhưng không đưa ra goal mới: ${decision.reason}`);
     if (!keepsEveryThreshold(task.goal.condition, decision.goal)) return refuse(`Goal mới làm mất một ngưỡng hoặc con số của goal cũ, nên worker không tự sửa. Lý do worker muốn sửa: ${decision.reason}`);
@@ -243,6 +253,14 @@ export class TaskRescuer {
         await this.host.resume(task.id);
       }
       this.record({ kind: "task-decided", subject, detail: `${would}${isActing ? "Listed for the person merging and resumed the rest" : "list for the person merging and resume the rest"}: ${decision.reason}\nFor the person: ${todo}` });
+      return;
+    }
+    if (decision.verdict === "fix-command" && decision.acceptance) {
+      if (isActing) {
+        await this.host.rewriteAcceptance(task.id, decision.acceptance);
+        await this.host.resume(task.id);
+      }
+      this.record({ kind: "task-rescued", subject, detail: `${would}${isActing ? "Replaced the broken acceptance command and resumed" : "replace the broken acceptance command and resume"}: ${decision.reason}\nCommands: ${decision.acceptance.join(" | ")}` });
       return;
     }
     if (decision.verdict === "rewrite-proof" && decision.goal) {

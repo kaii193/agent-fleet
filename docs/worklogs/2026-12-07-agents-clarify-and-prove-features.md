@@ -299,3 +299,19 @@ Two problems:
 PASS parallel reviews start up to the worker's own number at once, even with a single task slot: worker runs never use the task pool — running at once=3, started=3, task slots=1
 ```
 Against the old scheduler: `FAIL … running at once=1, started=3, task slots=1`. acceptance-check 38/38, rescue-check 20/20, unit tests 137/137, lint and typecheck clean.
+
+## Follow-up (v0.1.66): close fix tasks whose pull request is gone; let the rescuer replace a broken acceptance command
+
+Two stuck tasks the owner showed:
+- **30e0e2e6 "Resolve conflicts of PR #1436 with main":** I restarted it although mvp#1436 had already merged at 10:13. Once stopped, its summary told the owner to "check the PR and run the conflict fix again".
+- **c5edcc35 "Chat parses answer widget v2 events with a zod schema":** its acceptance command `pnpm nx test go-find-web --testPathPatterns=answer-widgets` fails for any code, because vitest 4.1.9 rejects the flag with a CACError. QC passed all five criteria, and `--run answer-widgets` gives 12/12. The rescuer could only list it for a person.
+
+**Change:**
+- **Sweep:** a task fixing a pull request (`fixesPullRequest`) whose pull request is merged or closed is stopped if it is running, then closed as rejected with the reason "Không cần làm nữa: pull request … đã merge/đóng, nên không còn gì để sửa trên nó". It is never retried, rescued or handed to a person.
+- **Rescuer:** a new `fix-command` verdict replaces an acceptance command that can never pass (unknown flag, typo, missing script, usage error) with one that checks the same thing. The task's acceptance commands are now in the rescuer's context. It may not add more than one command, and a failing test is not a broken command.
+- c5edcc35's command was replaced by hand with `pnpm nx test go-find-web --run answer-widgets`, and the task resumed at review. Root cause, not fixed here: the gf-fleet-task skill's example uses `--testPathPatterns` for mvp.
+
+**Result:**
+- sweep-check: `PASS a task fixing a pull request that is already merged is closed by the sweep with that reason, while one whose pull request is still open is left alone — merged=rejected (Không cần làm nữa: …) open=on-hold`.
+- rescue-check 21/21, including `PASS an acceptance command that can never pass (an unknown flag) is replaced by the rescuer with one that checks the same thing, and the task resumes`.
+- acceptance-check 38/38, pr-review-check 33/33, unit tests 137/137, lint and typecheck clean.

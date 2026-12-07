@@ -13,6 +13,7 @@ import type {
   WorkerSettings,
   SweepPullRequest,
   SweepReport,
+  SweepTaskNote,
   SweepStoppedRun,
   IssueSource,
   RepositorySettings,
@@ -48,7 +49,7 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
-import { LandingError, type LandingGit } from "./task-landing.ts";
+import { LandingError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
@@ -365,6 +366,7 @@ export class RunOrchestrator {
       taskGuideOf: (projectId) => readTaskGuide(this.requireProject(projectId).repoPath),
       developerLogOf: (taskId) => this.developerLogOf(taskId),
       rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
+      rewriteAcceptance: (taskId, commands) => this.taskCoordinator.rewriteStoppedAcceptance(taskId, commands),
       addDecision: (taskId, note, reason) => this.taskCoordinator.addDecision(taskId, "rescue-worker", note, reason),
       resume: async (taskId) => {
         await this.startTasks([taskId]);
@@ -1283,10 +1285,32 @@ export class RunOrchestrator {
     return this.sweepInFlight;
   }
 
+  private async closeFixTasksOfSettledPullRequests(errors: string[]): Promise<SweepTaskNote[]> {
+    const closed: SweepTaskNote[] = [];
+    for (const task of this.taskCoordinator.fixTasksToCheck()) {
+      const url = task.fixesPullRequest?.url ?? "";
+      let state: PullRequestState;
+      try {
+        state = await this.deps.landingGit.pullRequestState(this.requireProject(task.homeProjectId).repoPath, url);
+      } catch (error) {
+        errors.push(`Checking ${url} for task ${shortId(task.id)} failed: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      if (state === "OPEN") continue;
+      const isWorking = this.listRuns().some((run) => run.taskId === task.id && (run.status === "queued" || run.status === "running"));
+      if (isWorking) await this.stopTasks([task.id]);
+      const reason = `Không cần làm nữa: pull request ${url} đã ${state === "MERGED" ? "merge" : "đóng"}, nên không còn gì để sửa trên nó.`;
+      await this.taskCoordinator.closeAsObsolete(task.id, reason);
+      closed.push({ taskId: task.id, title: task.title, note: reason });
+    }
+    return closed;
+  }
+
   private async sweep(): Promise<SweepReport> {
     const errors: string[] = [];
     const stoppedRuns = await this.stopStuckRuns(errors);
-    const retriedTasks = await this.taskCoordinator.retryFailedTasks();
+    const closedTasks = await this.closeFixTasksOfSettledPullRequests(errors);
+    const retriedTasks = [...closedTasks, ...(await this.taskCoordinator.retryFailedTasks())];
     const stalePullRequests = await this.findStalePullRequests(errors);
     const now = this.deps.now();
     const tasks = this.taskCoordinator.listTasks();

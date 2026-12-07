@@ -44,6 +44,8 @@ const seededTasks = [
   seedTask("old-pr", "PR open 30 hours", { stage: "done", landings: [openLanding("https://fake.invalid/pr/1")] }),
   seedTask("red-pr", "PR with failing CI", { stage: "done", landings: [openLanding("https://fake.invalid/pr/2")] }),
   seedTask("ok-pr", "PR young and pending", { stage: "done", landings: [openLanding("https://fake.invalid/pr/3")] }),
+  seedTask("fix-merged", "Resolve conflicts of PR #7 with main", { stage: "failed", steps: [{ role: "dev", agentId: "a", waitForApproval: false }], isRetryable: false, failureReason: "The dev run was stopped", fixesPullRequest: { url: "https://fake.invalid/pr/7", branch: "feat/seven", mergeBase: "main" } }),
+  seedTask("fix-open", "Fix CI of PR #8", { stage: "on-hold", isHeld: true, fixesPullRequest: { url: "https://fake.invalid/pr/8", branch: "feat/eight", mergeBase: null } }),
 ];
 
 const stopsByRun: string[] = [];
@@ -98,7 +100,7 @@ const deps: OrchestratorDependencies = {
     createPullRequest: async () => "https://fake.invalid/pr/9",
     createIssue: async () => 101,
     enableAutoMerge: async () => undefined,
-    pullRequestState: async () => "OPEN",
+    pullRequestState: async (_repoPath, prUrl) => (prUrl.endsWith("/pr/7") ? "MERGED" : "OPEN"),
     ensureRemoteBranch: async () => undefined,
     mergeIntoBranch: async () => undefined,
     mergeForResolution: async () => [],
@@ -168,6 +170,10 @@ await sweep("sweep 3 (same minute: too soon to retry)");
 nowMs += 15 * MS_PER_MINUTE;
 const fourthSweep = await sweep("sweep 4 (+15 min: retry the hung task)");
 const waitingStoppedAt40 = fourthSweep.stoppedRuns.some((run) => run.taskId === waiting.id);
+const fixMerged = taskById("fix-merged");
+const fixOpen = taskById("fix-open");
+const isObsoleteClosed = fixMerged?.stage === "rejected" && (fixMerged.failureSummary ?? "").includes("đã merge") && fixOpen?.stage === "on-hold";
+log(`${isObsoleteClosed ? "PASS" : "FAIL"} a task fixing a pull request that is already merged is closed by the sweep with that reason, while one whose pull request is still open is left alone — merged=${fixMerged?.stage} (${fixMerged?.failureSummary}) open=${fixOpen?.stage}`);
 log(`${waitingKeptAt25 && waitingStoppedAt40 ? "PASS" : "FAIL"} a run that scheduled a wake-up in 25 minutes is not stopped at 25 minutes idle, and is stopped once the wake-up time and its grace have passed — kept at 25=${waitingKeptAt25} stopped at 40=${waitingStoppedAt40}`);
 log(`after retry: hung run active again=${Boolean(activeRunOf(hung.id))}`);
 nowMs += 25 * MS_PER_MINUTE;
@@ -176,4 +182,4 @@ await sweep("sweep 5 (+25 min, hung again)");
 const files = readdirSync(reportsDir);
 log(`report files: ${files.length}`);
 console.log(readFileSync(join(reportsDir, files.sort()[1] ?? ""), "utf8"));
-process.exit(waitingKeptAt25 && waitingStoppedAt40 ? 0 : 1);
+process.exit(waitingKeptAt25 && waitingStoppedAt40 && isObsoleteClosed ? 0 : 1);

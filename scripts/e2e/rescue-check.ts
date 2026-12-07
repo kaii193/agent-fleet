@@ -49,6 +49,7 @@ const seeded = [
   stoppedTask("asks-git", "Rewrite asks for git", {}),
   stoppedTask("forgets", "Forgets to shorten the first time", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
   stoppedTask("long-conflict", "Long goal that contradicts itself", { failureKind: "spec", goal: { condition: `Unit tests you write pass: the block stays at most 500 tokens and the aside line is lowest priority. ${"Keep every line of the block as it is. ".repeat(85)}`, rounds: 4 } }),
+  stoppedTask("broken-command", "Acceptance command uses an unknown flag", { acceptance: ["pnpm nx test go-find-web --testPathPatterns=answer-widgets"], failureReason: "The same checks failed 3 rounds in a row: CACError: Unknown option `--testPathPatterns`" }),
   stoppedTask("too-long", "Goal too long for goal", { isStoppedByPerson: true, goal: { condition: `Unit tests you write pass. ${"Keep every line of the block as it is. ".repeat(95)}`, rounds: 4 } }),
 ];
 mkdirSync(work, { recursive: true });
@@ -71,13 +72,16 @@ const decisions: Record<string, RescueDecision> = {
   "Long goal that contradicts itself": { verdict: "decide", reason: "Chọn (a) và rút gọn goal.", goal: "Unit tests you write pass: the block stays at most 500 tokens, the anchor is never cut, the aside line follows the anchor", decision: "Put the aside line right after the anchor; next steps are cut first." },
   "Rewrite adds requirements": { verdict: "rewrite-proof", reason: "Thêm việc.", goal: `Unit tests you write pass and coverage is at least 90%. ${"Also refactor the parser and add a cache. ".repeat(9)}`, decision: null },
   "Rewrite asks for git": { verdict: "rewrite-proof", reason: "Dùng git.", goal: "Unit tests you write pass and coverage is at least 90%; `git diff` shows only src/", decision: null },
+  "Acceptance command uses an unknown flag": { verdict: "fix-command", reason: "vitest 4 không hiểu --testPathPatterns.", goal: null, decision: null, acceptance: ["pnpm nx test go-find-web --run answer-widgets"] },
   "Rewrite would be too long": { verdict: "rewrite-proof", reason: "Viết lại.", goal: `Unit tests you write pass and coverage is at least 90%. ${"Quote the summary line. ".repeat(160)}`, decision: null },
 };
 const runPrompts: string[] = [];
 const feedbacks: string[] = [];
 const developerLogs: Array<string | null> = [];
+const rescueContexts: RescueContext[] = [];
 async function rescueTask(context: RescueContext): Promise<RescueDecision> {
   asked.push(context.title);
+  rescueContexts.push(context);
   developerLogs.push(context.developerLog);
   if (context.title === "Forgets to shorten the first time") {
     feedbacks.push(context.feedback ?? "");
@@ -202,6 +206,12 @@ check(
   "a rewrite that grows the goal by more than 300 characters, or asks for git, is refused, logged with why, and the goal kept",
   addsRequirements?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && asksGit?.goal?.condition === "pnpm test exits 0 and coverage is at least 90%" && refusedDetail("adds-req").includes("thêm yêu cầu") && refusedDetail("asks-git").includes("git command") && refusedDetail("asks-git").includes("refused"),
   `${refusedDetail("adds-req").slice(0, 100)} | ${refusedDetail("asks-git").slice(0, 100)}`,
+);
+const brokenCommand = task("broken-command");
+check(
+  "an acceptance command that can never pass (an unknown flag) is replaced by the rescuer with one that checks the same thing, and the task resumes",
+  JSON.stringify(brokenCommand?.acceptance) === JSON.stringify(["pnpm nx test go-find-web --run answer-widgets"]) && brokenCommand?.stage !== "failed" && brokenCommand?.verification === null && rescueContexts.some((context) => context.title === "Acceptance command uses an unknown flag" && context.acceptance.includes("pnpm nx test go-find-web --testPathPatterns=answer-widgets")),
+  `stage=${brokenCommand?.stage} acceptance=${JSON.stringify(brokenCommand?.acceptance)}`,
 );
 const kinds = activity.map((entry) => `${entry.kind}:${entry.pullRequest?.slice(0, 8) ?? "-"}`);
 check(

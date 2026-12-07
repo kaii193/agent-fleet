@@ -1646,6 +1646,14 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  async rewriteStoppedAcceptance(taskId: string, commands: readonly string[]): Promise<void> {
+    this.requireStage(taskId, "failed");
+    const acceptance = commands.map((command) => command.trim()).filter(Boolean);
+    if (acceptance.length === 0 || acceptance.length > MAX_ACCEPTANCE_COMMANDS || acceptance.some((command) => command.length > MAX_ACCEPTANCE_COMMAND_LENGTH)) throw new TaskError("The replacement acceptance commands are empty, too many or too long");
+    this.update(taskId, { acceptance, verification: null });
+    await this.host.persist();
+  }
+
   async addDecision(taskId: string, by: TaskDecision["by"], note: string, reason: string | null): Promise<void> {
     const task = this.requireStage(taskId, "failed");
     const trimmed = note.trim();
@@ -1665,6 +1673,21 @@ export class TaskCoordinator {
     if (length <= GOAL_CONDITION_LIMIT) return false;
     this.stopForAutomaticFix(taskId, `The goal is too long for /goal: ${length} characters with agent-fleet's evidence rules and the decisions, and /goal accepts at most ${GOAL_CONDITION_LIMIT}. Shorten the goal by at least ${length - GOAL_CONDITION_LIMIT} characters, keeping every criterion and threshold.`, "spec");
     return true;
+  }
+
+  // A task that fixes a pull request (conflicts, CI, a reopen) has nothing left to do once that
+  // pull request is merged or closed; it is closed with that reason instead of being retried,
+  // rescued or handed to a person.
+  fixTasksToCheck(): Task[] {
+    return this.listTasks().filter((task) => task.fixesPullRequest?.url && !task.archivedAt && task.stage !== "done" && task.stage !== "rejected");
+  }
+
+  async closeAsObsolete(taskId: string, reason: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    this.update(taskId, { stage: "rejected", failureReason: reason, failureSummary: reason, failureKind: null, isRetryable: false, recovery: null, needsPerson: null, checkRunId: null, isChecking: false });
+    for (const runId of task.devRunIds) await this.host.removeRunWorktree(runId);
+    await this.removeHelperWorktrees(taskId);
+    await this.host.persist();
   }
 
   async addPersonTodo(taskId: string, todo: string): Promise<void> {

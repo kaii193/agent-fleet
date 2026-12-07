@@ -1,6 +1,8 @@
 const CRITERIA_HEADING_PATTERN = /^\s*(?:#+\s*)?\**\s*(?:done when|xong khi|acceptance criteria)\s*:?\s*\**\s*$/i;
 const CRITERION_ITEM_PATTERN = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/;
-const PROOF_SECTION_PATTERN = /^##\s*(?:Tiêu chí hoàn thành|Acceptance criteria)\s*$([\s\S]*?)(?=^#{1,2}\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
+const PROOF_HEADING_PATTERN = /^##\s*(?:Tiêu chí hoàn thành|Acceptance criteria)\s*$/i;
+const SECTION_END_PATTERN = /^(?:#{1,2}\s|Summary:|\**Verdict:)/i;
+const FENCE_PATTERN = /^\s*(?:```|~~~)/;
 const CRITERION_HEADING_PATTERN = /^###\s*(?:\d+\.\s*)?(.+?)\s*$/;
 const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Cần người làm|Kiểm tay)(?![\p{L}])/iu;
 const IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
@@ -9,7 +11,7 @@ const LOCAL_IMAGE_PATH_PATTERN = /^(?:qc|proof)\/[\w./-]+\.(?:png|jpe?g|webp|gif
 export const PROOF_SECTION_HEADING = "## Tiêu chí hoàn thành";
 export const PERSON_TODO_HEADING = "## Cần người làm";
 export const USER_TEST_HEADING = "## Cách người dùng kiểm thử";
-const USER_TEST_SECTION_PATTERN = /^##\s*Cách người dùng kiểm thử\s*$([\s\S]*?)(?=^#{1,2}\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
+const USER_TEST_HEADING_PATTERN = /^##\s*Cách người dùng kiểm thử\s*$/i;
 
 export type CriterionResult = "met" | "not-met" | "manual";
 
@@ -35,9 +37,31 @@ export function criteriaOf(description: string): string[] {
   return criteria;
 }
 
+// A report's sections hold copied program output in code fences, and that output can contain
+// lines that look like headings ("## Gia hạn bị từ chối"); only lines outside a fence start or end
+// a section.
+export function sectionOf(text: string, heading: RegExp): string | null {
+  const lines: string[] = [];
+  let isInside = false;
+  let isFenced = false;
+  for (const line of text.split(/\r?\n/)) {
+    const isFenceLine = FENCE_PATTERN.test(line);
+    if (!isFenced && !isFenceLine) {
+      if (!isInside && heading.test(line)) {
+        isInside = true;
+        continue;
+      }
+      if (isInside && SECTION_END_PATTERN.test(line)) break;
+    }
+    if (isFenceLine) isFenced = !isFenced;
+    if (isInside) lines.push(line);
+  }
+  const section = lines.join("\n").trim();
+  return isInside && section ? section : null;
+}
+
 export function acceptanceProofOf(review: string): string | null {
-  const section = PROOF_SECTION_PATTERN.exec(review)?.[1]?.trim();
-  return section ? section : null;
+  return sectionOf(review, PROOF_HEADING_PATTERN);
 }
 
 function resultOf(word: string): CriterionResult {
@@ -50,7 +74,13 @@ function resultOf(word: string): CriterionResult {
 export function criterionProofsOf(section: string): CriterionProof[] {
   const proofs: CriterionProof[] = [];
   let criterion = "";
+  let isFenced = false;
   for (const line of section.split(/\r?\n/)) {
+    if (FENCE_PATTERN.test(line)) {
+      isFenced = !isFenced;
+      continue;
+    }
+    if (isFenced) continue;
     const heading = CRITERION_HEADING_PATTERN.exec(line)?.[1];
     if (heading) {
       criterion = heading;
@@ -94,6 +124,5 @@ export function withoutLocalImages(markdown: string, note: string): string {
 // The steps a person follows on the deployed app to see each criterion for themselves, written by
 // QC after it tested the feature; they come after the machine's proof and never hold a merge.
 export function userTestOf(review: string): string | null {
-  const section = USER_TEST_SECTION_PATTERN.exec(review)?.[1]?.trim();
-  return section ? section : null;
+  return sectionOf(review, USER_TEST_HEADING_PATTERN);
 }

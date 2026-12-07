@@ -6,7 +6,7 @@ import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, manualChecksDoneOf, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
 import { personTodosOf, planCriteriaOf, planDecisionsOf } from "../../packages/daemon/src/task-coordinator.ts";
-import { criteriaOf, localImagesOf } from "../../packages/shared/src/acceptance-proof.ts";
+import { criteriaOf, localImagesOf, proofGapOf } from "../../packages/shared/src/acceptance-proof.ts";
 import { lastMatchingIn } from "../../packages/daemon/src/json-block.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { resolveTeamFile } from "../../packages/daemon/src/team-file.ts";
@@ -534,6 +534,34 @@ check(
   "a conflict merge prepared for an agent leaves the markers in the files but nothing unmerged in git, since agents cannot run git to mark it resolved",
   JSON.stringify(conflictedFiles) === JSON.stringify(["shared.txt"]) && unmerged === "" && readFileSync(join(conflictWork, "shared.txt"), "utf8").includes("<<<<<<<") && git(conflictWork, "rev-parse", "-q", "--verify", "MERGE_HEAD") !== "",
   `conflicted=${JSON.stringify(conflictedFiles)} unmerged=${JSON.stringify(unmerged)}`,
+);
+const fencedReview = [
+  "## Tiêu chí hoàn thành",
+  "",
+  "### 1. Hỏi gia hạn",
+  "",
+  "**Kết quả:** Đạt",
+  "",
+  "**Bằng chứng:**",
+  "",
+  "```",
+  "## Gia hạn bị từ chối",
+  "### not a criterion",
+  "```",
+  "",
+  "### 2. Hỏi trả phòng",
+  "",
+  "**Kết quả:** Đạt",
+  "",
+  "## Cần người làm",
+  "- None",
+  "",
+  "Verdict: clear",
+].join("\n");
+check(
+  "a heading-like line inside copied program output (a code fence) does not cut the proof section, so every criterion after it is still counted",
+  proofGapOf(fencedReview, ["Hỏi gia hạn", "Hỏi trả phòng"]) === null,
+  String(proofGapOf(fencedReview, ["Hỏi gia hạn", "Hỏi trả phòng"])),
 );
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {

@@ -373,3 +373,16 @@ PASS a conflict merge prepared for an agent leaves the markers in the files but 
 recovery-check 25/25, pr-review-check 33/33, unit tests 137/137, lint and typecheck clean.
 
 b075c952 was prepared before this change. Its code is right, so "Pass → Done" lets Agent Fleet commit the merge and push it to the pull request.
+
+## Follow-up (v0.1.70): sections ignore heading-like lines inside code fences
+
+While reviewing the current tasks: b075c952's QC review was clear with 4/4 criteria met, but Agent Fleet counted 3/4 and forced it to blocking. The evidence for criterion 3 was program output in a ``` fence that contained `## Gia hạn bị từ chối`. `PROOF_SECTION_PATTERN` ended the section at any `^#{1,2}\s` line, fenced or not.
+
+**Change:**
+- A fence-aware `sectionOf` (shared) reads `## Tiêu chí hoàn thành`, `## Cách người dùng kiểm thử` and `## Cần người làm`. Only lines outside ``` or ~~~ fences start or end a section.
+- `criterionProofsOf` also skips fenced lines, so a `###` inside output is not a criterion.
+
+**Result:**
+- acceptance-check passed 40/40, including `PASS a heading-like line inside copied program output (a code fence) does not cut the proof section, so every criterion after it is still counted — null`.
+- On b075c952's real review.md: `proofs read: [… → met, … → met, … → met, … → met]`, gap `null`, verdict `clear`.
+- Unit tests 137/137; lint and typecheck clean.

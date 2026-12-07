@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -120,7 +120,7 @@ const DEVELOPER_LOG_FILE = "developer-log.md";
 const CHECK_TIME_LIMIT = "15 minutes";
 const PLAN_DECISIONS_PATTERN = /^##\s*Decisions\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
 const PLAN_CRITERIA_PATTERN = /^##\s*Tiêu chí\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im;
-const PERSON_TODO_PATTERN = /^##\s*Cần người làm\s*$([\s\S]*?)(?=^#{1,2}\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
+const PERSON_TODO_HEADING_PATTERN = /^##\s*Cần người làm\s*$/i;
 const PROOF_DIRECTORY = "proof";
 const QC_DIRECTORY = "qc";
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -342,7 +342,7 @@ export function planCriteriaOf(plan: string): string[] {
 }
 
 export function personTodosOf(text: string): string[] {
-  return sectionItems(text, PERSON_TODO_PATTERN);
+  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
 }
 
 function withTodos(existing: readonly string[], added: readonly string[]): string[] {

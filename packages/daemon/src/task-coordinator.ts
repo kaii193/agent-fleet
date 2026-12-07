@@ -160,6 +160,7 @@ const FAILURE_RULES = [
   "- spec: the task asks for something contradictory, impossible or undecidable from the code. Name the conflicting requirements.",
 ].join("\n");
 const DEFAULT_GOAL_ROUNDS = 8;
+const STOPPED_BY_PERSON_SUMMARY = "Bạn đã dừng task này; không có lỗi nào. Bấm Resume để chạy tiếp từ bước đang dừng (các bước trước giữ nguyên), Pass → Done để mở pull request với phần đã làm, hoặc Delete task nếu không cần nữa.";
 const MAX_AUTOMATIC_RETRIES = 3;
 const RETRY_DELAY_MS = 15 * 60 * 1000;
 const PERSON_ONLY_RETRIES = 1;
@@ -1635,8 +1636,10 @@ export class TaskCoordinator {
     return join(this.tasksRoot, taskId);
   }
 
+  // A person's stop is not a failure, so it gets a fixed, true sentence instead of a model's
+  // summary, which used to read like an error the owner had to investigate.
   private stopByPerson(taskId: string, reason: string): void {
-    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false, failureSummary: null, isStoppedByPerson: true });
+    this.update(taskId, { stage: "failed", failureReason: reason, isRetryable: false, failureSummary: STOPPED_BY_PERSON_SUMMARY, isStoppedByPerson: true });
   }
 
   async rewriteStoppedGoal(taskId: string, condition: string): Promise<void> {

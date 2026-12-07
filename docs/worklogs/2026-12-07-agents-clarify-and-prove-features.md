@@ -315,3 +315,19 @@ Two stuck tasks the owner showed:
 - sweep-check: `PASS a task fixing a pull request that is already merged is closed by the sweep with that reason, while one whose pull request is still open is left alone — merged=rejected (Không cần làm nữa: …) open=on-hold`.
 - rescue-check 21/21, including `PASS an acceptance command that can never pass (an unknown flag) is replaced by the rescuer with one that checks the same thing, and the task resumes`.
 - acceptance-check 38/38, pr-review-check 33/33, unit tests 137/137, lint and typecheck clean.
+
+## Follow-up (v0.1.67): a person's stop reads as a stop, not an error
+
+The owner: "còn cái stop có vấn đề kìa". A task the owner stopped got a model-written summary: "Lượt chạy phát triển … đã bị dừng giữa chừng … bạn cần kiểm tra lại PR và chạy lại việc giải xung đột…". It read like an error to investigate.
+
+**Change:** `stopByPerson` sets a fixed summary and no longer asks the model: "Bạn đã dừng task này; không có lỗi nào. Bấm Resume để chạy tiếp từ bước đang dừng (các bước trước giữ nguyên), Pass → Done để mở pull request với phần đã làm, hoặc Delete task nếu không cần nữa."
+
+Also, the first sweep after v0.1.66 (run by hand) closed 30e0e2e6:
+```
+closed/retried: ["Resolve conflicts of PR #1436 with main: Không cần làm nữa: pull request https://github.com/Go-Find-VN/mvp/pull/1436 đã merge, nên không còn gì để sửa trên nó."]
+30e0e2e6: rejected
+```
+
+**Result:**
+- sweep-check: `PASS a task a person stopped says so plainly, with what Resume, Pass and Delete do, instead of a model's summary that reads like an error`.
+- recovery-check 25/25, acceptance-check 38/38, restart-resume-check exit 0, unit tests 137/137, lint and typecheck clean.

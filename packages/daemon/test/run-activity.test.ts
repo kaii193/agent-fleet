@@ -45,6 +45,6 @@ describe("describeRunActivity", () => {
   it("marks the end of the run", () => {
     const result = { kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 2, totalCostUsd: 0.1, resultText: "" } as const;
 
-    expect(describeRunActivity(result)).toBe("Finished: success");
+    expect(describeRunActivity(result)).toBe("Turn ended (success); still running: waiting for its background command or the next goal check");
   });
 });

@@ -19,7 +19,7 @@ export function describeRunEvent(event: RunEvent): string {
     case "permission-denied":
       return `⛔ ${event.toolName} denied: ${event.reason}`;
     case "result":
-      return `Finished: ${event.subtype} after ${event.numTurns} turns, ${formatCost(event.totalCostUsd)}`;
+      return `Turn ended: ${event.subtype} after ${event.numTurns} turns, ${formatCost(event.totalCostUsd)} so far. The run goes on while a background command or the goal check runs.`;
     case "goal-feedback":
       return `🎯 Goal not met yet: ${event.text}`;
     case "goal-gave-up":

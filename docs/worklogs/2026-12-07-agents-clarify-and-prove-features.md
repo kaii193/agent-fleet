@@ -154,3 +154,20 @@ PASS test accounts named in the team file reach the planner, the developer and Q
 pr-review-check 33/33, team-file-check exit 0, lint and typecheck clean, unit tests 137/137.
 
 **Not proven yet:** that an agent finds go-find-api's sign-in endpoint and gets a token with these accounts. That needs `GOFIND_API_URL` in `.env` to point at the environment where the accounts exist, which the owner has not confirmed.
+
+## Follow-up (v0.1.58): a run says Finished only when it has finished
+
+The owner asked "sao task này hoài chưa xong" while the card showed "81 min · Finished: success", and then: "nếu đang làm phải show ra đúng trạng thái".
+
+The cause: a Claude Code `result` event ends one turn, not the run. When the agent waits on a background command or the goal check, Claude Code wakes the same session again. Agent Fleet showed every `result` as "Finished: success".
+
+**Change:**
+- A `result` now shows as "Turn ended (success); still running: waiting for its background command or the next goal check".
+- In the run log it reads "Turn ended: … so far. The run goes on while a background command or the goal check runs."
+- Only when the process exits does the run's last activity become `Finished: <status>`.
+
+**Result:** acceptance-check passed 32/32, including:
+```
+PASS a run shows Finished only once its process has exited; a turn that ends while it keeps working says so instead — Finished: succeeded
+```
+Unit tests 137/137 (run-activity test updated to the new label). Lint and typecheck clean.

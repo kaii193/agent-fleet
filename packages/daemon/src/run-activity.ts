@@ -33,7 +33,7 @@ export function describeRunActivity(event: RunEvent): string | null {
     case "assistant-text":
       return event.text.trim() ? shorten(event.text) : null;
     case "result":
-      return `Finished: ${event.subtype}`;
+      return `Turn ended (${event.subtype}); still running: waiting for its background command or the next goal check`;
     case "goal-feedback":
       return shorten(`Goal not met yet: ${event.text}`);
     case "goal-gave-up":
@@ -42,4 +42,10 @@ export function describeRunActivity(event: RunEvent): string | null {
     case "unparseable":
       return null;
   }
+}
+
+// A "result" event only ends one turn: Claude Code wakes the session again when a background
+// command or the goal check finishes. The run is finished only when its process exits.
+export function describeRunEnd(status: string): string {
+  return `Finished: ${status}`;
 }

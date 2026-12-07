@@ -426,6 +426,13 @@ check(
   withAccounts.every((text) => (text ?? "").includes(accountLine) && (text ?? "").includes("never print these values") && (text ?? "").includes("real sign-in API")) && refusedValue.includes("must be the name of a variable in .env") && JSON.stringify(resolved.repositories[0]?.testAccounts) === JSON.stringify([{ who: "Consumer", loginEnv: "EVAL_CONSUMER_PHONE", passwordEnv: "EVAL_PASSWORD" }]),
   `${withAccounts.map((text) => (text ?? "").includes(accountLine)).join(",")} | ${refusedValue.slice(0, 120)}`,
 );
+const finishedRuns = orchestrator.listRuns().filter((run) => run.status !== "running" && run.status !== "queued" && run.finishedAt);
+const turnLabels = [...events.values()].flat().filter((event) => event.kind === "result").length;
+check(
+  "a run shows Finished only once its process has exited; a turn that ends while it keeps working says so instead",
+  finishedRuns.length > 0 && finishedRuns.every((run) => run.lastActivity === `Finished: ${run.status}`) && turnLabels > 0,
+  [...new Set(finishedRuns.map((run) => run.lastActivity))].join(" | "),
+);
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {
   mkdirSync(join(globalSkills, skill), { recursive: true });

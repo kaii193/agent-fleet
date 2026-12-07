@@ -36,7 +36,7 @@ import type {
 } from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
-import { describeRunActivity } from "./run-activity.ts";
+import { describeRunActivity, describeRunEnd } from "./run-activity.ts";
 import { describeRunLog } from "./developer-log.ts";
 import { readGoalVerdict, type GoalVerdict } from "./goal-verdict.ts";
 import type { RunContextFiles } from "./run-context.ts";
@@ -1861,7 +1861,7 @@ export class RunOrchestrator {
         ? { status: "failed" as const, failureReason: active.stopReason }
         : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
     if (limitResetAt) this.updateRun(runId, { usageLimitResetAt: limitResetAt.toISOString() });
-    this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), finishedAt: this.deps.now().toISOString() });
+    this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), lastActivity: describeRunEnd(outcome.status), finishedAt: this.deps.now().toISOString() });
     await this.persist();
     this.startQueuedRuns();
     this.continueGathering(runId);

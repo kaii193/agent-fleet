@@ -113,3 +113,22 @@ The PR Reviewer Worker change came from the owner's question "sao thấy WORK PR
 - The first real task after installing this version is the proof of C4–C6 with a real model. Watch it: the plan has `## Tiêu chí`, `proof/` has screenshots, and QC's report embeds `qc/` images.
 - The gf-fleet-task skill (gofind-method) still tells task authors that the goal must use allowed commands. It now only needs a 'Done when' list. Update it through an Agent Fleet task.
 - `TaskHost.describeDevelopersFor` is no longer used by the supervisor prompt. It is still used elsewhere and was left alone.
+
+## Follow-up (v0.1.56): the pull request says why it is not merged
+
+The owner asked: "vậy cái vì sao ko merge thì cũng nên report lại chứ giờ nhìn dô k biết gì hết". Until now the reason a pull request was not merged was shown only in the Agent Fleet app.
+
+**Change:** in merge mode, the PR Reviewer Worker keeps one comment on each pull request it owns, marked `<!-- agent-fleet-status -->`, in Vietnamese:
+- why it is not merged (blocked, with the reason and any fix task; or needs a person, with the unticked checks);
+- what the agent already checked;
+- what to do after merging;
+- the review summary.
+
+The comment is edited when the status changes, never added again, and is updated to "Đã merge" after the worker merges. Nothing is written while CI or the review is still running, or in shadow mode.
+
+**Result:** `node scripts/e2e/pr-review-check.ts` passed 33/33.
+```
+PASS in merge mode each pull request that is not merged gets one status comment saying why and who must act, updated when that changes, and none while CI only runs — ["#2: 1 write(s), last: ### Agent Fleet: Chưa merge: đang bị chặn.","#4: 2 write(s), last: ### Agent Fleet: Đã merge.","#5: 1 write(s), last: ### Agent Fleet: Chưa merge: đang bị chặn.","#7: 2 write(s), last: ### Agent Fleet: Đã merge."]
+PASS an unchanged status is not written again — 6 -> 6
+```
+The real `gh api` calls (find the marked comment, then PATCH it or POST a new one) have not run against GitHub yet; the first real check after install is their proof. Lint, typecheck and unit tests (137/137) still pass, and acceptance-check passes 30/30.

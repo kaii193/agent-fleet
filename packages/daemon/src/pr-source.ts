@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { runGit } from "./git.ts";
-import type { MergeableState, OpenPullRequest, PullRequestSource } from "./pr-reviewer.ts";
+import { STATUS_COMMENT_MARKER, type MergeableState, type OpenPullRequest, type PullRequestSource } from "./pr-reviewer.ts";
 import { summarizeChecks } from "./task-sweep.ts";
 
 const GH_TIMEOUT_MS = 120_000;
@@ -103,6 +103,11 @@ export const ghPullRequestSource: PullRequestSource = {
         files: (entry.files ?? []).map((file) => file.path),
       }),
     );
+  },
+  async upsertStatusComment(repoPath, number, body) {
+    const existing = (await runGh(["api", "--paginate", `repos/{owner}/{repo}/issues/${number}/comments`, "--jq", `.[] | select(.body | contains("${STATUS_COMMENT_MARKER}")) | .id`], repoPath)).trim().split(/\s+/).filter(Boolean).at(-1);
+    if (existing) await runGh(["api", "-X", "PATCH", `repos/{owner}/{repo}/issues/comments/${existing}`, "-f", `body=${body}`], repoPath);
+    else await runGh(["api", "-X", "POST", `repos/{owner}/{repo}/issues/${number}/comments`, "-f", `body=${body}`], repoPath);
   },
   async squashMerge(repoPath, merge) {
     await runGh(["pr", "merge", merge.url, "--squash", "--match-head-commit", merge.headSha, "--subject", merge.subject, "--body", ""], repoPath);

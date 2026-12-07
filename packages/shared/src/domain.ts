@@ -261,6 +261,7 @@ export interface PullRequestReview {
   fixTaskIds?: string[];
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
+  statusComment?: string | null;
 }
 
 export interface SweepTaskNote {

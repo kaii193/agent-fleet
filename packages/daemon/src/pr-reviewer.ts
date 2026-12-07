@@ -62,6 +62,7 @@ export interface PullRequestSource {
   listMine(repoPath: string): Promise<OpenPullRequest[]>;
   failureLog(repoPath: string, number: number): Promise<string>;
   squashMerge(repoPath: string, merge: SquashMerge): Promise<void>;
+  upsertStatusComment(repoPath: string, number: number, body: string): Promise<void>;
   writeDiff(repoPath: string, number: number, path: string): Promise<void>;
   fetchHead(repoPath: string, number: number): Promise<void>;
 }
@@ -123,6 +124,7 @@ const reviewSchema = z.object({
   fixTaskIds: z.array(z.string()).default([]),
   fixRequestedSha: z.string().nullable().default(null),
   unfixableReason: z.string().nullable().default(null),
+  statusComment: z.string().nullable().default(null),
 });
 
 const activitySchema = z.array(
@@ -202,6 +204,44 @@ function describeAttention(reviews: Iterable<PullRequestReview>): string {
   if (waiting.length === 0) return "";
   const shortReason = (reason: string) => (reason.length > ATTENTION_REASON_LENGTH ? `${reason.slice(0, ATTENTION_REASON_LENGTH)}…` : reason);
   return ` — ${waiting.map((review) => `${review.repository}#${review.number} ${review.decision}: ${shortReason(review.reasons[0] ?? "")}`).join(" · ")}`;
+}
+
+export const STATUS_COMMENT_MARKER = "<!-- agent-fleet-status -->";
+
+const DECISION_HEADLINES: Partial<Record<PullRequestDecision, string>> = {
+  "needs-human": "Chưa merge: cần người làm. PR Reviewer Worker tự merge khi mọi ô dưới đây được tích.",
+  blocked: "Chưa merge: đang bị chặn.",
+  "would-merge": "Đủ điều kiện merge, nhưng worker đang ở chế độ chỉ review nên không tự merge.",
+  merged: "Đã merge.",
+};
+
+const bulletsOf = (title: string, items: readonly string[], box = false) => (items.length > 0 ? [`**${title}**`, ...items.map((item) => `- ${box ? "[ ] " : ""}${item}`), ""] : []);
+
+// One comment per pull request, kept up to date, so whoever opens it on GitHub sees why it is not
+// merged and who must do what, without opening Agent Fleet. Transient states (CI running, review
+// in progress) are not written, so the comment only changes when someone has something to do.
+export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boolean): string | null {
+  const headline = DECISION_HEADLINES[review.decision];
+  if (!headline || (review.decision === "would-merge" && isMergeEnabled)) return null;
+  const done = review.manualChecksDone ?? [];
+  const afterMerge = review.manualChecks.filter(isAfterMerge);
+  const forPerson = review.manualChecks.filter((check) => !done.includes(check) && !isAfterMerge(check));
+  const fixTask = (review.fixTaskIds ?? []).at(-1);
+  const lines = [
+    STATUS_COMMENT_MARKER,
+    `### Agent Fleet: ${headline}`,
+    `<sub>commit \`${review.headSha.slice(0, 7)}\` · PR Reviewer Worker cập nhật comment này mỗi khi trạng thái đổi</sub>`,
+    "",
+    ...(review.decision === "blocked" ? bulletsOf("Lý do", review.reasons) : []),
+    ...(review.decision === "blocked" && fixTask ? [`Agent Fleet đang sửa bằng task \`${fixTask.slice(0, 8)}\`.`, ""] : []),
+    ...(review.decision === "blocked" && review.unfixableReason ? [`Agent không tự sửa được: ${review.unfixableReason}`, ""] : []),
+    ...(review.decision === "needs-human" ? bulletsOf("Cần người làm (tích ô trong mô tả PR khi xong)", forPerson, true) : []),
+    ...(review.decision === "merged" ? [`Squash-merge vào \`${review.baseRef}\` bởi PR Reviewer Worker.`, ""] : []),
+    ...bulletsOf("Agent đã tự kiểm (output thật trong báo cáo review)", review.decision === "merged" ? [] : done),
+    ...bulletsOf("Làm sau khi merge (không chặn merge)", afterMerge),
+    ...(review.reviewSummary && review.decision !== "merged" ? [`**Review:** ${review.reviewSummary}`] : []),
+  ];
+  return lines.join("\n").trim();
 }
 
 export function decide(facts: Facts): { decision: PullRequestDecision; reasons: string[] } {
@@ -367,6 +407,7 @@ export class PullRequestReviewer {
       await this.requestFixes();
     }
     await this.startReviews();
+    if (this.host.isMergeEnabled()) await this.postStatuses();
     this.lastPolledAt = this.host.now().toISOString();
     const watched = this.host.repositories();
     const counts = [...this.reviews.values()].reduce<Record<string, number>>((tally, review) => ({ ...tally, [review.decision]: (tally[review.decision] ?? 0) + 1 }), {});
@@ -410,6 +451,7 @@ export class PullRequestReviewer {
       fixTaskIds: previous?.fixTaskIds ?? [],
       fixRequestedSha: previous?.fixRequestedSha ?? null,
       unfixableReason: previous?.unfixableReason ?? null,
+      statusComment: previous?.statusComment ?? null,
     });
   }
 
@@ -417,6 +459,21 @@ export class PullRequestReviewer {
     const previous = this.reviews.get(facts.id);
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
     this.reviews.set(facts.id, { ...facts, mergedAt: null, ...decide(facts) });
+  }
+
+  private async postStatuses(): Promise<void> {
+    for (const review of this.reviews.values()) {
+      const body = statusCommentOf(review, this.host.isMergeEnabled());
+      if (!body || body === review.statusComment) continue;
+      const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
+      if (!repository) continue;
+      try {
+        await this.source.upsertStatusComment(repository.repoPath, review.number, body);
+        this.reviews.set(review.id, { ...review, statusComment: body });
+      } catch (error) {
+        this.host.reportError(`Could not write the status comment on ${review.repository} #${review.number}`, error);
+      }
+    }
   }
 
   private async requestFixes(): Promise<void> {

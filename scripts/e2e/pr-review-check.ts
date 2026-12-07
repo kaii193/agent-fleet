@@ -14,6 +14,7 @@ import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts
 import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
 import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
 
+const statusComments = new Map<number, string[]>();
 const WORK = join(tmpdir(), "agent-fleet-pr-review-check");
 const REPO = join(WORK, "app");
 const DEADLINE_MS = 60_000;
@@ -77,6 +78,10 @@ const source: PullRequestSource = {
   failureLog: async (_repoPath, number) => {
     sourceCalls.push(`log#${number}`);
     return "## test\n[FAIL] app/store.py:53 B608 hardcoded_sql_expressions";
+  },
+  upsertStatusComment: async (_repoPath, number, body) => {
+    sourceCalls.push(`comment#${number}`);
+    statusComments.set(number, [...(statusComments.get(number) ?? []), body]);
   },
   squashMerge: async (_repoPath, merge) => {
     sourceCalls.push(`merge#${merge.url.split("/").pop()}`);
@@ -242,6 +247,16 @@ await orchestrator.reviewPullRequestsNow("p1#7");
 reviews = await settle();
 check("merge mode squash-merges a clear pull request at the reviewed commit, with the PR title as subject", merges.some((merge) => merge.url.endsWith("/4") && merge.headSha === sha.second && merge.subject === "Clean change (#4)") && byNumber(reviews, 4)?.decision === "merged", JSON.stringify(merges));
 check("merge mode also merges a clear pull request without CI", merges.some((merge) => merge.url.endsWith("/7")) && byNumber(reviews, 7)?.decision === "merged");
+const latestComment = (number: number) => statusComments.get(number)?.at(-1) ?? "";
+check(
+  "in merge mode each pull request that is not merged gets one status comment saying why and who must act, updated when that changes, and none while CI only runs",
+  latestComment(2).includes("<!-- agent-fleet-status -->") && latestComment(2).includes("Chưa merge: đang bị chặn") && latestComment(2).includes("CI failing") && latestComment(4).includes("Đã merge") && (statusComments.get(4) ?? []).some((body) => body.includes("Merging failed")) && !statusComments.has(3) && !statusComments.has(1),
+  JSON.stringify([...statusComments.entries()].map(([number, bodies]) => `#${number}: ${bodies.length} write(s), last: ${bodies.at(-1)?.split("\n")[1]}`)),
+);
+const writesBefore = [...statusComments.values()].reduce((sum, bodies) => sum + bodies.length, 0);
+await orchestrator.runWorkerNow("pr-reviewer");
+const writesAfter = [...statusComments.values()].reduce((sum, bodies) => sum + bodies.length, 0);
+check("an unchanged status is not written again", writesAfter === writesBefore, `${writesBefore} -> ${writesAfter}`);
 check("merge mode never merges what is blocked, waits or is a draft", !merges.some((merge) => ["/1", "/2", "/3"].some((suffix) => merge.url.endsWith(suffix))), JSON.stringify(merges.map((merge) => merge.url)));
 
 const listsBefore = sourceCalls.filter((call) => call === "list").length;

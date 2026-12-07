@@ -1,7 +1,7 @@
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { buildDaemonPipePath, isDaemonMethodName, type DaemonNotification } from "@agent-fleet/shared";
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
 import { IPC_CHANNELS, type DaemonConnectionStatus, type IpcResult } from "../ipc-contract";
 import type { DaemonClient } from "./daemon-client";
 import { connectOrLaunchDaemon } from "./daemon-connection";
@@ -18,7 +18,13 @@ const daemonEntryPath = app.isPackaged
 const tasksDirectory = join(process.env["AGENT_FLEET_DATA_DIR"] ?? join(process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local"), "agent-fleet"), "tasks");
 const OPENABLE_EXTENSIONS = [".md", ".diff"];
 
+const SHUTDOWN_WAIT_MS = 15_000;
+const SHUTDOWN_POLL_MS = 300;
+const iconPath = app.isPackaged ? join(process.resourcesPath, "icon.png") : join(app.getAppPath(), "build", "icon.png");
+
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
 let daemonClient: DaemonClient | null = null;
 let connectionStatus: DaemonConnectionStatus = "disconnected";
 
@@ -71,7 +77,72 @@ async function openTaskFile(path: unknown): Promise<IpcResult<null>> {
   return failure ? { ok: false, error: `Could not open ${target}: ${failure}` } : { ok: true, result: null };
 }
 
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, milliseconds));
+}
+
+// Asks the daemon to shut down (its agents stop; their tasks resume from the same step when it
+// starts again) and waits until it has let go of the pipe.
+async function stopDaemon(): Promise<void> {
+  const client = daemonClient;
+  if (!client) return;
+  await client.request("shutdown", {}).catch(() => undefined);
+  const deadline = Date.now() + SHUTDOWN_WAIT_MS;
+  while (daemonClient && Date.now() < deadline) await delay(SHUTDOWN_POLL_MS);
+  client.close();
+  daemonClient = null;
+  setConnectionStatus("disconnected");
+}
+
+async function restartDaemon(): Promise<IpcResult<null>> {
+  try {
+    await stopDaemon();
+    await connectToDaemon();
+    return connectionStatus === "connected" ? { ok: true, result: null } : { ok: false, error: "The daemon did not come back; use Reconnect to try again" };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    void createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function quitApp(withDaemon: boolean): void {
+  isQuitting = true;
+  const finish = () => {
+    daemonClient?.close();
+    app.quit();
+  };
+  if (withDaemon) stopDaemon().finally(finish);
+  else finish();
+}
+
+// Closing the window only hides it: the app keeps running in the tray, and the daemon and its
+// agents keep working either way. Quitting is a tray choice, with or without stopping the daemon.
+function createTray(): void {
+  tray = new Tray(nativeImage.createFromPath(iconPath));
+  tray.setToolTip(APP_TITLE);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Mở Agent Fleet", click: showMainWindow },
+      { label: "Khởi động lại daemon", click: () => void restartDaemon() },
+      { type: "separator" },
+      { label: "Thoát (agent vẫn chạy)", click: () => quitApp(false) },
+      { label: "Thoát và dừng daemon", click: () => quitApp(true) },
+    ]),
+  );
+  tray.on("click", showMainWindow);
+}
+
 function registerIpcHandlers(): void {
+  ipcMain.handle(IPC_CHANNELS.restartDaemon, () => restartDaemon());
   ipcMain.handle(IPC_CHANNELS.request, (_event, method: unknown, params: unknown) => forwardRequest(method, params));
   ipcMain.handle(IPC_CHANNELS.getStatus, () => connectionStatus);
   ipcMain.handle(IPC_CHANNELS.reconnect, () => connectToDaemon());
@@ -89,6 +160,11 @@ async function createMainWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+  mainWindow.on("close", (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    mainWindow?.hide();
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -110,13 +186,22 @@ function exitWithStartupError(error: unknown): void {
 
 async function startApp(): Promise<void> {
   registerIpcHandlers();
+  createTray();
   await createMainWindow();
   await connectToDaemon();
 }
 
 app.on("window-all-closed", () => {
-  daemonClient?.close();
-  app.quit();
+  if (isQuitting) app.quit();
 });
 
-app.whenReady().then(startApp).catch(exitWithStartupError);
+app.on("before-quit", () => {
+  isQuitting = true;
+});
+
+if (app.requestSingleInstanceLock()) {
+  app.on("second-instance", showMainWindow);
+  app.whenReady().then(startApp).catch(exitWithStartupError);
+} else {
+  app.quit();
+}

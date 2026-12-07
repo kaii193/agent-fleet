@@ -575,7 +575,7 @@ export function App() {
             ) : state.view === "tasks" ? (
               <>
                 <SweepPanel key={refreshCount} onError={reportError} />
-                <ActiveAgents agents={activeAgents} pausedUntil={state.daemonInfo?.pausedUntil ?? null} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} />
+                <ActiveAgents agents={activeAgents} pausedUntil={state.daemonInfo?.pausedUntil ?? null} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} onResumeNow={() => callDaemon("resumeAfterUsageLimit", {}).then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo })).catch(reportError)} />
                 <div className="task-view-tools">
                 <div className="layout-switch" role="tablist">
                   {(["board", "list"] as const).map((layout) => (
@@ -701,7 +701,19 @@ export function App() {
               <TeamView key={refreshCount} onError={reportError} section="workflows" />
             ) : (
               <>
-                <AgentsView daemonInfo={state.daemonInfo} onSetMaxConcurrentRuns={setMaxConcurrentRuns} />
+                <AgentsView
+                  daemonInfo={state.daemonInfo}
+                  onSetMaxConcurrentRuns={setMaxConcurrentRuns}
+                  onRestartDaemon={() => {
+                    if (!window.confirm("Khởi động lại daemon? Agent đang chạy sẽ dừng, rồi task chạy tiếp từ đúng bước khi daemon lên lại.")) return;
+                    window.agentFleet
+                      .restartDaemon()
+                      .then((result) => {
+                        if (!result.ok) reportError(new Error(result.error));
+                      })
+                      .catch(reportError);
+                  }}
+                />
                 <TeamView key={`agents-${refreshCount}`} onError={reportError} section="agents" />
                 <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
               </>

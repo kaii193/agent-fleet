@@ -3,6 +3,7 @@ import type { DaemonInfo } from "@agent-fleet/shared";
 interface AgentsViewProps {
   daemonInfo: DaemonInfo | null;
   onSetMaxConcurrentRuns: (count: number) => void;
+  onRestartDaemon: () => void;
 }
 
 const MIN_AGENTS = 1;
@@ -15,7 +16,12 @@ export function AgentsView(props: AgentsViewProps) {
   return (
     <div className="agents-view">
       <section className="agent-setup" data-testid="agent-setup">
-        <h2>Agent setup</h2>
+        <div className="agent-setup-head">
+          <h2>Agent setup</h2>
+          <button type="button" className="ghost" data-testid="restart-daemon" title="Agent đang chạy sẽ dừng, rồi task chạy tiếp từ đúng bước khi daemon lên lại" onClick={props.onRestartDaemon}>
+            ↻ Khởi động lại daemon
+          </button>
+        </div>
         <dl>
           <dt>Model</dt>
           <dd className="mono">{agent?.model ?? "your Claude Code default"}</dd>

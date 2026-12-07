@@ -32,17 +32,21 @@ function elapsed(startedAt: string | null, now: Date): string {
 interface ActiveAgentsProps {
   agents: readonly ActiveAgent[];
   pausedUntil: string | null;
+  onResumeNow: () => void;
   maxConcurrentRuns: number | null;
   now: Date;
   onSelectRun: (runId: string) => void;
 }
 
-export function ActiveAgents({ agents, pausedUntil, maxConcurrentRuns, now, onSelectRun }: ActiveAgentsProps) {
+export function ActiveAgents({ agents, pausedUntil, maxConcurrentRuns, now, onSelectRun, onResumeNow }: ActiveAgentsProps) {
   return (
     <section className="active-agents" data-testid="active-agents">
       {pausedUntil && (
         <p className="paused-banner" data-testid="paused-banner">
-          Paused: the Claude usage limit was reached. Agents start again at {new Date(pausedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; queued and interrupted work resumes from where it stopped.
+          Paused: the Claude usage limit was reached. Agents start again at {new Date(pausedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; queued and interrupted work resumes from where it stopped.{" "}
+          <button type="button" className="ghost" data-testid="resume-now" title="Đã nạp thêm credit? Chạy lại ngay; nếu vẫn hết hạn mức, Agent Fleet tự tạm dừng lại" onClick={onResumeNow}>
+            Chạy lại ngay
+          </button>
         </p>
       )}
       <header className="active-agents-head">

@@ -12,6 +12,7 @@ export interface AgentFleetApi {
   getStatus(): Promise<DaemonConnectionStatus>;
   reconnect(): Promise<void>;
   openTaskFile(path: string): Promise<IpcResult<null>>;
+  restartDaemon(): Promise<IpcResult<null>>;
   onNotification(listener: (notification: DaemonNotification) => void): () => void;
   onStatus(listener: (status: DaemonConnectionStatus) => void): () => void;
 }
@@ -21,6 +22,7 @@ export const IPC_CHANNELS = {
   getStatus: "daemon:get-status",
   reconnect: "daemon:reconnect",
   openTaskFile: "app:open-task-file",
+  restartDaemon: "daemon:restart",
   notification: "daemon:notification",
   status: "daemon:status",
 } as const;

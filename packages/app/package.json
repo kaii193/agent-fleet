@@ -2,7 +2,7 @@
   "name": "@agent-fleet/app",
   "productName": "Agent Fleet",
   "private": true,
-  "version": "0.1.67",
+  "version": "0.1.68",
   "description": "Agent Fleet desktop app with its daemon and MCP server",
   "author": "kaii193",
   "main": "./out/main/index.js",
@@ -32,6 +32,10 @@
       {
         "from": "../../scripts/agent-tools",
         "to": "agent-tools"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {

@@ -237,6 +237,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       parseParams("getDaemonInfo", noParamsSchema, params);
       return orchestrator.describeDaemon();
     },
+    async resumeAfterUsageLimit(params) {
+      parseParams("resumeAfterUsageLimit", noParamsSchema, params);
+      return orchestrator.resumeAfterUsageLimit();
+    },
     async mergeRun(params) {
       return orchestrator.mergeRun(parseParams("mergeRun", runIdSchema, params).runId);
     },

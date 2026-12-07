@@ -331,3 +331,26 @@ closed/retried: ["Resolve conflicts of PR #1436 with main: Không cần làm n�
 **Result:**
 - sweep-check: `PASS a task a person stopped says so plainly, with what Resume, Pass and Delete do, instead of a model's summary that reads like an error`.
 - recovery-check 25/25, acceptance-check 38/38, restart-resume-check exit 0, unit tests 137/137, lint and typecheck clean.
+
+## Follow-up (v0.1.68): tray, Restart daemon, Resume after usage limit
+
+The owner asked:
+- "thêm nút restart đi … thu nhỏ nữa, đóng thì vẫn thu nhỏ rồi và có thể đóng luôn daemon";
+- then, "Tôi có gói credit mới mà vẫn chưa apply được kìa". Agent Fleet was paused until 18:11 by a usage limit (`pausedUntil` 2026-12-07T11:11Z, saved in state.json), and nothing could lift the pause early.
+
+**Change:**
+- **Close:** closing the window (X) hides it to the tray. The app keeps running and the daemon keeps working.
+- **Tray menu:** Mở Agent Fleet · Khởi động lại daemon · Thoát (agent vẫn chạy) · Thoát và dừng daemon. Clicking the tray icon shows the window.
+- **Single instance:** a second launch hands over to the running app and shows its window.
+- **Agents tab:** a "↻ Khởi động lại daemon" button asks the daemon to shut down, waits for it, and reconnects. Running agents stop and their tasks resume from the same step.
+- **Pause banner:** "Chạy lại ngay" calls the new `resumeAfterUsageLimit`, which clears the pause and pumps the queue. If the limit is still there, the next run reports it and the pause comes back.
+- The tray icon ships as `resources/icon.png`.
+
+**Result:** `node scripts/e2e/tray-check.mjs` (new; real Electron and an isolated daemon):
+```
+PASS the Restart daemon button in the Agents tab stops the daemon and the app reconnects to a new one — button=true shutdown logged=true listening lines 1 -> 2 status=daemon connected
+PASS closing the window hides it to the tray; the app keeps running and stays connected — app exited=false page still there=true daemon listening=true
+PASS opening the app again while it sits in the tray hands over to the running app instead of starting a second one — second instance exited 0, first app exited=false
+3/3 checks passed
+```
+Not covered by a check: the tray menu items themselves (they need a click on the tray icon) and "Chạy lại ngay" (needs a real pause). Lint, typecheck clean; unit tests 137/137.

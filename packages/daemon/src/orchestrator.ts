@@ -1744,6 +1744,15 @@ export class RunOrchestrator {
     return this.pausedUntil !== null && this.pausedUntil.getTime() > this.deps.now().getTime();
   }
 
+  // After the owner adds credit, agents need not wait for the reset time Claude gave. If the limit
+  // is still there, the next run reports it again and the pause comes back with the new time.
+  async resumeAfterUsageLimit(): Promise<DaemonInfo> {
+    this.pausedUntil = null;
+    await this.persist();
+    this.pumpTasks();
+    return this.describeDaemon();
+  }
+
   private pauseForUsageLimit(resetAt: Date): void {
     if (this.pausedUntil && this.pausedUntil.getTime() >= resetAt.getTime()) return;
     this.pausedUntil = resetAt;

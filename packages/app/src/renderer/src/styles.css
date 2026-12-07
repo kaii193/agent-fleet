@@ -3587,3 +3587,10 @@ tbody.is-expanded {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.agent-setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

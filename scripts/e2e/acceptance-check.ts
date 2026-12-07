@@ -10,6 +10,7 @@ import { criteriaOf, localImagesOf } from "../../packages/shared/src/acceptance-
 import { lastMatchingIn } from "../../packages/daemon/src/json-block.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { resolveTeamFile } from "../../packages/daemon/src/team-file.ts";
+import { fullGoal, GOAL_CONDITION_LIMIT } from "../../packages/daemon/src/goal-text.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
@@ -459,6 +460,15 @@ check(
   "the developer and QC are told that a difference within an eval's own spread is model noise, not a regression",
   firstDev?.text.includes("is noise, not a regression; do not chase it") === true && (reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "").includes("is model noise and never a finding"),
   "",
+);
+const plannerNotes = Array.from({ length: 11 }, (_, index) => ({ by: "planner" as const, note: `Planner choice ${index}: ${"keep the frames in data/answers/frames.yaml and reuse ParamSpec ".repeat(4)}`, reason: null, at: "2026-12-07T00:00:00Z" }));
+const personNote = { by: "person" as const, note: "Use the profile stage when it exists.", reason: null, at: "2026-12-07T00:00:00Z" };
+const withPlanner = fullGoal("Every criterion is proven.", plannerNotes);
+const withPerson = fullGoal("Every criterion is proven.", [...plannerNotes, personNote]);
+check(
+  "the planner's decisions stay out of the /goal text, so many of them never push it past the limit; a person's or the rescuer's decision still goes in",
+  withPlanner === fullGoal("Every criterion is proven.", []) && withPerson.includes("Use the profile stage when it exists.") && !withPerson.includes("Planner choice") && withPerson.length <= GOAL_CONDITION_LIMIT,
+  `${withPlanner.length} / ${withPerson.length} characters`,
 );
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {

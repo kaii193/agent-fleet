@@ -10,9 +10,17 @@ export function withEvidenceRules(condition: string): string {
   return `${condition.trim()} (${GOAL_EVIDENCE_RULES})`;
 }
 
+// The planner's decisions shape the plan and its criteria before any work starts, and the
+// developer gets them in its instructions; only decisions taken after the task stopped (by a person
+// or the Task Rescue Worker) change what the goal checks, so only those go into /goal's limited text.
+export function goalDecisionsOf(decisions: readonly TaskDecision[]): TaskDecision[] {
+  return decisions.filter((decision) => decision.by !== "planner");
+}
+
 export function withDecisions(condition: string, decisions: readonly TaskDecision[]): string {
-  if (decisions.length === 0) return condition.trim();
-  return `${condition.trim()} Decisions taken after the task stopped, which win over any part above they contradict: ${decisions.map((decision) => decision.note).join(" ")}`;
+  const overriding = goalDecisionsOf(decisions);
+  if (overriding.length === 0) return condition.trim();
+  return `${condition.trim()} Decisions taken after the task stopped, which win over any part above they contradict: ${overriding.map((decision) => decision.note).join(" ")}`;
 }
 
 export function fullGoal(condition: string, decisions: readonly TaskDecision[]): string {

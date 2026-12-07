@@ -1641,8 +1641,9 @@ export class TaskCoordinator {
 
   private stopIfGoalTooLong(taskId: string): boolean {
     const task = this.requireTask(taskId);
-    if (!task.goal) return false;
-    const length = fullGoal(task.goal.condition, task.decisions).length;
+    const goal = this.goalFor(task, this.host.requireProject(task.homeProjectId));
+    if (!goal) return false;
+    const length = goal.length;
     if (length <= GOAL_CONDITION_LIMIT) return false;
     this.stopForAutomaticFix(taskId, `The goal is too long for /goal: ${length} characters with agent-fleet's evidence rules and the decisions, and /goal accepts at most ${GOAL_CONDITION_LIMIT}. Shorten the goal by at least ${length - GOAL_CONDITION_LIMIT} characters, keeping every criterion and threshold.`, "spec");
     return true;

@@ -208,3 +208,19 @@ The owner asked "vấn đề là vì sao dài lâu vậy chứ". Counting from t
   PASS the developer and QC are told that a difference within an eval's own spread is model noise, not a regression
   ```
 - rescue-check passed 20/20, with "work only a person can do is listed for the person merging, recorded as a decision so the goal stops asking for it". Unit tests 137/137; lint and typecheck clean.
+
+## Follow-up (v0.1.61): the planner's decisions no longer fill the /goal text
+
+Task 46df3da7 ("app/answers composes the loan schedule answer from monthly_payment") stopped three times before the developer did anything. Its planner had recorded 11 decisions (2524 characters). `withDecisions` put every decision into the `/goal` condition, under the heading "Decisions taken after the task stopped". Together with the criteria goal, that went past `/goal`'s 4000-character limit, so the loop never started. The owner's answer "Ok đồng ý giảm xuống đi" was recorded as one more decision.
+
+There was a second bug: `stopIfGoalTooLong` measured `task.goal` (3980 characters), not the criteria goal that is actually sent.
+
+**Change:**
+- Only decisions taken after the task stopped, by a person or the Task Rescue Worker, go into the goal (`goalDecisionsOf`). The planner's decisions already shape the plan and its criteria, and the developer gets them in its instructions.
+- `stopIfGoalTooLong` now measures the goal that is really sent.
+
+**Result:** acceptance-check passed 36/36, including:
+```
+PASS the planner's decisions stay out of the /goal text, so many of them never push it past the limit; a person's or the rescuer's decision still goes in — 940 / 1065 characters
+```
+rescue-check 20/20, unit tests 137/137, lint and typecheck clean.

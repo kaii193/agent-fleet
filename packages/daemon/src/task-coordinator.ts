@@ -188,6 +188,7 @@ const FRESH_PROGRESS = {
   decisions: [],
   criteria: [],
   personTodos: [],
+  isChecking: false,
   verification: null,
   failureReason: null,
   isRetryable: false,
@@ -1179,7 +1180,10 @@ export class TaskCoordinator {
   }
 
   private async startReview(taskId: string): Promise<void> {
-    if (!(await this.verify(taskId))) return;
+    this.update(taskId, { stage: "reviewing", isChecking: true });
+    const isPassing = await this.verify(taskId);
+    this.update(taskId, { isChecking: false });
+    if (!isPassing) return;
     const task = this.requireTask(taskId);
     const agent = this.host.requireAgent(this.currentStep(taskId).agentId);
     const directory = this.taskDirectory(taskId);

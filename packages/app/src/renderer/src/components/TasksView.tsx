@@ -18,7 +18,7 @@ interface TasksViewProps {
   now: Date;
 }
 
-export type LaneKey = "on-hold" | "queued" | "in-progress" | "needs-human" | "done" | "stopped";
+export type LaneKey = "on-hold" | "queued" | "in-progress" | "dev-done" | "reviewing" | "needs-human" | "done" | "stopped";
 
 export interface Lane {
   key: LaneKey;
@@ -39,7 +39,9 @@ export function needsHuman(task: Task): boolean {
 export const LANES: readonly Lane[] = [
   { key: "on-hold", title: "On hold", stages: ["on-hold"], hint: "Not started yet. Drag to Queued to check and run", order: "priority" },
   { key: "queued", title: "Queued", stages: ["backlog", "checking"], hint: "Checked tasks run by priority when a slot is free", order: "priority" },
-  { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
+  { key: "in-progress", title: "In progress", stages: ["planning", "developing"], hint: "Planning, developing, or fixing what QC found", order: "recent" },
+  { key: "dev-done", title: "Dev done", stages: ["reviewing"], matches: (task) => task.isChecking === true, hint: "The developer finished; Agent Fleet runs the gates and acceptance commands itself", order: "recent" },
+  { key: "reviewing", title: "Reviewing", stages: ["reviewing", "landing"], matches: (task) => task.isChecking !== true, hint: "QC tests every criterion; a clear review opens the pull request", order: "recent" },
   { key: "needs-human", title: "Needs human", stages: ["needs-input", "awaiting-approval", "failed"], matches: needsHuman, hint: "Only a person can move these on: each says what to do", order: "recent" },
   { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
   { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], matches: (task) => !needsHuman(task), hint: "Stopped on its own: it retries, then the Task Rescue Worker decides, and at worst opens the work done as a pull request. Stopped by you stays here.", order: "recent" },
@@ -102,6 +104,7 @@ function describeProgress(task: Task): string | null {
   if (isParked(task)) return task.readinessNote;
   if (task.stage === "needs-input") return task.readinessNote ?? "Needs input";
   if (task.stage === "checking") return "Supervisor is checking it";
+  if (task.stage === "reviewing" && task.isChecking) return "Agent Fleet is running the gates and acceptance commands";
   if (task.stage === "developing" && task.fixRunIds.length > 0 && task.reviewSummary) return `Review asked for fixes: ${task.reviewSummary}`;
   if (task.stage === "developing" && task.repoOrder.length > 1) return `Step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
   if (task.stage === "failed") return task.failureReason ?? "Failed";

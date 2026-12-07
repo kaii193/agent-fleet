@@ -224,3 +224,20 @@ There was a second bug: `stopIfGoalTooLong` measured `task.goal` (3980 character
 PASS the planner's decisions stay out of the /goal text, so many of them never push it past the limit; a person's or the rescuer's decision still goes in — 940 / 1065 characters
 ```
 rescue-check 20/20, unit tests 137/137, lint and typecheck clean.
+
+## Follow-up (v0.1.62): one task's checks no longer hold the others back; Dev done and Reviewing columns
+
+The owner: "đang thấy chạy 1/3 thôi mà". Three tasks were queued and ready, and only the PR worker's run was running.
+
+The cause: starting a task at its review step first runs its acceptance commands. At 13:01:33, Agent Fleet ran 279733de's `journey_eval --runs 3` itself. `startWaitingTasks` awaited each `pull()` in turn inside the scheduler chain, so while that eval ran (minutes) no other task could start. The task also still showed as backlog.
+
+**Change:**
+- **Scheduler:** each task start runs on its own (`pulling` set, counted against free slots), so a long check never holds back the others.
+- **Stage while checking:** `startReview` marks the task `reviewing` with `isChecking: true` while Agent Fleet runs the gates and acceptance commands, and clears it before the review.
+- **Board columns** (asked: "thêm 2 cột nữa cho rõ ràng đi InProgress -> Dev Done -> Reviewing kiểu vậy -> Done"): In progress (planning, developing, fix rounds) → **Dev done** (the developer finished and Agent Fleet is running its own checks) → **Reviewing** (QC, then the pull request opens) → Done.
+
+**Result:** acceptance-check passed 37/37, including:
+```
+PASS while one task's acceptance commands run before its review, it is marked as being checked (the Dev done column) and another task still starts in a free slot — stage=reviewing neighbour started after 1419 ms, slow review started=true
+```
+The same check against the old scheduler fails: `FAIL … neighbour started after 1499 ms, slow review started=true`, so the neighbour only started after the slow check ended. rescue-check 20/20, recovery-check 25/25, restart-resume-check exit 0, unit tests 137/137, lint and typecheck clean. The new columns were checked by typecheck only; they were not seen in a screenshot.

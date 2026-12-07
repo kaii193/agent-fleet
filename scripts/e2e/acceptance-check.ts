@@ -25,6 +25,7 @@ const BARE = join(WORK, "origin.git");
 const REPO = join(WORK, "calc");
 const DEADLINE_MS = 180_000;
 const ACCEPTANCE = "node accept.mjs";
+const SLOW_ACCEPTANCE = "node slow-accept.mjs";
 const GATE = "node gate.mjs";
 const LEGACY_GATE = "node legacy-gate.mjs";
 process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
@@ -46,6 +47,7 @@ mkdirSync(seed);
 git(seed, "init", "-q", "-b", "main");
 writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
 writeFileSync(join(seed, "accept.mjs"), `import { existsSync, readFileSync } from "node:fs";\nconst value = existsSync("feature.txt") ? readFileSync("feature.txt", "utf8").trim() : "missing";\nconsole.log("feature: " + value + " — Tiếng Việt in ra được");\nprocess.exit(value === "real" ? 0 : 1);\n`);
+writeFileSync(join(seed, "slow-accept.mjs"), `await new Promise((done) => setTimeout(done, 6000));\nconsole.log("slow check passed");\n`);
 writeFileSync(join(seed, "gate.mjs"), `import { existsSync } from "node:fs";\nif (existsSync("lint-error.txt")) { console.log("1 lint error"); process.exit(1); }\nconsole.log("All checks passed");\n`);
 mkdirSync(join(seed, ".claude", "skills", "gf-fleet-task"), { recursive: true });
 writeFileSync(join(seed, ".claude", "skills", "gf-fleet-task", "SKILL.md"), "---\nname: gf-fleet-task\n---\n# Calc rules\nPROJECT-RULE-42: prove every change with node accept.mjs.\n");
@@ -75,6 +77,7 @@ const diagnosisPrompts: string[] = [];
 const reviewPrompts: Array<{ title: string; text: string }> = [];
 const devRounds = new Map<string, number>();
 const proofFolderReady: boolean[] = [];
+const devStartedAt = new Map<string, number>();
 const sameGapRuns: string[] = [];
 const reviewRounds = new Map<string, number>();
 let idCounter = 0;
@@ -138,6 +141,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
   }
   if (role !== "dev") return "done";
   devPrompts.push({ title, text });
+  devStartedAt.set(title, devStartedAt.get(title) ?? Date.now());
   const proofFolder = /real evidence saved in (.+?), the way/.exec(text)?.[1];
   if (proofFolder) proofFolderReady.push(existsSync(proofFolder));
   const round = (devRounds.get(title) ?? 0) + 1;
@@ -469,6 +473,33 @@ check(
   "the planner's decisions stay out of the /goal text, so many of them never push it past the limit; a person's or the rescuer's decision still goes in",
   withPlanner === fullGoal("Every criterion is proven.", []) && withPerson.includes("Use the profile stage when it exists.") && !withPerson.includes("Planner choice") && withPerson.length <= GOAL_CONDITION_LIMIT,
   `${withPlanner.length} / ${withPerson.length} characters`,
+);
+const slowTask = await orchestrator.createTask({ ...draft, hold: false, title: "Slow acceptance check", description: "x", acceptance: [SLOW_ACCEPTANCE] });
+const slowDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < slowDeadline && !(byId(slowTask.id).stage === "reviewing" && byId(slowTask.id).isChecking === true)) {
+  orchestrator.pumpTasks();
+  await sleep(100);
+}
+const verifyingSince = Date.now();
+const stageWhileVerifying = byId(slowTask.id).stage;
+const checkingWhileVerifying = byId(slowTask.id).isChecking === true;
+await orchestrator.createTask({ ...draft, hold: false, title: "Neighbour waiting for a slot", description: "x", acceptance: [] });
+const neighbourDeadline = Date.now() + 5000;
+while (Date.now() < neighbourDeadline && !devStartedAt.has("Neighbour waiting for a slot")) {
+  orchestrator.pumpTasks();
+  await sleep(100);
+}
+const neighbourStartedWhileVerifying = devStartedAt.has("Neighbour waiting for a slot") && !reviewPrompts.some((prompt) => prompt.title === "Slow acceptance check");
+const reviewDeadline = Date.now() + 20_000;
+while (Date.now() < reviewDeadline && !reviewPrompts.some((prompt) => prompt.title === "Slow acceptance check")) {
+  orchestrator.pumpTasks();
+  await sleep(200);
+}
+const isCheckingClearedAtReview = reviewPrompts.some((prompt) => prompt.title === "Slow acceptance check") && byId(slowTask.id).isChecking === false;
+check(
+  "while one task's acceptance commands run before its review, it is marked as being checked (the Dev done column) and another task still starts in a free slot",
+  stageWhileVerifying === "reviewing" && checkingWhileVerifying && neighbourStartedWhileVerifying && isCheckingClearedAtReview,
+  `stage=${stageWhileVerifying} neighbour started after ${devStartedAt.has("Neighbour waiting for a slot") ? (devStartedAt.get("Neighbour waiting for a slot") ?? 0) - verifyingSince : "never"} ms, slow review started=${reviewPrompts.some((prompt) => prompt.title === "Slow acceptance check")}`,
 );
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {

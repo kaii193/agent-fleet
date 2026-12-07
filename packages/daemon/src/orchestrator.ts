@@ -289,6 +289,7 @@ export class RunOrchestrator {
   private readonly secrets = new SecretMask();
   private riskWorkflows: RiskWorkflows = {};
   private pumping: Promise<void> = Promise.resolve();
+  private readonly pulling = new Set<string>();
   private latestSweep: SweepReport | null = null;
   private maxConcurrentRunsOverride: number | null = null;
   private pausedUntil: Date | null = null;
@@ -844,10 +845,17 @@ export class RunOrchestrator {
     this.taskCoordinator.fillMissingSummaries().catch((error: unknown) => this.deps.reportError("Summarizing stopped tasks failed", error));
   }
 
+  // Starting a task can run its acceptance commands first (minutes of real evals), so each start
+  // runs on its own: one task's checks never hold back the others waiting for a free slot.
   private async startWaitingTasks(): Promise<void> {
     const tasks = this.taskCoordinator.listTasks();
-    for (const task of pickTasksToStart(tasks, this.maxConcurrentRuns() - countActiveTasks(tasks))) {
-      await this.taskCoordinator.pull(task.id).catch((error: unknown) => this.deps.reportError(`Starting task ${task.id} failed`, error));
+    const capacity = this.maxConcurrentRuns() - countActiveTasks(tasks) - tasks.filter((task) => this.pulling.has(task.id) && task.stage === "backlog").length;
+    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id)), capacity)) {
+      this.pulling.add(task.id);
+      this.taskCoordinator
+        .pull(task.id)
+        .catch((error: unknown) => this.deps.reportError(`Starting task ${task.id} failed`, error))
+        .finally(() => this.pulling.delete(task.id));
     }
   }
 

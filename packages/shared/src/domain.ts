@@ -123,6 +123,7 @@ export interface Task {
   needsPerson: string | null;
   criteria: string[];
   personTodos: string[];
+  isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
   acceptance: string[];

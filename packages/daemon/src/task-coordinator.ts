@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, PROOF_SECTION_HEADING, proofGapOf, withoutLocalImages } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
@@ -1235,6 +1235,18 @@ export class TaskCoordinator {
             ...criteria.map((criterion, index) => `${index + 1}. ${criterion}`),
           ].join("\n")
         : "",
+      criteria.length > 0
+        ? [
+            `Then a \`${USER_TEST_HEADING}\` section, in plain Vietnamese for a product owner or tester who will check the feature on the deployed app after it merges, without any command. For each criterion, in the same order: \`### <n>. <the criterion in a few words>\`, then these lines:`,
+            "- `Ở đâu:` the environment (dev or staging after deploy), the app or screen, and whether the user is signed in;",
+            "- `Vai:` the role and which test account to sign in with, by its role name only (never a phone number, password or token);",
+            "- `Bước:` numbered steps of what to tap or type; for a chat, the exact messages to send, word for word, as you sent them yourself;",
+            "- `Đúng:` what the person must see when it works, concrete (the words, numbers or screen it shows);",
+            "- `Sai:` what they would see if it is broken;",
+            "- `- [ ] Đã kiểm` as the last line.",
+            "Use only steps you followed yourself and results you saw; this section never makes the verdict blocking.",
+          ].join("\n")
+        : "",
       `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking.`,
       `Write your report to exactly ${reviewPath}.`,
       "Block only on what a developer can fix with the tools it has; never block on something only a person can do.",
@@ -1560,10 +1572,12 @@ export class TaskCoordinator {
         : "";
     const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
     const manual = withTodos(task.personTodos, manualChecksOf(task.description));
+    const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
+    const userTestSection = userTest ? `${USER_TEST_HEADING}\n\nCho người kiểm trên app sau khi deploy; không chặn merge.\n\n${userTest}\n\n` : "";
     const manualSection = manual.length > 0 ? `${PERSON_TODO_HEADING}\n\nViệc agent không làm được trên máy này. PR Reviewer Worker không merge pull request này cho tới khi mọi ô được tích.\n\n${manual.map((line) => `- [ ] ${line}`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet before every step finished, as listed above; check it before merging." : "Opened by Agent Fleet after QC tested every criterion and passed it.";
-    return this.host.maskSecrets(`${header}${criteriaSection}${subTasks}${passed}${decided}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
+    return this.host.maskSecrets(`${header}${criteriaSection}${userTestSection}${subTasks}${passed}${decided}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
   }
 
   private async finishLanding(taskId: string): Promise<void> {

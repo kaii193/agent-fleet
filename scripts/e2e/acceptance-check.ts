@@ -127,7 +127,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
       writeFileSync(join(qcDirectory, "1-home.png"), PNG);
     }
     const proofs: Record<string, string> = {
-      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** mở trang chủ sau khi sửa.\n\n**Bằng chứng:**\n\n![Trang chủ hiện chữ real](qc/1-home.png)\n\n```\nfeature: real — Tiếng Việt in ra được\n```\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n# Review: REVIEW-TITLE-MUST-NOT-LEAK\n\nReviewer notes that belong to the review only.\n\n",
+      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** mở trang chủ sau khi sửa.\n\n**Bằng chứng:**\n\n![Trang chủ hiện chữ real](qc/1-home.png)\n\n```\nfeature: real — Tiếng Việt in ra được\n```\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n# Review: REVIEW-TITLE-MUST-NOT-LEAK\n\nReviewer notes that belong to the review only.\n\n## Cách người dùng kiểm thử\n\n### 1. Trang chủ hiện chữ real\n\n- Ở đâu: web (dev), trang chủ, chưa đăng nhập\n- Vai: khách vãng lai\n- Bước: 1. Mở trang chủ\n- Đúng: thấy chữ real\n- Sai: thấy chữ fake\n- [ ] Đã kiểm\n\n",
       "Review proves only part": round === 1
         ? "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Bằng chứng:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Chưa đạt\n\n**Đã thử:** chưa có lệnh nào in câu trả lời.\n\n"
         : "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Bằng chứng:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi bye.\n\n**Bằng chứng:**\n> Hỏi: bye\n> Trả lời: goodbye\n\n",
@@ -347,6 +347,11 @@ check(
   body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [") || line.startsWith("<summary>") || line.startsWith("_(")).join(" | "),
 );
 const documents = await orchestrator.getTaskDocuments(acceptanceTask.id);
+check(
+  "QC writes plain steps a person follows on the deployed app for each criterion, and the pull request shows them after the proof as boxes that never hold the merge",
+  body.indexOf("## Cách người dùng kiểm thử") > body.indexOf("## Tiêu chí hoàn thành") && body.indexOf("## Cách người dùng kiểm thử") < body.indexOf("## Cần người làm") && body.includes("- Bước: 1. Mở trang chủ") && body.includes("không chặn merge") && JSON.stringify(openManualChecksOf(body)).includes("Đã kiểm") === false && (reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "").includes("`## Cách người dùng kiểm thử`"),
+  body.split("\n").filter((line) => line.startsWith("## ")).join(" | "),
+);
 check(
   "the app gets QC's screenshot from the task folder as an image it can show, and only images under qc/ or proof/ are read",
   documents.images["qc/1-home.png"]?.startsWith("data:image/png;base64,") === true && JSON.stringify(localImagesOf("![a](qc/1.png) ![b](../secret.png) ![c](https://x.invalid/c.png) ![d](proof/2-api.png)")) === JSON.stringify(["qc/1.png", "proof/2-api.png"]),

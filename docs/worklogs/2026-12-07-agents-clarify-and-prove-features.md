@@ -241,3 +241,23 @@ The cause: starting a task at its review step first runs its acceptance commands
 PASS while one task's acceptance commands run before its review, it is marked as being checked (the Dev done column) and another task still starts in a free slot — stage=reviewing neighbour started after 1419 ms, slow review started=true
 ```
 The same check against the old scheduler fails: `FAIL … neighbour started after 1499 ms, slow review started=true`, so the neighbour only started after the slow check ended. rescue-check 20/20, recovery-check 25/25, restart-resume-check exit 0, unit tests 137/137, lint and typecheck clean. The new columns were checked by typecheck only; they were not seen in a screenshot.
+
+## Follow-up (v0.1.63): steps a person follows to test each criterion
+
+The owner: "giờ đã có Proof, máy test vậy thì user sẽ test thế nào có chưa". The pull request had only the machine's proof and the work for a person before merging.
+
+**Change:**
+- **QC writes `## Cách người dùng kiểm thử`** after `## Tiêu chí hoàn thành`, in plain Vietnamese with no commands. For each criterion:
+  - `Ở đâu` (environment, screen, signed in or not);
+  - `Vai` (role and test account, by role name only);
+  - `Bước` (numbered steps; for a chat, the exact messages);
+  - `Đúng`, `Sai`;
+  - a `- [ ] Đã kiểm` box.
+- **Pull request:** the section appears right after the criteria. It never holds the merge, because the PR worker only waits on `## Cần người làm` and manual-check sections.
+- **App:** the Tiêu chí panel shows it folded under "Cách người dùng kiểm thử".
+
+**Result:** acceptance-check passed 38/38, including:
+```
+PASS QC writes plain steps a person follows on the deployed app for each criterion, and the pull request shows them after the proof as boxes that never hold the merge — ## Tiêu chí hoàn thành | ## Cách người dùng kiểm thử | ## Cần người làm | …
+```
+Unit tests 137/137; lint and typecheck clean.

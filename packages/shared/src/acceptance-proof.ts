@@ -8,6 +8,8 @@ const LOCAL_IMAGE_PATH_PATTERN = /^(?:qc|proof)\/[\w./-]+\.(?:png|jpe?g|webp|gif
 
 export const PROOF_SECTION_HEADING = "## Tiêu chí hoàn thành";
 export const PERSON_TODO_HEADING = "## Cần người làm";
+export const USER_TEST_HEADING = "## Cách người dùng kiểm thử";
+const USER_TEST_SECTION_PATTERN = /^##\s*Cách người dùng kiểm thử\s*$([\s\S]*?)(?=^#{1,2}\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
 
 export type CriterionResult = "met" | "not-met" | "manual";
 
@@ -87,4 +89,11 @@ export function localImagesOf(markdown: string): string[] {
 
 export function withoutLocalImages(markdown: string, note: string): string {
   return markdown.replace(IMAGE_PATTERN, (whole, alt: string, path: string) => (LOCAL_IMAGE_PATH_PATTERN.test(path) ? `_(${alt ? `${alt}: ` : ""}${note})_` : whole));
+}
+
+// The steps a person follows on the deployed app to see each criterion for themselves, written by
+// QC after it tested the feature; they come after the machine's proof and never hold a merge.
+export function userTestOf(review: string): string | null {
+  const section = USER_TEST_SECTION_PATTERN.exec(review)?.[1]?.trim();
+  return section ? section : null;
 }

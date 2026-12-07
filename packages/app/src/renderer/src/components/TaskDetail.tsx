@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, userTestOf } from "@agent-fleet/shared";
 import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
 import { canReopen } from "../task-menu";
 import { Markdown } from "./Markdown";
@@ -87,6 +87,7 @@ function describeGoal(run: Run): string {
 function TaskCriteria({ task, review, images }: { task: Task; review: string | null; images: Readonly<Record<string, string>> }) {
   const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
   const proof = review ? acceptanceProofOf(review) : null;
+  const userTest = review ? userTestOf(review) : null;
   if (criteria.length === 0 && !proof && task.acceptance.length === 0 && !task.verification && task.personTodos.length === 0) return null;
   const checkStatus = task.verification ? (task.verification.passed ? "lần chạy gần nhất: đạt" : `lần chạy gần nhất: lỗi ở ${task.verification.failures.join("; ")}`) : "chưa chạy";
   return (
@@ -104,6 +105,14 @@ function TaskCriteria({ task, review, images }: { task: Task; review: string | n
             ))}
           </ul>
         )
+      )}
+      {userTest && (
+        <details data-testid="task-user-test">
+          <summary>
+            <strong>Cách người dùng kiểm thử</strong> <span className="muted">(cho người kiểm trên app sau khi deploy)</span>
+          </summary>
+          <Markdown text={userTest} />
+        </details>
       )}
       {task.personTodos.length > 0 && (
         <div data-testid="task-person-todos">

@@ -162,6 +162,12 @@ export type LandingMode = "local" | "pr" | "pr-auto-merge";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 
+export interface TestAccount {
+  who: string;
+  loginEnv: string;
+  passwordEnv: string;
+}
+
 export interface RepositorySettings {
   projectId: string;
   linkPaths: string[];
@@ -172,6 +178,7 @@ export interface RepositorySettings {
   targetBranch: string | null;
   allowedTargetBranches: string[];
   mergeMethod: MergeMethod;
+  testAccounts?: TestAccount[];
 }
 
 export type FailureKind = "code" | "conflict" | "environment" | "permission" | "spec";

@@ -1,9 +1,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, Task, WorkerActivity } from "@agent-fleet/shared";
+import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, Task, TestAccount, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { FixProblem, FixTaskContext, WrittenFixTask } from "./fix-task-writer.ts";
-import { readReviewVerdict } from "./task-coordinator.ts";
+import { describeTestAccounts, readReviewVerdict } from "./task-coordinator.ts";
 
 const SKIP_LABELS = new Set(["wip", "do-not-merge"]);
 const PROTECTED_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -81,6 +81,7 @@ export interface PullRequestReviewerHost {
   findRun(runId: string): Run | undefined;
   removeRunWorktree(runId: string): Promise<void>;
   isMergeEnabled(): boolean;
+  testAccountsOf(projectId: string): TestAccount[];
   fixTasksOf(url: string): Task[];
   createFixTask(spec: FixTaskSpec): Promise<Task>;
   writeFixTask(context: FixTaskContext): Promise<WrittenFixTask | null>;
@@ -634,6 +635,7 @@ export class PullRequestReviewer {
         ? `This change touches ${review.protectedPaths.join(", ")} and nobody else will look at it before it merges. Review those parts with extra care: migrations must be safe on existing data and reversible, auth and payment checks must not weaken, contracts must stay compatible, and deploy or CI changes must not break the running service.`
         : "",
       `Your working directory is checked out at the pull request's head commit ${review.headSha}. The full change is the diff in ${diffPath}.`,
+      describeTestAccounts(review.repository, this.host.testAccountsOf(review.projectId)),
       "Use the gf-review-diff skill. Review the change against what the pull request says it does.",
       "Block only on real defects: wrong behaviour, a bug, a security problem, a broken contract, or a missing piece the description promises. Style and taste are never blocking.",
       `Write your report to exactly ${reportPath}. Name file and line for every finding.`,

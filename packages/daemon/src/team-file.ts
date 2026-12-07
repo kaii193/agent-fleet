@@ -24,6 +24,7 @@ export interface ResolvedTeam {
   riskWorkflows: RiskWorkflows;
 }
 
+const ENV_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 const TEAM_FILE_VERSION = 1;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const roleSchema = z.enum(["plan", "dev", "review", "supervise"]);
@@ -75,6 +76,15 @@ const teamFileSchema = z.object({
         targetBranch: z.string().min(1).nullable().default(null),
         allowedTargetBranches: z.array(z.string().min(1)).default([]),
         mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
+        testAccounts: z
+          .array(
+            z.object({
+              who: z.string().min(1),
+              login: z.string().regex(ENV_NAME_PATTERN, "must be the name of a variable in .env, not a value"),
+              password: z.string().regex(ENV_NAME_PATTERN, "must be the name of a variable in .env, not a value"),
+            }),
+          )
+          .default([]),
       }),
     )
     .default([]),
@@ -155,6 +165,7 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
         targetBranch: repository.targetBranch,
         allowedTargetBranches: repository.allowedTargetBranches,
         mergeMethod: repository.mergeMethod,
+        testAccounts: repository.testAccounts.map((account) => ({ who: account.who, loginEnv: account.login, passwordEnv: account.password })),
       };
     } catch (error) {
       if (error instanceof Error) throw new TeamFileError(`Repository ${repository.name}: ${error.message}`);
@@ -207,6 +218,7 @@ export function serializeTeam(
       targetBranch: repository.targetBranch,
       allowedTargetBranches: repository.allowedTargetBranches,
       mergeMethod: repository.mergeMethod,
+      ...((repository.testAccounts ?? []).length > 0 ? { testAccounts: (repository.testAccounts ?? []).map((account) => ({ who: account.who, login: account.loginEnv, password: account.passwordEnv })) } : {}),
     })),
     riskWorkflows: team.riskWorkflows,
   };

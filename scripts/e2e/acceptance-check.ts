@@ -9,6 +9,7 @@ import { personTodosOf, planCriteriaOf, planDecisionsOf } from "../../packages/d
 import { criteriaOf, localImagesOf } from "../../packages/shared/src/acceptance-proof.ts";
 import { lastMatchingIn } from "../../packages/daemon/src/json-block.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
+import { resolveTeamFile } from "../../packages/daemon/src/team-file.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
@@ -177,7 +178,7 @@ const orchestrator = await RunOrchestrator.create({
   store: {
     load: async () => ({
       workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
-      repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [GATE, LEGACY_GATE], reviewRounds: 20, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash" }],
+      repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [GATE, LEGACY_GATE], reviewRounds: 20, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", testAccounts: [{ who: "Consumer (khách thuê)", loginEnv: "EVAL_CONSUMER_PHONE", passwordEnv: "EVAL_PASSWORD" }] }],
     }),
     save: async () => undefined,
   },
@@ -409,6 +410,21 @@ check(
   "the diagnosis gets the output Agent Fleet ran itself and the developer's run log, and must back every claim about the developer with a line of it",
   diagnosis.includes("run by Agent Fleet itself just now") && diagnosis.includes("verification.md") && diagnosis.includes("as unverified") && developerLog.includes("said: Ran the acceptance command for Never makes progress") && diagnosis.includes("never say it could not"),
   `${diagnosisPrompts.length} diagnosis run(s), log ${developerLog.length} chars`,
+);
+const accountLine = "- Consumer (khách thuê): login `EVAL_CONSUMER_PHONE`, password `EVAL_PASSWORD`";
+const withAccounts = [planPrompts.find((prompt) => prompt.includes('"Plan writes criteria"')), devPrompts.find((prompt) => prompt.title === "Plan writes criteria")?.text, reviewPrompts.find((prompt) => prompt.title === "Plan writes criteria")?.text];
+const teamWith = (account: object) => JSON.stringify({ version: 1, agents: [], workflows: [], repositories: [{ name: "calc", testAccounts: [account] }] });
+let refusedValue = "";
+try {
+  resolveTeamFile(teamWith({ who: "Consumer", login: "0985308272", password: "EVAL_PASSWORD" }), join(WORK, "team.json"), [{ id: "p1", name: "calc", repoPath: REPO }]);
+} catch (error) {
+  refusedValue = error instanceof Error ? error.message : String(error);
+}
+const resolved = resolveTeamFile(teamWith({ who: "Consumer", login: "EVAL_CONSUMER_PHONE", password: "EVAL_PASSWORD" }), join(WORK, "team.json"), [{ id: "p1", name: "calc", repoPath: REPO }]);
+check(
+  "test accounts named in the team file reach the planner, the developer and QC by variable name only, with how to sign in, and a value written in place of a name is refused",
+  withAccounts.every((text) => (text ?? "").includes(accountLine) && (text ?? "").includes("never print these values") && (text ?? "").includes("real sign-in API")) && refusedValue.includes("must be the name of a variable in .env") && JSON.stringify(resolved.repositories[0]?.testAccounts) === JSON.stringify([{ who: "Consumer", loginEnv: "EVAL_CONSUMER_PHONE", passwordEnv: "EVAL_PASSWORD" }]),
+  `${withAccounts.map((text) => (text ?? "").includes(accountLine)).join(",")} | ${refusedValue.slice(0, 120)}`,
 );
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {

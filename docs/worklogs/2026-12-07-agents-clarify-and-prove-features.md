@@ -132,3 +132,25 @@ PASS in merge mode each pull request that is not merged gets one status comment 
 PASS an unchanged status is not written again — 6 -> 6
 ```
 The real `gh api` calls (find the marked comment, then PATCH it or POST a new one) have not run against GitHub yet; the first real check after install is their proof. Lint, typecheck and unit tests (137/137) still pass, and acceptance-check passes 30/30.
+
+## Follow-up (v0.1.57): test accounts the agents can sign in with
+
+The owner gave test accounts (one each for Provider, Agent and Consumer) and asked how to provide them. Their values are only in gf-assistant-server's `.env`:
+- `EVAL_PROVIDER_PHONE`, `EVAL_AGENT_PHONE`, `EVAL_CONSUMER_PHONE`, `EVAL_PASSWORD`;
+- appended with the owner's go-ahead, without reading the file;
+- `.env` is gitignored.
+
+**Change:** a repository in `team.json` can list `testAccounts: [{ who, login, password }]`, where `login` and `password` are names of variables in `.env`.
+- A value written in their place is refused ("must be the name of a variable in .env, not a value").
+- The planner, developer, QC and the pull-request review agent get these names in their prompt. They are told to load the values in code the way the app loads its settings, never read `.env`, never print the values, and sign in through the product's real sign-in API.
+- A case that needs one of these signed-in roles is then something the agents check themselves, not work for a person.
+
+The local gofind-method `agent-fleet/team.json` now lists the three gf-assistant-server accounts by variable name. A daemon older than v0.1.57 ignores the key.
+
+**Result:** acceptance-check passed 31/31, including:
+```
+PASS test accounts named in the team file reach the planner, the developer and QC by variable name only, with how to sign in, and a value written in place of a name is refused — true,true,true | … must be the name of a variable in .env …
+```
+pr-review-check 33/33, team-file-check exit 0, lint and typecheck clean, unit tests 137/137.
+
+**Not proven yet:** that an agent finds go-find-api's sign-in endpoint and gets a token with these accounts. That needs `GOFIND_API_URL` in `.env` to point at the environment where the accounts exist, which the owner has not confirmed.

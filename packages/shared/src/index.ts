@@ -10,6 +10,7 @@ export type {
   PullRequestDecision,
   PullRequestReview,
   RepositorySettings,
+  TestAccount,
   ReviewVerdict,
   Run,
   RunMergeState,

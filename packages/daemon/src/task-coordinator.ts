@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, PROOF_SECTION_HEADING, proofGapOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
@@ -94,6 +94,7 @@ export interface TaskHost {
   createIssue(projectId: string, title: string, body: string): Promise<number>;
   developerLogOf(taskId: string): Promise<string>;
   gatesOf(projectId: string): string[];
+  testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
   persist(): Promise<void>;
   notifyTask(task: Task): void;
@@ -219,6 +220,17 @@ async function readOptional(path: string): Promise<string | null> {
     if (isFileNotFound(error)) return null;
     throw error;
   }
+}
+
+// Only the names of the variables reach a prompt; the values stay in the repository's .env, which
+// agents may not read but the code they run loads like the app does.
+export function describeTestAccounts(repository: string, accounts: readonly TestAccount[]): string {
+  if (accounts.length === 0) return "";
+  return [
+    `Test accounts for ${repository} are ready in its .env. Never read .env and never print these values; load them in your script the way the app loads its settings:`,
+    ...accounts.map((account) => `- ${account.who}: login \`${account.loginEnv}\`, password \`${account.passwordEnv}\``),
+    "To act as one of them, sign in inside your script through the product's real sign-in API (find it in the code) and use the token it returns. A case that needs one of these signed-in roles is never work for a person: check it yourself.",
+  ].join("\n");
 }
 
 function describeRepositories(projects: readonly Project[]): string {
@@ -936,6 +948,7 @@ export class TaskCoordinator {
       task.goal ? `The task author's idea of how to prove it, as a hint for the criteria (not a script to keep): ${task.goal.condition}` : "",
       task.acceptance.length > 0 ? `Commands the task author gave, which Agent Fleet still runs itself before the work may land: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
+      ...[home, ...others].map((project) => describeTestAccounts(project.name, this.host.testAccountsOf(project.id))),
       "Before the task breakdown, write a `## Real path` section: for each acceptance criterion, follow what the user does (the question asked, the button tapped) through the code the product really runs, from the entry point through routing and the agent or function that answers to the tools, prompts and data it reads, with file and line, for the exact case the criterion describes (for example a guest who is not signed in). Say where this task's change enters that path. If the change never reaches it, for example data the answering agent never reads or a step that stops the user before it, widen the plan to the real path and record that under ## Decisions.",
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding, never out of scope and never a reason to block.",
       "End the plan with these three sections:",
@@ -1063,6 +1076,7 @@ export class TaskCoordinator {
         describeReopen(task),
         describeDecisions(task),
         this.describeChecks(task, projectId),
+        describeTestAccounts(project.name, this.host.testAccountsOf(projectId)),
         "You run unattended: never ask questions and never wait for a person. Decide what is unclear yourself, in the way that fits the task and the code best, and say what you decided in proof.md.",
         this.describeProof(task),
         `Tests: if \`${TASK_GUIDE_PATH}\` exists in your working directory, read it first and follow its rules for tests and proof. Tests you write drive the real code path; when one fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. Do not run the repository's whole suites; Agent Fleet runs its gates itself. git is not available to you, so never claim anything that needs it, such as a diff or a branch name.`,
@@ -1202,6 +1216,7 @@ export class TaskCoordinator {
       "Hashes, greps, counts and 'the answer is not empty' never prove a criterion, and a check that also passes on the code before the change proves nothing.",
       `Read the diffs too and block on a real bug they add, naming file and line. The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read; test there.",
+      ...task.devRunIds.map((runId) => this.host.requireRun(runId).projectId).filter((projectId, index, all) => all.indexOf(projectId) === index).map((projectId) => describeTestAccounts(this.host.requireProject(projectId).name, this.host.testAccountsOf(projectId))),
       describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
       "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
       criteria.length > 0
@@ -1286,6 +1301,7 @@ export class TaskCoordinator {
         task.verification ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
         describeDecisions(task),
         this.describeChecks(task, project.id),
+        describeTestAccounts(project.name, this.host.testAccountsOf(project.id)),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");

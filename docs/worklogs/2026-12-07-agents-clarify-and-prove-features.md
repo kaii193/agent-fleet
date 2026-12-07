@@ -386,3 +386,21 @@ While reviewing the current tasks: b075c952's QC review was clear with 4/4 crite
 - acceptance-check passed 40/40, including `PASS a heading-like line inside copied program output (a code fence) does not cut the proof section, so every criterion after it is still counted — null`.
 - On b075c952's real review.md: `proofs read: [… → met, … → met, … → met, … → met]`, gap `null`, verdict `clear`.
 - Unit tests 137/137; lint and typecheck clean.
+
+## Follow-up (v0.1.71): conflict tasks finish their merge
+
+The owner: "sao cứ lỗi này". b075c952 (Resolve conflicts of PR #54 with dev) kept stopping with "Phần gộp code đã xong và đúng, nhưng lần gộp chưa được chốt". The Task Rescue Worker opened it unfinished four times.
+
+Two faults in Agent Fleet:
+1. Every dev run of a conflict task called `mergeForResolution` again, including later rounds that reuse a worktree still mid-merge. Git refused ("you have not concluded your merge"), so each round failed at start.
+2. `commitAll` committed only when `git status --porcelain` showed changes. With a merge in progress whose resolution equals the branch's own files, it made no commit. MERGE_HEAD stayed, the branch was not ahead, and landing had "no changes".
+
+**Change:**
+- `mergeForResolution` does nothing when a merge is already in progress, or when `origin/<base>` is already an ancestor of HEAD.
+- `commitAll` also commits when a merge is in progress, which concludes it as a two-parent merge commit.
+
+**Result:** acceptance-check passed 41/41, including:
+```
+PASS a later round on a worktree still mid-merge does not merge again, and landing ends the merge with a two-parent commit even when the resolution equals the branch's own file; an already merged base is not merged again — second=[] committed=true parents=2 stillMerging=false third=[]
+```
+recovery-check 25/25, pr-review-check 33/33, epic-check 25/25, unit tests 137/137, lint and typecheck clean.

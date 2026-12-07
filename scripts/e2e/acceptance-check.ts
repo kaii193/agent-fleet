@@ -530,9 +530,38 @@ git(conflictWork, "config", "user.name", "t");
 git(conflictWork, "config", "user.email", "t@example.invalid");
 const conflictedFiles = await systemLandingGit.mergeForResolution(conflictWork, "main", "Merge main into the pull request branch");
 const unmerged = git(conflictWork, "diff", "--name-only", "--diff-filter=U");
+const markersLeft = readFileSync(join(conflictWork, "shared.txt"), "utf8").includes("<<<<<<<");
+const mergeHeadAfterPrepare = git(conflictWork, "rev-parse", "-q", "--verify", "MERGE_HEAD");
+let secondMerge: string[] | string = "unset";
+try {
+  secondMerge = await systemLandingGit.mergeForResolution(conflictWork, "main", "Merge main into the pull request branch");
+} catch (error) {
+  secondMerge = error instanceof Error ? error.message : String(error);
+}
+writeFileSync(join(conflictWork, "shared.txt"), "feature side\n");
+const conflictBase = git(conflictWork, "rev-parse", "origin/feature");
+const hasMergeCommit = await systemLandingGit.commitAll(conflictWork, "fix: resolve conflicts with main", conflictBase);
+const parents = git(conflictWork, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").length - 1;
+let isStillMerging = true;
+try {
+  git(conflictWork, "rev-parse", "-q", "--verify", "MERGE_HEAD");
+} catch {
+  isStillMerging = false;
+}
+let thirdMerge: string[] | string = "unset";
+try {
+  thirdMerge = await systemLandingGit.mergeForResolution(conflictWork, "main", "Merge main into the pull request branch");
+} catch (error) {
+  thirdMerge = error instanceof Error ? error.message : String(error);
+}
+check(
+  "a later round on a worktree still mid-merge does not merge again, and landing ends the merge with a two-parent commit even when the resolution equals the branch's own file; an already merged base is not merged again",
+  JSON.stringify(secondMerge) === "[]" && hasMergeCommit && parents === 2 && !isStillMerging && JSON.stringify(thirdMerge) === "[]",
+  `second=${JSON.stringify(secondMerge)} committed=${hasMergeCommit} parents=${parents} stillMerging=${isStillMerging} third=${JSON.stringify(thirdMerge)}`,
+);
 check(
   "a conflict merge prepared for an agent leaves the markers in the files but nothing unmerged in git, since agents cannot run git to mark it resolved",
-  JSON.stringify(conflictedFiles) === JSON.stringify(["shared.txt"]) && unmerged === "" && readFileSync(join(conflictWork, "shared.txt"), "utf8").includes("<<<<<<<") && git(conflictWork, "rev-parse", "-q", "--verify", "MERGE_HEAD") !== "",
+  JSON.stringify(conflictedFiles) === JSON.stringify(["shared.txt"]) && unmerged === "" && markersLeft && mergeHeadAfterPrepare !== "",
   `conflicted=${JSON.stringify(conflictedFiles)} unmerged=${JSON.stringify(unmerged)}`,
 );
 const fencedReview = [

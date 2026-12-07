@@ -52,6 +52,20 @@ function ghCommand(): { file: string; prefix: string[] } {
   return { file: configured ?? "gh", prefix: [] };
 }
 
+async function isMerging(worktreePath: string): Promise<boolean> {
+  return runGit(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktreePath).then(
+    (output) => output.trim().length > 0,
+    () => false,
+  );
+}
+
+async function isAncestor(worktreePath: string, ancestor: string, descendant: string): Promise<boolean> {
+  return runGit(["merge-base", "--is-ancestor", ancestor, descendant], worktreePath).then(
+    () => true,
+    () => false,
+  );
+}
+
 function runGh(args: readonly string[], cwd: string): Promise<string> {
   const { file, prefix } = ghCommand();
   return new Promise((resolve, reject) => {
@@ -103,7 +117,7 @@ export const systemLandingGit: LandingGit = {
   },
   async commitAll(worktreePath, message, baseCommit) {
     const status = await wrapGit("git status", () => runGit(["status", "--porcelain"], worktreePath));
-    if (status.trim()) {
+    if (status.trim() || (await isMerging(worktreePath))) {
       await wrapGit("git add", () => runGit(["add", "--all"], worktreePath));
       await wrapGit("git commit", () => runGit(["commit", "-q", "-m", headerOnly(message)], worktreePath));
     }
@@ -154,6 +168,10 @@ export const systemLandingGit: LandingGit = {
   },
   async mergeForResolution(worktreePath, branch, message) {
     await wrapGit(`git fetch origin ${branch}`, () => runGit(["fetch", "--quiet", "origin", branch], worktreePath));
+    // A later round of the same task reuses this worktree: a merge still in progress is the one
+    // the agent is resolving, and a branch already merged needs nothing more.
+    if (await isMerging(worktreePath)) return [];
+    if (await isAncestor(worktreePath, `origin/${branch}`, "HEAD")) return [];
     try {
       await runGit(["merge", "--no-ff", "-m", headerOnly(message), `origin/${branch}`], worktreePath);
       return [];

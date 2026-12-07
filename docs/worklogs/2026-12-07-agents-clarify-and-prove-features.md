@@ -354,3 +354,22 @@ PASS opening the app again while it sits in the tray hands over to the running a
 3/3 checks passed
 ```
 Not covered by a check: the tray menu items themselves (they need a click on the tray icon) and "Chạy lại ngay" (needs a real pause). Lint, typecheck clean; unit tests 137/137.
+
+## Follow-up (v0.1.69): conflict tasks no longer wait on git's view of the merge
+
+Reviewing the stopped tasks ("review tasks stopped đi"), two were stopped:
+- **30e0e2e6:** closed correctly by the sweep (mvp#1436 merged); it can be deleted.
+- **b075c952 "Resolve conflicts of PR #54 with dev":** the code was merged correctly and every check passed. But the goal check failed every round on one git index entry: the file was still "unmerged" until someone ran `git add`, and agents cannot run git. It was a dead loop.
+
+**Change:**
+- `mergeForResolution` stages the conflicted files (with their markers) right after the merge stops. Git then shows nothing unmerged; the merge stays in progress and Agent Fleet commits it at landing as before.
+- The developer is told Agent Fleet staged the files and commits the merge itself, so git's view of the merge is never part of the proof.
+- The planner of a conflict task is told no criterion may depend on git's view of the merge (staged, resolved, the index, a commit): the proof is no marker left and the repository's checks passing.
+
+**Result:** acceptance-check passed 39/39, including:
+```
+PASS a conflict merge prepared for an agent leaves the markers in the files but nothing unmerged in git, since agents cannot run git to mark it resolved — conflicted=["shared.txt"] unmerged=""
+```
+recovery-check 25/25, pr-review-check 33/33, unit tests 137/137, lint and typecheck clean.
+
+b075c952 was prepared before this change. Its code is right, so "Pass → Done" lets Agent Fleet commit the merge and push it to the pull request.

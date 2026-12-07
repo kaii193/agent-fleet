@@ -287,7 +287,7 @@ function describeDecisions(task: Task): string {
 function describeConflictMerge(task: Task): string {
   const base = task.fixesPullRequest?.mergeBase;
   if (!base) return "";
-  return `Before you started, agent-fleet merged origin/${base} into this worktree to bring the pull request up to date, and the merge left conflict markers (<<<<<<<, =======, >>>>>>>). Find every file that still has them with the Grep tool, resolve each conflict so both sides keep working, and leave no marker behind. Do not drop the other side's changes.`;
+  return `Before you started, agent-fleet merged origin/${base} into this worktree to bring the pull request up to date, and the merge left conflict markers (<<<<<<<, =======, >>>>>>>). Find every file that still has them with the Grep tool, resolve each conflict so both sides keep working, and leave no marker behind. Do not drop the other side's changes. Agent Fleet already staged these files and commits the merge itself, so what git reports about the merge is never part of the proof: no marker left and the checks passing are.`;
 }
 
 function describeReopen(task: Task): string {
@@ -950,6 +950,7 @@ export class TaskCoordinator {
       task.goal ? `The task author's idea of how to prove it, as a hint for the criteria (not a script to keep): ${task.goal.condition}` : "",
       task.acceptance.length > 0 ? `Commands the task author gave, which Agent Fleet still runs itself before the work may land: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
+      task.fixesPullRequest?.mergeBase ? `This task resolves the conflicts of merging origin/${task.fixesPullRequest.mergeBase} into a pull request. Agent Fleet stages the conflicted files and commits the merge itself, and agents cannot run git, so no criterion may depend on git's view of the merge (staged, resolved, the index, a commit): prove it by no conflict marker left and the repository's checks passing.` : "",
       ...[home, ...others].map((project) => describeTestAccounts(project.name, this.host.testAccountsOf(project.id))),
       "Before the task breakdown, write a `## Real path` section: for each acceptance criterion, follow what the user does (the question asked, the button tapped) through the code the product really runs, from the entry point through routing and the agent or function that answers to the tools, prompts and data it reads, with file and line, for the exact case the criterion describes (for example a guest who is not signed in). Say where this task's change enters that path. If the change never reaches it, for example data the answering agent never reads or a step that stops the user before it, widen the plan to the real path and record that under ## Decisions.",
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding, never out of scope and never a reason to block.",

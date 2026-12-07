@@ -506,6 +506,35 @@ check(
   stageWhileVerifying === "reviewing" && checkingWhileVerifying && neighbourStartedWhileVerifying && isCheckingClearedAtReview,
   `stage=${stageWhileVerifying} neighbour started after ${devStartedAt.has("Neighbour waiting for a slot") ? (devStartedAt.get("Neighbour waiting for a slot") ?? 0) - verifyingSince : "never"} ms, slow review started=${reviewPrompts.some((prompt) => prompt.title === "Slow acceptance check")}`,
 );
+const conflictOrigin = join(WORK, "conflict-origin.git");
+const conflictSeed = join(WORK, "conflict-seed");
+const conflictWork = join(WORK, "conflict-work");
+git(WORK, "init", "-q", "--bare", "-b", "main", conflictOrigin);
+mkdirSync(conflictSeed);
+git(conflictSeed, "init", "-q", "-b", "main");
+writeFileSync(join(conflictSeed, "shared.txt"), "base\n");
+git(conflictSeed, "add", "-A");
+git(conflictSeed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base");
+git(conflictSeed, "remote", "add", "origin", conflictOrigin);
+git(conflictSeed, "push", "-q", "origin", "main");
+git(conflictSeed, "checkout", "-q", "-b", "feature");
+writeFileSync(join(conflictSeed, "shared.txt"), "feature side\n");
+git(conflictSeed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "feature");
+git(conflictSeed, "push", "-q", "origin", "feature");
+git(conflictSeed, "checkout", "-q", "main");
+writeFileSync(join(conflictSeed, "shared.txt"), "main side\n");
+git(conflictSeed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "main moved");
+git(conflictSeed, "push", "-q", "origin", "main");
+git(WORK, "clone", "-q", "--branch", "feature", conflictOrigin, conflictWork);
+git(conflictWork, "config", "user.name", "t");
+git(conflictWork, "config", "user.email", "t@example.invalid");
+const conflictedFiles = await systemLandingGit.mergeForResolution(conflictWork, "main", "Merge main into the pull request branch");
+const unmerged = git(conflictWork, "diff", "--name-only", "--diff-filter=U");
+check(
+  "a conflict merge prepared for an agent leaves the markers in the files but nothing unmerged in git, since agents cannot run git to mark it resolved",
+  JSON.stringify(conflictedFiles) === JSON.stringify(["shared.txt"]) && unmerged === "" && readFileSync(join(conflictWork, "shared.txt"), "utf8").includes("<<<<<<<") && git(conflictWork, "rev-parse", "-q", "--verify", "MERGE_HEAD") !== "",
+  `conflicted=${JSON.stringify(conflictedFiles)} unmerged=${JSON.stringify(unmerged)}`,
+);
 const globalSkills = join(WORK, "global-skills");
 for (const skill of ["gf-write-requirement", "gf-fleet-task"]) {
   mkdirSync(join(globalSkills, skill), { recursive: true });

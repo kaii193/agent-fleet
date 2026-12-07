@@ -161,6 +161,10 @@ export const systemLandingGit: LandingGit = {
       if (!(error instanceof GitCommandError)) throw error;
       const conflicted = (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath)).trim().split("\n").filter(Boolean);
       if (conflicted.length === 0) throw new LandingError(`Merging ${branch} into the worktree failed: ${error.message.slice(0, 300)}`);
+      // Agents may not run git, so they could never mark a file resolved, and a goal check reading
+      // `git status` would keep failing. Staging the files with their markers leaves the merge in
+      // progress for Agent Fleet to commit; the markers in the files are what the agent resolves.
+      await runGit(["add", "--", ...conflicted], worktreePath);
       return conflicted;
     }
   },

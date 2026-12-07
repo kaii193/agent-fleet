@@ -5,8 +5,8 @@ import { basename, join, resolve } from "node:path";
 import type { AgentProfile, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
 import { decide, manualChecksDoneOf, openManualChecksOf } from "../../packages/daemon/src/pr-reviewer.ts";
-import { BASELINE_NOTE_PREFIX, planAcceptanceOf, planDecisionsOf, planNeedsPersonOf } from "../../packages/daemon/src/task-coordinator.ts";
-import { criteriaOf } from "../../packages/shared/src/acceptance-proof.ts";
+import { personTodosOf, planCriteriaOf, planDecisionsOf } from "../../packages/daemon/src/task-coordinator.ts";
+import { criteriaOf, localImagesOf } from "../../packages/shared/src/acceptance-proof.ts";
 import { lastMatchingIn } from "../../packages/daemon/src/json-block.ts";
 import { readTaskWritingGuide } from "../../packages/mcp/src/writing-guide.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
@@ -72,6 +72,7 @@ const devPrompts: Array<{ title: string; text: string }> = [];
 const diagnosisPrompts: string[] = [];
 const reviewPrompts: Array<{ title: string; text: string }> = [];
 const devRounds = new Map<string, number>();
+const proofFolderReady: boolean[] = [];
 const reviewRounds = new Map<string, number>();
 let idCounter = 0;
 const input_events: RunEvent[] = [];
@@ -82,19 +83,22 @@ function instructionsOf(input: StartClaudeRunInput): string {
   return `${input.prompt}\n${file && existsSync(file) ? readFileSync(file, "utf8") : ""}`;
 }
 
+const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010806000000", "hex");
+const CRITERIA_PLAN = "# Plan\n\n## Real path\nThe home page reads feature.txt.\n\n## Tiêu chí\n- Khách chưa đăng nhập mở trang chủ thấy chữ real — Bằng chứng: Ảnh chụp trang chủ khi chưa đăng nhập\n- Gọi GET /feature trả về real — Bằng chứng: curl GET /feature\n\n## Decisions\n- None\n\n## Cần người làm\n- None\n";
+
 function act(role: string, title: string, text: string, worktree: string): string {
   if (role === "supervise") {
     supervisorPrompts.push(text);
-    return "Readiness: ready\nRisk: low\nCommit: feat(calc): make the feature real\nReasons: clear";
+    return `Risk: low\nCommit: feat(calc): make the feature real\nIssue: ${title === "Needs an issue" ? "required" : "not-required"}\nReasons: clear`;
   }
   if (role === "plan") {
     planPrompts.push(text);
     const planPath = /Write the plan to exactly (.+?\.md) \(/.exec(text)?.[1] ?? "";
     const orderPath = /Then write (.+?order\.json) as JSON/.exec(text)?.[1] ?? "";
     const plans: Record<string, string> = {
-      "Plan finds a dead end": "# Plan\n\n## Real path\nThe guest is stopped by the login wall before the answer.\n\n## Decisions\n- Give the answering agent the new data as well — the change never reached the answer a guest gets\n\n## Needs a person\n- None\n",
-      "Planner replaces a passing check": "# Plan\n\n## Real path\nfeature.txt is read by accept.mjs.\n\n## Decisions\n- None\n\n## Acceptance commands\n- `node accept.mjs` checks that feature.txt says real\n\n## Needs a person\n- None\n",
-      "Plan needs a person": "# Plan\n\n## Real path\nThe embedding API is called with a key the repository does not have.\n\n## Decisions\n- None\n\n## Needs a person\n- Add the embedding key to the repository's .env\n",
+      "Plan finds a dead end": "# Plan\n\n## Real path\nThe guest is stopped by the login wall before the answer.\n\n## Decisions\n- Give the answering agent the new data as well — the change never reached the answer a guest gets\n\n## Cần người làm\n- None\n",
+      "Plan writes criteria": CRITERIA_PLAN,
+      "Plan needs a person": "# Plan\n\n## Real path\nThe embedding API is called with a key the repository does not have.\n\n## Decisions\n- None\n\n## Cần người làm\n- Add the embedding key to the repository's .env\n",
     };
     if (planPath) writeFileSync(planPath, plans[title] ?? "# Plan\n\n## Decisions\n- None\n");
     if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [["calc"]] }));
@@ -111,22 +115,28 @@ function act(role: string, title: string, text: string, worktree: string): strin
     const round = (reviewRounds.get(title) ?? 0) + 1;
     reviewRounds.set(title, round);
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
-    const addsChecks = title === "Reviewer adds a check" && round === 1;
+    const qcDirectory = /Save your own evidence in (.+?): screenshots/.exec(text)?.[1] ?? "";
+    if (title === "Acceptance fails until real" && qcDirectory) {
+      mkdirSync(qcDirectory, { recursive: true });
+      writeFileSync(join(qcDirectory, "1-home.png"), PNG);
+    }
     const proofs: Record<string, string> = {
-      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** đọc tính năng sau khi sửa.\n\n**Thấy được:**\n> feature: real — Tiếng Việt in ra được\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n# Review: REVIEW-TITLE-MUST-NOT-LEAK\n\nReviewer notes that belong to the review only.\n\n",
+      "Acceptance fails until real": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n**Đã thử:** mở trang chủ sau khi sửa.\n\n**Bằng chứng:**\n\n![Trang chủ hiện chữ real](qc/1-home.png)\n\n```\nfeature: real — Tiếng Việt in ra được\n```\n\n<sub>Lệnh: `node accept.mjs`</sub>\n\n# Review: REVIEW-TITLE-MUST-NOT-LEAK\n\nReviewer notes that belong to the review only.\n\n",
       "Review proves only part": round === 1
-        ? "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Thấy được:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Chưa đạt\n\n**Đã thử:** chưa có lệnh nào in câu trả lời.\n\n"
-        : "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Thấy được:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi bye.\n\n**Thấy được:**\n> Hỏi: bye\n> Trả lời: goodbye\n\n",
+        ? "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Bằng chứng:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Chưa đạt\n\n**Đã thử:** chưa có lệnh nào in câu trả lời.\n\n"
+        : "## Tiêu chí hoàn thành\n\n### 1. asking hi answers hello\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi hi.\n\n**Bằng chứng:**\n> Hỏi: hi\n> Trả lời: hello\n\n### 2. asking bye answers goodbye\n\n**Kết quả:** Đạt\n\n**Đã thử:** khách hỏi bye.\n\n**Bằng chứng:**\n> Hỏi: bye\n> Trả lời: goodbye\n\n",
+      "Needs an issue": "## Tiêu chí hoàn thành\n\n### 1. feature.txt says real\n\n**Kết quả:** Đạt\n\n",
+      "Plan writes criteria": "## Tiêu chí hoàn thành\n\n### 1. Khách chưa đăng nhập mở trang chủ thấy chữ real\n\n**Kết quả:** Đạt\n\n### 2. Gọi GET /feature trả về real\n\n**Kết quả:** Cần người làm\n\n",
     };
     const proof = proofs[title] ?? "";
-    const body = addsChecks
-      ? "# Review\n\n## Added checks\n- `node accept.mjs --anchor` shows the anchor read from the block the model really receives\n- `node size.mjs` keeps the block at most 700 tokens\n- Show the answer by hand\n\nSummary: Cần chứng minh trên đường code thật.\nVerdict: blocking\n"
-      : `# Review\n\n${proof}## Manual checks for the person merging\n- Try it once against the running server\n\nSummary: Ổn.\nVerdict: clear\n`;
+    const body = `# Review\n\n${proof}## Cần người làm\n- Try it once against the running server\n\nSummary: Ổn.\nVerdict: clear\n`;
     if (reviewPath) writeFileSync(reviewPath, body);
     return "done";
   }
   if (role !== "dev") return "done";
   devPrompts.push({ title, text });
+  const proofFolder = /real evidence saved in (.+?), the way/.exec(text)?.[1];
+  if (proofFolder) proofFolderReady.push(existsSync(proofFolder));
   const round = (devRounds.get(title) ?? 0) + 1;
   devRounds.set(title, round);
   if (title === "Acceptance fails until real") writeFileSync(join(worktree, "feature.txt"), round === 1 ? "fake\n" : "real\n");
@@ -136,7 +146,7 @@ function act(role: string, title: string, text: string, worktree: string): strin
     else rmSync(join(worktree, "lint-error.txt"), { force: true });
   }
   if (title === "Never makes progress") writeFileSync(join(worktree, "feature.txt"), `fake ${round}\n`);
-  if (title === "Reviewer adds a check" || title === "Plan finds a dead end" || title === "Planner replaces a passing check" || title === "Review proves only part") writeFileSync(join(worktree, "feature.txt"), "real\n");
+  if (["Plan finds a dead end", "Plan writes criteria", "Plan needs a person", "Needs an issue", "Review proves only part"].includes(title)) writeFileSync(join(worktree, "feature.txt"), "real\n");
   input_events.push({ kind: "assistant-text", text: `Ran the acceptance command for ${title}, round ${round}` });
   return "Goal: met — everything passes";
 }
@@ -243,15 +253,14 @@ const description = "The feature works for real.\nDone when:\n- feature.txt says
 const acceptanceTask = await orchestrator.createTask({ ...draft, title: "Acceptance fails until real", description, acceptance: [ACCEPTANCE] });
 const gateTask = await orchestrator.createTask({ ...draft, title: "Gate fails once", description: "x", acceptance: [ACCEPTANCE] });
 const stuckTask = await orchestrator.createTask({ ...draft, title: "Never makes progress", description: "x", acceptance: [ACCEPTANCE] });
-const addedTask = await orchestrator.createTask({ ...draft, title: "Reviewer adds a check", description: "Keep the block at most 500 tokens.", acceptance: [ACCEPTANCE] });
 const passingTask = await orchestrator.createTask({ ...draft, title: "Check already passes", description: "x", acceptance: [GATE] });
 const planned = { ...draft, description: "x", mode: { kind: "workflow" as const, workflowId: "plan-dev-review" } };
 const deadEndTask = await orchestrator.createTask({ ...planned, title: "Plan finds a dead end", acceptance: [ACCEPTANCE] });
-const replacedTask = await orchestrator.createTask({ ...planned, title: "Planner replaces a passing check", acceptance: [GATE] });
+const criteriaTask = await orchestrator.createTask({ ...planned, title: "Plan writes criteria", acceptance: [ACCEPTANCE] });
 const personTask = await orchestrator.createTask({ ...planned, title: "Plan needs a person", acceptance: [ACCEPTANCE] });
-const noPlannerTask = await orchestrator.createTask({ ...draft, title: "No planner for a passing check", description: "x", acceptance: [GATE] });
+const issueTask = await orchestrator.createTask({ ...draft, title: "Needs an issue", description: "Make the feature real.\nDone when:\n- feature.txt says real", acceptance: [ACCEPTANCE] });
 const partTask = await orchestrator.createTask({ ...draft, title: "Review proves only part", description: "Chat answers greetings.\n\nXong khi:\n- asking hi answers hello\n- asking bye answers goodbye\n\nKiểm tra khi merge:\n- none", acceptance: [ACCEPTANCE] });
-const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, addedTask.id, deadEndTask.id, replacedTask.id, partTask.id];
+const ids = [acceptanceTask.id, gateTask.id, stuckTask.id, deadEndTask.id, criteriaTask.id, personTask.id, issueTask.id, partTask.id];
 
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
@@ -259,33 +268,21 @@ const byId = (id: string): Task => {
   return task;
 };
 const checkDeadline = Date.now() + DEADLINE_MS;
-while (Date.now() < checkDeadline && ![...ids, passingTask.id, personTask.id, noPlannerTask.id].map(byId).every((task) => task.isChecked && task.stage !== "checking")) await sleep(200);
+while (Date.now() < checkDeadline && ![...ids, passingTask.id].map(byId).every((task) => task.isChecked && task.stage !== "checking")) await sleep(200);
 const alreadyPassing = byId(passingTask.id);
-const baselinePath = join(WORK, "tasks", acceptanceTask.id, "acceptance-at-base.md");
 check(
-  "an acceptance command that already passes on the code before the change is caught at the readiness check and sent to a planner, before any work starts",
-  alreadyPassing.stage === "on-hold" && alreadyPassing.isUnclear && (alreadyPassing.readinessNote ?? "").startsWith(BASELINE_NOTE_PREFIX) && (alreadyPassing.readinessNote ?? "").includes("already pass on the code before the change") && (alreadyPassing.readinessNote ?? "").includes(GATE) && alreadyPassing.devRunIds.length === 0,
-  `stage=${alreadyPassing.stage} note=${(alreadyPassing.readinessNote ?? "").slice(0, 120)}`,
+  "the supervisor only judges risk and the commit: a task whose command already passes before the change is not sent back, and nothing waits for a person",
+  alreadyPassing.stage === "on-hold" && !alreadyPassing.isUnclear && alreadyPassing.readinessNote === "clear" && supervisorPrompts.every((prompt) => prompt.includes("never sent back") && !prompt.includes("Readiness:")) && !existsSync(join(WORK, "tasks", acceptanceTask.id, "acceptance-at-base.md")),
+  `stage=${alreadyPassing.stage} note=${alreadyPassing.readinessNote} unclear=${alreadyPassing.isUnclear}`,
 );
+const withIssue = byId(issueTask.id);
+const fakeIssues = existsSync(join(WORK, "fake-issues.json")) ? (JSON.parse(readFileSync(join(WORK, "fake-issues.json"), "utf8")) as Array<{ number: number; title: string }>) : [];
 check(
-  "an acceptance command that fails before the change lets the task through, and its output before the change is kept",
-  byId(acceptanceTask.id).stage === "on-hold" && existsSync(baselinePath) && readFileSync(baselinePath, "utf8").includes("feature: missing"),
-  `stage=${byId(acceptanceTask.id).stage} baseline=${existsSync(baselinePath)}`,
+  "when the repository requires an issue and the task names none, Agent Fleet creates one and links it instead of asking",
+  fakeIssues.length === 1 && fakeIssues[0]?.title === "Needs an issue" && withIssue.description.endsWith(`Refs #${fakeIssues[0]?.number}`) && (withIssue.readinessNote ?? "").includes(`đã tạo issue #${fakeIssues[0]?.number}`) && byId(acceptanceTask.id).description === description,
+  `issues=${JSON.stringify(fakeIssues)} note=${withIssue.readinessNote}`,
 );
-check(
-  "the supervisor is told an acceptance command must check the content and fail before the change",
-  supervisorPrompts.some((prompt) => prompt.includes("never only that an answer exists") && prompt.includes("on the code before the change")),
-  `${supervisorPrompts.length} supervisor prompt(s)`,
-);
-await orchestrator.updateTask(passingTask.id, { title: alreadyPassing.title, description: alreadyPassing.description, goal: null, acceptance: [ACCEPTANCE], mode: alreadyPassing.mode, risk: alreadyPassing.risk, priority: alreadyPassing.priority, dependsOn: [], targetBranch: null, integrationBranch: null, parentId: null });
-const recheckDeadline = Date.now() + DEADLINE_MS;
-while (Date.now() < recheckDeadline && !(byId(passingTask.id).isChecked && byId(passingTask.id).stage !== "checking")) await sleep(200);
-check(
-  "fixing a task sent back for its acceptance commands checks it again, and it waits in the queue once its command fails before the change",
-  byId(passingTask.id).stage === "on-hold" && byId(passingTask.id).readinessNote === "clear",
-  `stage=${byId(passingTask.id).stage} note=${byId(passingTask.id).readinessNote}`,
-);
-await orchestrator.startTasks([...ids, personTask.id, noPlannerTask.id]);
+await orchestrator.startTasks(ids);
 const isSettled = (task: Task) => ["done", "failed", "on-hold"].includes(task.stage) && !task.recovery;
 const deadline = Date.now() + DEADLINE_MS;
 while (Date.now() < deadline) {
@@ -297,15 +294,26 @@ while (Date.now() < deadline) {
 const accepted = byId(acceptanceTask.id);
 const fixPrompt = devPrompts.find((prompt) => prompt.title === "Acceptance fails until real" && prompt.text.includes("These failed and must pass"));
 check(
-  "an acceptance command that fails sends the work back even though the developer and the reviewer said it passed, and passes on the next round",
+  "an acceptance command that fails sends the work back even though the developer and QC said it passed, and passes on the next round",
   accepted.stage === "done" && devRounds.get("Acceptance fails until real") === 2 && fixPrompt?.text.includes(ACCEPTANCE) === true && accepted.verification?.passed === true,
   `stage=${accepted.stage} devRounds=${devRounds.get("Acceptance fails until real")} verification=${JSON.stringify(accepted.verification?.failures)}`,
 );
 const firstDev = devPrompts.find((prompt) => prompt.title === "Acceptance fails until real");
+const proofDirectory = join(WORK, "tasks", acceptanceTask.id, "proof");
 check(
-  "the developer is told which commands Agent Fleet runs itself, to run the acceptance commands but not the gates, and that a background command may take up to 60 minutes",
-  firstDev?.text.includes("Agent Fleet itself runs the task's acceptance commands") === true && firstDev.text.includes(ACCEPTANCE) && firstDev.text.includes(`gates itself: \`${GATE}\``) && firstDev.text.includes("Do not run them yourself") && firstDev.text.includes("acceptance-at-base.md") && firstDev.text.includes("waits up to 60 minutes"),
+  "the developer is told which commands Agent Fleet runs itself, not to run the gates, and to prove each criterion with a screenshot, a curl call or a script saved in the task's proof folder",
+  firstDev?.text.includes("Agent Fleet itself runs the task's acceptance commands") === true && firstDev.text.includes(`gates itself: \`${GATE}\``) && firstDev.text.includes("Do not run them yourself") && firstDev.text.includes("waits up to 60 minutes") && firstDev.text.includes("1. feature.txt says real") && firstDev.text.includes("- Ảnh chụp") && firstDev.text.includes("- curl") && firstDev.text.includes("- Script") && firstDev.text.includes(proofDirectory) && firstDev.text.includes("msedge.exe") && firstDev.text.includes("Open the image with Read") && firstDev.text.includes("never wait for a person") && !firstDev.text.includes("acceptance-at-base.md"),
   "",
+);
+check(
+  "the proof folder exists before every developer run that is asked to save evidence in it",
+  proofFolderReady.length > 0 && proofFolderReady.every(Boolean),
+  JSON.stringify(proofFolderReady),
+);
+check(
+  "a task with criteria loops until each one is proven in proof.md, for up to 8 rounds",
+  firstDev?.text.startsWith("/goal ") === true && firstDev.text.includes(join(proofDirectory, "proof.md")) && firstDev.text.includes("a screenshot you opened and checked"),
+  firstDev?.text.slice(0, 200) ?? "",
 );
 const verificationText = accepted.verification ? readFileSync(accepted.verification.path, "utf8") : "";
 check("checks run with UTF-8 output, so Vietnamese prints", verificationText.includes("Tiếng Việt in ra được"), verificationText.slice(0, 160).replace(/\n/g, " | "));
@@ -313,20 +321,26 @@ check("a gate that already fails at the base commit does not count against the t
 const ledger = JSON.parse(readFileSync(join(WORK, "fake-prs.json"), "utf8")) as Array<{ title: string; body: string }>;
 const body = ledger.find((pr) => pr.body.includes("Try it on a real phone"))?.body ?? "";
 check(
-  "the pull request opens with each criterion in plain words, its result, what was tried and what was seen, then the manual checks as boxes, with the full check output folded away",
-  body.indexOf("## Tiêu chí hoàn thành") >= 0 && body.indexOf("## Tiêu chí hoàn thành") < body.indexOf("## Manual checks") && body.includes("### 1. feature.txt says real") && body.includes("**Kết quả:** Đạt") && body.includes("> feature: real") && !body.includes("REVIEW-TITLE-MUST-NOT-LEAK") && body.split("## Tiêu chí hoàn thành").length === 2 && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server"),
-  body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [") || line.startsWith("<summary>")).join(" | "),
+  "the pull request opens with each criterion, its result, what was tried and the evidence, says where the screenshot is instead of embedding it, then lists what only a person can do as boxes",
+  body.indexOf("## Tiêu chí hoàn thành") >= 0 && body.indexOf("## Tiêu chí hoàn thành") < body.indexOf("## Cần người làm") && body.includes("### 1. feature.txt says real") && body.includes("**Kết quả:** Đạt") && body.includes("feature: real") && body.includes(`_(Trang chủ hiện chữ real: ảnh chụp xem trong Agent Fleet, task ${acceptanceTask.id.slice(0, 8)} → Tiêu chí hoàn thành)_`) && !body.includes("qc/1-home.png") && !body.includes("REVIEW-TITLE-MUST-NOT-LEAK") && body.split("## Tiêu chí hoàn thành").length === 2 && body.includes("<summary>Checks Agent Fleet ran itself (full output)</summary>") && body.includes("- [ ] Try it on a real phone") && body.includes("- [ ] Try it once against the running server") && !body.includes("## Manual checks"),
+  body.split("\n").filter((line) => line.startsWith("## ") || line.startsWith("- [") || line.startsWith("<summary>") || line.startsWith("_(")).join(" | "),
+);
+const documents = await orchestrator.getTaskDocuments(acceptanceTask.id);
+check(
+  "the app gets QC's screenshot from the task folder as an image it can show, and only images under qc/ or proof/ are read",
+  documents.images["qc/1-home.png"]?.startsWith("data:image/png;base64,") === true && JSON.stringify(localImagesOf("![a](qc/1.png) ![b](../secret.png) ![c](https://x.invalid/c.png) ![d](proof/2-api.png)")) === JSON.stringify(["qc/1.png", "proof/2-api.png"]),
+  Object.keys(documents.images).join(", "),
 );
 const acceptanceReview = reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "";
 check(
-  "the reviewer is given the task's criteria and asked for each one's real output, with the exact input and output for what a user asks or sees",
-  acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("> Hỏi: …") && acceptanceReview.includes("No command lines in it") && acceptanceReview.includes("a rule you cannot quote does not exist") && planPrompts.every((prompt) => prompt.includes("a test file being there or not is never a finding")),
+  "QC is told to test every criterion itself (screenshot it opens, curl, script), save its own evidence, and write each result with that evidence",
+  acceptanceReview.includes("You are QC") && acceptanceReview.includes("test every criterion yourself") && acceptanceReview.includes("open the image with Read") && acceptanceReview.includes(join(WORK, "tasks", acceptanceTask.id, "qc")) && acceptanceReview.includes("`## Tiêu chí hoàn thành`") && acceptanceReview.includes("1. feature.txt says real") && acceptanceReview.includes("`**Bằng chứng:**`") && acceptanceReview.includes("Cần người làm") && acceptanceReview.includes("a rule you cannot quote does not exist") && !acceptanceReview.includes("## Added checks") && planPrompts.every((prompt) => prompt.includes("a test file being there or not is never a finding")),
   "",
 );
 const part = byId(partTask.id);
 check(
-  "a review that leaves a criterion unproven is blocking even when it says clear, and the task lands once every criterion has its proof",
-  part.stage === "done" && reviewRounds.get("Review proves only part") === 2 && devRounds.get("Review proves only part") === 2,
+  "QC leaving a criterion not met is blocking even when it says clear, and the task lands once every criterion works",
+  part.stage === "done" && reviewRounds.get("Review proves only part") === 2 && devRounds.get("Review proves only part") === 2 && devPrompts.some((prompt) => prompt.title === "Review proves only part" && prompt.text.includes("make every criterion marked Chưa đạt work")),
   `stage=${part.stage} reviewRounds=${reviewRounds.get("Review proves only part")} devRounds=${devRounds.get("Review proves only part")}`,
 );
 check(
@@ -340,62 +354,52 @@ check("a failing repository gate sends the work back, and the task lands once it
 
 const stuck = byId(stuckTask.id);
 check(
-  "the same failing checks three rounds in a row stop the loop well before the 20-round limit",
-  stuck.stage === "failed" && (devRounds.get("Never makes progress") ?? 0) <= 4 && (stuck.verification?.repeats ?? 0) >= 2,
-  `stage=${stuck.stage} devRounds=${devRounds.get("Never makes progress")} repeats=${stuck.verification?.repeats} reason=${(stuck.failureReason ?? "").slice(0, 100)}`,
+  "the same failing checks three rounds in a row stop the loop well before the 20-round limit, without handing the task to a person",
+  stuck.stage === "failed" && (devRounds.get("Never makes progress") ?? 0) <= 4 && (stuck.verification?.repeats ?? 0) >= 2 && stuck.needsPerson === null,
+  `stage=${stuck.stage} devRounds=${devRounds.get("Never makes progress")} repeats=${stuck.verification?.repeats} needsPerson=${stuck.needsPerson} reason=${(stuck.failureReason ?? "").slice(0, 100)}`,
 );
 
-const added = byId(addedTask.id);
-const secondDev = devPrompts.filter((prompt) => prompt.title === "Reviewer adds a check")[1];
-const addedVerification = added.verification ? readFileSync(added.verification.path, "utf8") : "";
-check(
-  "a check the reviewer adds as a command becomes an acceptance command Agent Fleet runs itself; one with a new number and one without a command are dropped",
-  added.stage === "done" && JSON.stringify(added.acceptance) === JSON.stringify([ACCEPTANCE, "node accept.mjs --anchor"]) && added.decisions.length === 0 && secondDev?.text.includes("`node accept.mjs --anchor`") === true && addedVerification.includes("node accept.mjs --anchor`: **passed**"),
-  `stage=${added.stage} acceptance=${JSON.stringify(added.acceptance)} decisions=${added.decisions.length}`,
-);
-const reviewText = reviewPrompts.find((prompt) => prompt.title === "Reviewer adds a check")?.text ?? "";
-check(
-  "the reviewer judges criteria on what the feature really produces and writes added checks as commands",
-  reviewText.includes("read the answer it gives") && reviewText.includes("starts with the exact shell command in backticks") && reviewText.includes("acceptance-at-base.md"),
-  "",
-);
-
-const personDeadline = Date.now() + DEADLINE_MS;
-while (Date.now() < personDeadline && ![personTask.id, noPlannerTask.id].map(byId).every((task) => task.stage === "needs-input" || task.stage === "failed")) await sleep(200);
 const deadEnd = byId(deadEndTask.id);
-const deadEndBody = ledger.find((pr) => pr.title.toLowerCase().includes("dead end") || pr.body.includes("Give the answering agent the new data"))?.body ?? "";
+const deadEndBody = ledger.find((pr) => pr.body.includes("Give the answering agent the new data"))?.body ?? "";
 check(
   "the planner decides a dead end itself, the task goes on, and the decision is recorded and written into the pull request",
-  deadEnd.stage === "done" && deadEnd.decisions.some((decision) => decision.by === "planner" && decision.note.startsWith("Give the answering agent the new data")) && deadEndBody.includes("By the planner: Give the answering agent the new data") && planPrompts.some((prompt) => prompt.includes("## Real path") && prompt.includes("## Decisions") && prompt.includes("## Needs a person") && prompt.includes("nobody answers questions")),
+  deadEnd.stage === "done" && deadEnd.decisions.some((decision) => decision.by === "planner" && decision.note.startsWith("Give the answering agent the new data")) && deadEndBody.includes("By the planner: Give the answering agent the new data") && planPrompts.some((prompt) => prompt.includes("## Real path") && prompt.includes("## Tiêu chí") && prompt.includes("## Decisions") && prompt.includes("## Cần người làm") && prompt.includes("never sent back") && !prompt.includes("## Needs a person") && !prompt.includes("## Acceptance commands")),
   `stage=${deadEnd.stage} decisions=${JSON.stringify(deadEnd.decisions.map((decision) => `${decision.by}:${decision.note.slice(0, 40)}`))}`,
 );
-const replaced = byId(replacedTask.id);
+const withCriteria = byId(criteriaTask.id);
+const criteriaDev = devPrompts.find((prompt) => prompt.title === "Plan writes criteria")?.text ?? "";
+const criteriaReview = reviewPrompts.find((prompt) => prompt.title === "Plan writes criteria")?.text ?? "";
 check(
-  "when the acceptance commands already pass before the change, the planner replaces them, Agent Fleet checks the new ones fail before the change, and the task goes on",
-  replaced.stage === "done" && JSON.stringify(replaced.acceptance) === JSON.stringify([ACCEPTANCE]) && replaced.decisions.some((decision) => decision.by === "planner" && decision.note.includes("Acceptance commands replaced by: `node accept.mjs`")) && readFileSync(join(WORK, "tasks", replacedTask.id, "acceptance-at-base.md"), "utf8").includes("The planner's commands"),
-  `stage=${replaced.stage} acceptance=${JSON.stringify(replaced.acceptance)}`,
+  "the planner's plain-language criteria, each with how it is shown, become the task's criteria that the developer proves and QC checks one by one",
+  withCriteria.stage === "done" && withCriteria.criteria.length === 2 && withCriteria.criteria[0] === "Khách chưa đăng nhập mở trang chủ thấy chữ real — Bằng chứng: Ảnh chụp trang chủ khi chưa đăng nhập" && criteriaDev.includes("2. Gọi GET /feature trả về real — Bằng chứng: curl GET /feature") && criteriaReview.includes("1. Khách chưa đăng nhập mở trang chủ thấy chữ real"),
+  `stage=${withCriteria.stage} criteria=${JSON.stringify(withCriteria.criteria)}`,
+);
+check(
+  "a criterion QC marks Cần người làm does not block the task",
+  withCriteria.stage === "done" && reviewRounds.get("Plan writes criteria") === 1,
+  `reviewRounds=${reviewRounds.get("Plan writes criteria")}`,
 );
 const person = byId(personTask.id);
+const personBody = ledger.find((pr) => pr.body.includes("Add the embedding key"))?.body ?? "";
 check(
-  "only what no agent can do stops the task for a person",
-  person.stage === "needs-input" && (person.readinessNote ?? "").includes("Add the embedding key") && devRounds.get("Plan needs a person") === undefined,
-  `stage=${person.stage} note=${(person.readinessNote ?? "").slice(0, 100)}`,
-);
-const noPlanner = byId(noPlannerTask.id);
-check(
-  "a task whose acceptance commands already pass gets a planner even in a workflow without one, and comes back to its author only when the planner does not replace them",
-  noPlanner.stage === "needs-input" && planPrompts.some((prompt) => prompt.includes('"No planner for a passing check"')) && (noPlanner.readinessNote ?? "").includes("The planner did not replace the acceptance commands") && devRounds.get("No planner for a passing check") === undefined,
-  `stage=${noPlanner.stage} note=${(noPlanner.readinessNote ?? "").slice(0, 160)}`,
+  "what no agent can do never stops the task: the agents do the rest and the pull request lists it for the person merging",
+  person.stage === "done" && person.personTodos.includes("Add the embedding key to the repository's .env") && personBody.includes("- [ ] Add the embedding key to the repository's .env") && devRounds.get("Plan needs a person") === 1,
+  `stage=${person.stage} todos=${JSON.stringify(person.personTodos)}`,
 );
 check(
-  "plan sections are read: None means nothing, commands are taken from backticks",
-  planDecisionsOf("## Decisions\n- None\n").length === 0 && planNeedsPersonOf("## Needs a person\n- None\n").length === 0 && JSON.stringify(planAcceptanceOf("## Acceptance commands\n- `node a.mjs` proves x\n- no command here\n")) === JSON.stringify(["node a.mjs"]),
+  "every task is planned first, even in a workflow without a plan step",
+  planPrompts.some((prompt) => prompt.includes('"Gate fails once"')) && planPrompts.some((prompt) => prompt.includes('"Needs an issue"')) && byId(issueTask.id).stage === "done",
+  `${planPrompts.length} plan prompt(s), issue task ${byId(issueTask.id).stage}`,
+);
+check(
+  "plan sections are read: None means nothing, and the criteria and the work for a person are taken as lines",
+  planDecisionsOf("## Decisions\n- None\n").length === 0 && personTodosOf("## Cần người làm\n- None\n").length === 0 && JSON.stringify(personTodosOf("## Cần người làm\n- Thêm key\n\nSummary: x\nVerdict: clear")) === JSON.stringify(["Thêm key"]) && JSON.stringify(planCriteriaOf(CRITERIA_PLAN)) === JSON.stringify(withCriteria.criteria),
   "",
 );
 
 check(
-  "the developer is pointed at the repository's own rules and asked for tests written from the acceptance criteria; keeping them is left to the task or a quoted rule",
-  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("write tests for the feature itself") && !firstDev.text.includes("Verify the change yourself with unit tests") && firstDev.text.includes("Write the tests from the task's acceptance criteria") && firstDev.text.includes("passing them is part of done") && firstDev.text.includes("is up to the task or a repository rule you can quote") && !firstDev.text.includes("keep them in the repository"),
+  "the developer is pointed at the repository's own rules; keeping tests is left to the task or a quoted rule",
+  firstDev?.text.includes(".claude/skills/gf-fleet-task/SKILL.md") === true && firstDev.text.includes("fix the code, not the test") && firstDev.text.includes("is up to the task or a repository rule you can quote") && !firstDev.text.includes("keep them in the repository"),
   "",
 );
 const diagnosis = diagnosisPrompts.find((prompt) => prompt.includes("Never makes progress")) ?? "";
@@ -420,11 +424,19 @@ check(
 );
 
 const facts = { isDraft: false, labels: [], mergeable: "MERGEABLE" as const, checks: "passing" as const, failingChecks: [], reviewedSha: "a", headSha: "a", reviewVerdict: "clear" as const, reviewError: null, reviewSummary: null, protectedPaths: [], fixTaskIds: [], fixRequestedSha: null, unfixableReason: null, baseRef: "dev" };
-const open = openManualChecksOf("x\n\n## Manual checks for the person merging\n\n- [ ] Try it on a real phone\n- [x] Run the eval\n");
+const open = openManualChecksOf("x\n\n## Cần người làm\n\nViệc agent không làm được.\n\n- [ ] Try it on a real phone\n- [x] Run the eval\n");
 const ticked = openManualChecksOf("## Manual checks for the person merging\n\n- [x] Try it on a real phone\n");
 const waiting = decide({ ...facts, manualChecks: open } as never);
 const ready = decide({ ...facts, manualChecks: ticked } as never);
-check("the PR worker hands a pull request with unticked manual checks to a person, and merges once they are ticked", waiting.decision === "needs-human" && ready.decision === "would-merge" && open.length === 1, `${waiting.decision} / ${ready.decision}`);
+check("the PR worker keeps a pull request whose Cần người làm boxes are unticked, and merges once they are ticked", waiting.decision === "needs-human" && ready.decision === "would-merge" && open.length === 1, `${waiting.decision} / ${ready.decision}`);
+
+const afterMergeOnly = decide({ ...facts, manualChecks: ["Sau khi merge, restart container assistant", "After merge, reinstall the skill (`npm run gf:update`)"] } as never);
+const mixed = decide({ ...facts, manualChecks: ["After merge, reinstall the skill", "Try it once on a real phone"] } as never);
+check(
+  "a step to do after merging does not hold the merge; it is passed on as a note, while a real check before merging still waits",
+  afterMergeOnly.decision === "would-merge" && afterMergeOnly.reasons.some((reason) => reason.startsWith("After merging, for whoever deploys: Sau khi merge, restart container assistant")) && mixed.decision === "needs-human" && !mixed.reasons[0]?.includes("reinstall") && mixed.reasons[0]?.includes("real phone") === true,
+  `${afterMergeOnly.decision}: ${afterMergeOnly.reasons.join(" / ")} | ${mixed.decision}: ${mixed.reasons.join(" / ")}`,
+);
 
 const twoChecks = ["Run `node tools/validate-skills.js` and confirm no new error.", "Try it once on a real phone"];
 const agentReport = "# Review\n\n## Manual checks done\n- Run `node tools/validate-skills.js` and confirm no new error\n  validate-skills: 0 errors\n- Something that was never asked\n\nSummary: Ổn.\nVerdict: clear\n";

@@ -14,8 +14,11 @@ const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}/;
 const RULE = /^\s*(---|\*\*\*|___)\s*$/;
-const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*)/g;
+const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|!\[[^\]]*\]\([^)\s]+\)|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*)/g;
 const LINK = /^\[([^\]]+)\]\(([^)\s]+)\)$/;
+const IMAGE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
+
+type Images = Readonly<Record<string, string>>;
 const SPACES_PER_LEVEL = 2;
 
 function splitRow(line: string): string[] {
@@ -92,8 +95,22 @@ function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-function renderInline(text: string): ReactNode[] {
+function renderInline(text: string, images: Images): ReactNode[] {
   return text.split(INLINE).map((part, index) => {
+    const image = IMAGE.exec(part);
+    if (image) {
+      const [, alt, src] = image;
+      const data = src ? images[src] : undefined;
+      return data ? (
+        <a key={index} className="md-image" href={data} target="_blank" rel="noreferrer">
+          <img src={data} alt={alt ?? ""} />
+        </a>
+      ) : (
+        <span key={index} className="muted">
+          [ảnh: {alt || src}]
+        </span>
+      );
+    }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 1) return <code key={index}>{part.slice(1, -1)}</code>;
     if (part.startsWith("**") && part.endsWith("**") && part.length > 3) return <strong key={index}>{part.slice(2, -2)}</strong>;
     const link = LINK.exec(part);
@@ -112,14 +129,14 @@ function renderInline(text: string): ReactNode[] {
   });
 }
 
-function renderBlock(block: Block, index: number): ReactNode {
+function renderBlock(block: Block, index: number, images: Images): ReactNode {
   if (block.kind === "heading") {
     const Tag = `h${Math.min(block.level + 2, 6)}` as "h3" | "h4" | "h5" | "h6";
-    return <Tag key={index}>{renderInline(block.text)}</Tag>;
+    return <Tag key={index}>{renderInline(block.text, images)}</Tag>;
   }
-  if (block.kind === "paragraph") return <p key={index}>{renderInline(block.text)}</p>;
+  if (block.kind === "paragraph") return <p key={index}>{renderInline(block.text, images)}</p>;
   if (block.kind === "code") return <pre key={index}>{block.text}</pre>;
-  if (block.kind === "quote") return <blockquote key={index}>{renderInline(block.text)}</blockquote>;
+  if (block.kind === "quote") return <blockquote key={index}>{renderInline(block.text, images)}</blockquote>;
   if (block.kind === "rule") return <hr key={index} />;
   if (block.kind === "table") {
     const [head, ...body] = block.rows;
@@ -128,12 +145,12 @@ function renderBlock(block: Block, index: number): ReactNode {
         <table>
           {head && (
             <thead>
-              <tr>{head.map((cell, cellIndex) => <th key={cellIndex}>{renderInline(cell)}</th>)}</tr>
+              <tr>{head.map((cell, cellIndex) => <th key={cellIndex}>{renderInline(cell, images)}</th>)}</tr>
             </thead>
           )}
           <tbody>
             {body.map((row, rowIndex) => (
-              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{renderInline(cell)}</td>)}</tr>
+              <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{renderInline(cell, images)}</td>)}</tr>
             ))}
           </tbody>
         </table>
@@ -144,17 +161,17 @@ function renderBlock(block: Block, index: number): ReactNode {
     <ul key={index} className="md-list">
       {block.items.map((item, itemIndex) => (
         <li key={itemIndex} className={item.marker ? "ordered" : undefined} data-marker={item.marker ?? undefined} style={{ marginLeft: item.depth * 18 }}>
-          {renderInline(item.text)}
+          {renderInline(item.text, images)}
         </li>
       ))}
     </ul>
   );
 }
 
-export function Markdown({ text, testId }: { text: string; testId?: string }) {
+export function Markdown({ text, testId, images = {} }: { text: string; testId?: string; images?: Images }) {
   return (
     <div className="markdown" data-testid={testId}>
-      {parseBlocks(text).map(renderBlock)}
+      {parseBlocks(text).map((block, index) => renderBlock(block, index, images))}
     </div>
   );
 }

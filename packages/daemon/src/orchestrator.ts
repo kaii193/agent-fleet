@@ -51,7 +51,7 @@ import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest
 import { LandingError, type LandingGit } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
+import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
 import { TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
@@ -366,7 +366,8 @@ export class RunOrchestrator {
       resume: async (taskId) => {
         await this.startTasks([taskId]);
       },
-      markNeedsPerson: (taskId, action) => this.taskCoordinator.markNeedsPerson(taskId, action),
+      landUnfinished: (taskId, reason) => this.taskCoordinator.landUnfinished(taskId, reason),
+      addPersonTodo: (taskId, todo) => this.taskCoordinator.addPersonTodo(taskId, todo),
       isActing: () => this.taskRescuerSettings()?.mode === "merge",
       now: () => this.deps.now(),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -919,12 +920,6 @@ export class RunOrchestrator {
     return this.repositorySettings.get(projectId)?.gates ?? [];
   }
 
-  private async acceptanceAtBase(runId: string, commands: readonly string[]): Promise<CheckResult[] | null> {
-    const worktreePath = this.requireRun(runId).worktreePath;
-    if (!worktreePath || commands.length === 0) return null;
-    return runChecks(commands, worktreePath);
-  }
-
   private async developerLogOf(taskId: string): Promise<string> {
     const task = this.findTask(taskId);
     if (!task) return "The task no longer exists.";
@@ -1128,7 +1123,7 @@ export class RunOrchestrator {
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId) => this.verifyTask(taskId),
-      acceptanceAtBase: (runId, commands) => this.acceptanceAtBase(runId, commands),
+      createIssue: (projectId, title, body) => this.deps.landingGit.createIssue(this.requireProject(projectId).repoPath, title, body),
       developerLogOf: (taskId) => this.developerLogOf(taskId),
       gatesOf: (projectId) => this.gatesOf(projectId),
       maskSecrets: (text) => this.secrets.mask(text),

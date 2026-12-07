@@ -29,13 +29,11 @@ export interface Lane {
   order: "priority" | "recent";
 }
 
-const PERSON_ONLY_FAILURES: ReadonlySet<NonNullable<Task["failureKind"]>> = new Set(["environment", "permission", "spec"]);
-
+// Agents decide and finish on their own; only tasks left from before that, or a workflow step a
+// person configured to approve, still wait here.
 export function needsHuman(task: Task): boolean {
   if (task.stage === "needs-input" || task.stage === "awaiting-approval") return true;
-  if (task.stage !== "failed") return false;
-  if (task.needsPerson) return true;
-  return !task.isRetryable && !task.isStoppedByPerson && task.failureKind !== null && PERSON_ONLY_FAILURES.has(task.failureKind);
+  return task.stage === "failed" && task.needsPerson !== null;
 }
 
 export const LANES: readonly Lane[] = [
@@ -44,7 +42,7 @@ export const LANES: readonly Lane[] = [
   { key: "in-progress", title: "In progress", stages: ["planning", "developing", "reviewing", "landing"], hint: null, order: "recent" },
   { key: "needs-human", title: "Needs human", stages: ["needs-input", "awaiting-approval", "failed"], matches: needsHuman, hint: "Only a person can move these on: each says what to do", order: "recent" },
   { key: "done", title: "Done", stages: ["done"], hint: null, order: "recent" },
-  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], matches: (task) => !needsHuman(task), hint: "Stopped for a reason an agent can still fix: it retries on its own or the Task Rescue Worker picks it up. Stopped by you stays here.", order: "recent" },
+  { key: "stopped", title: "Stopped", stages: ["failed", "rejected"], matches: (task) => !needsHuman(task), hint: "Stopped on its own: it retries, then the Task Rescue Worker decides, and at worst opens the work done as a pull request. Stopped by you stays here.", order: "recent" },
 ];
 
 export function isInLane(lane: Lane, task: Task): boolean {

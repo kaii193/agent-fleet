@@ -67,4 +67,4 @@ export type {
 } from "./protocol.ts";
 export { buildDaemonPipePath, DAEMON_METHOD_NAMES, isDaemonMethodName } from "./protocol.ts";
 export type { RunEvent } from "./run-event.ts";
-export { acceptanceProofOf, criteriaOf, criterionProofsOf, proofGapOf, PROOF_SECTION_HEADING, type CriterionProof, type CriterionResult } from "./acceptance-proof.ts";
+export { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, proofGapOf, PROOF_SECTION_HEADING, withoutLocalImages, type CriterionProof, type CriterionResult } from "./acceptance-proof.ts";

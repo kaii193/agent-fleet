@@ -4,13 +4,13 @@ export const ACTIVE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking
 const PRIORITY_ORDER: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 export interface ReadinessVerdict {
-  isReady: boolean;
+  needsIssue: boolean;
   risk: TaskRisk | null;
   reasons: string;
   commitTitle: string | null;
 }
 
-const READINESS_PATTERN = /^\s*\**readiness:\s*(ready|needs-input)\b/im;
+const ISSUE_PATTERN = /^\s*\**issue:\**\s*(required|not-required)\b/im;
 const RISK_PATTERN = /^\s*\**risk:\s*(low|medium|high)\b/im;
 const REASONS_PATTERN = /^\s*\**reasons:\**\s*(.+)$/im;
 const COMMIT_PATTERN = /^\s*\**commit:\**\s*`?([a-z]+(?:\([a-z0-9-]+\))?!?: .+?)`?\s*$/im;
@@ -18,12 +18,11 @@ const MAX_COMMIT_TITLE_LENGTH = 100;
 const RISKS: Record<string, TaskRisk> = { low: "low", medium: "medium", high: "high" };
 
 export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | null {
-  const readiness = READINESS_PATTERN.exec(finalMessage)?.[1]?.toLowerCase();
-  if (!readiness) return null;
   const risk = RISKS[RISK_PATTERN.exec(finalMessage)?.[1]?.toLowerCase() ?? ""] ?? null;
+  if (!risk) return null;
   const reasons = REASONS_PATTERN.exec(finalMessage)?.[1]?.trim() ?? "";
   const commitTitle = COMMIT_PATTERN.exec(finalMessage)?.[1]?.trim().slice(0, MAX_COMMIT_TITLE_LENGTH) ?? null;
-  return { isReady: readiness === "ready", risk, reasons, commitTitle };
+  return { needsIssue: ISSUE_PATTERN.exec(finalMessage)?.[1]?.toLowerCase() === "required", risk, reasons, commitTitle };
 }
 
 export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {

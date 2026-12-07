@@ -113,11 +113,13 @@ while (Date.now() < deadline) {
     });
     log(`MCP update_task -> isError=${result.isError} ${result.content[0].text.replace(/\s+/g, " ").slice(0, 160)}`);
   }
-  if (fixed && tasks.every((task) => ["done", "failed", "rejected"].includes(task.stage))) break;
+  const isVagueSettled = fixed || ["done", "failed", "rejected"].includes(byId[vague.id]?.stage);
+  if (isVagueSettled && tasks.every((task) => ["done", "failed", "rejected"].includes(task.stage))) break;
   await sleep(3000);
 }
 const final = (await daemon("listTasks")).filter((task) => names[task.id]);
 for (const task of final) log(`final ${names[task.id]}: stage=${task.stage} workflow=${task.workflowName} risk=${task.risk} reason=${task.failureReason}`);
+log(`vague task went through without asking a person: ${!transitions.some((line) => line.includes("T3 vague -> needs-input"))}`);
 const t1Done = transitions.find((line) => line.includes("T1 multiply -> done"));
 const t2Start = transitions.find((line) => line.includes("T2 divide -> checking") || line.includes("T2 divide -> developing"));
 log(`T2 started after T1 finished: ${Boolean(t1Done && t2Start && t2Start.slice(0, 8) >= t1Done.slice(0, 8))} (T1 done ${t1Done?.slice(0, 8)}, T2 started ${t2Start?.slice(0, 8)})`);

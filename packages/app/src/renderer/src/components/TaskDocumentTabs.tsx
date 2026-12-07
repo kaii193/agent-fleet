@@ -2,11 +2,11 @@ import { useState } from "react";
 import type { Task, TaskDocument, TaskDocuments } from "@agent-fleet/shared";
 import { Markdown } from "./Markdown";
 
-type DocumentKey = keyof TaskDocuments;
+type DocumentKey = Exclude<keyof TaskDocuments, "images">;
 
 const TABS: ReadonlyArray<readonly [DocumentKey, string]> = [
   ["plan", "Plan"],
-  ["review", "Review"],
+  ["review", "QC"],
   ["diagnosis", "Diagnosis"],
   ["checks", "Checks"],
   ["pullRequest", "PR"],
@@ -47,7 +47,7 @@ export function TaskDocumentTabs({ task, documents, onOpenFile }: TaskDocumentTa
               Open file
             </button>
           </p>
-          <Markdown text={document.content} testId={`task-document-${active}`} />
+          <Markdown text={document.content} testId={`task-document-${active}`} images={documents.images} />
         </>
       )}
     </section>

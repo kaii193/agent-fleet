@@ -28,6 +28,7 @@ export interface LandingGit {
   commitAll(worktreePath: string, message: string, baseCommit: string): Promise<boolean>;
   pushBranch(worktreePath: string, branch: string): Promise<void>;
   createPullRequest(repoPath: string, input: PullRequestInput): Promise<string>;
+  createIssue(repoPath: string, title: string, body: string): Promise<number>;
   enableAutoMerge(repoPath: string, prUrl: string, method: string): Promise<void>;
   pullRequestState(repoPath: string, prUrl: string): Promise<PullRequestState>;
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
@@ -117,6 +118,12 @@ export const systemLandingGit: LandingGit = {
     const url = output.trim().split(/\s+/).find((word) => word.startsWith("http"));
     if (!url) throw new LandingError(`gh pr create did not print a pull request URL: ${output.trim().slice(0, 200)}`);
     return url;
+  },
+  async createIssue(repoPath, title, body) {
+    const output = await runGh(["issue", "create", "--title", title, "--body", body], repoPath);
+    const issueNumber = /\/issues\/(\d+)/.exec(output)?.[1];
+    if (!issueNumber) throw new LandingError(`gh issue create did not print an issue URL: ${output.trim().slice(0, 200)}`);
+    return Number(issueNumber);
   },
   async enableAutoMerge(repoPath, prUrl, method) {
     await runGh(["pr", "merge", prUrl, "--auto", `--${method}`], repoPath);

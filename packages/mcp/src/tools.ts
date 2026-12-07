@@ -22,7 +22,7 @@ const MAX_TASK_LIMIT = 100;
 const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
 const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
-const DEFAULT_GOAL_ROUNDS = 4;
+const DEFAULT_GOAL_ROUNDS = 8;
 const MAX_GOAL_ROUNDS = 30;
 const APPROVAL_NOTE = "A new task is checked by the supervisor at once and, when ready, waits in Queued to run in priority order; with hold it waits On hold until it is started. start_tasks starts held tasks or resumes stopped ones when the user asks; approving, rejecting and requesting changes happen only in the app.";
 
@@ -222,8 +222,8 @@ export const TOOLS: readonly McpTool[] = [
     title: "Add a task to Agent Fleet",
     description: [
       "Before writing the first task in a conversation, call get_task_writing_guide and follow it.",
-      "Add a task to Agent Fleet. The supervisor checks it at once (a clear outcome and a proof the repository's developer can run): a ready task waits in Queued and runs by priority (P0 first) once its dependencies are merged; a task that is not ready goes to Needs input with the reason. Set `hold` when the user says not to do it yet (for example a later sprint): it then waits On hold, unchecked, until a person drags it to Queued in the app.",
-      "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list. Give `goal` as checkable evidence using only commands from list_agents' allowedCommands for that repository's developer; the implement step loops until a separate checker sees it met.",
+      "Add a task to Agent Fleet. The supervisor judges its risk at once and it waits in Queued, running by priority (P0 first) once its dependencies are merged. It is never sent back for input: a planner clarifies it and decides what is open, writes the acceptance criteria in plain words with how each is shown (a screenshot, a curl call or a script), the developer works until each is proven, and QC tests every criterion itself before the pull request opens. Set `hold` when the user says not to do it yet (for example a later sprint): it then waits On hold, unchecked, until a person drags it to Queued in the app.",
+      "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list of what a user or caller sees. `goal` is optional: the planner turns the 'Done when' list into the criteria the developer loops on.",
       "Leave `workflow` empty to let the risk choose it; set `goal_only` for small tasks that need no plan.",
       APPROVAL_NOTE,
     ].join(" "),
@@ -231,8 +231,8 @@ export const TOOLS: readonly McpTool[] = [
       repository: z.string().min(1).describe("Main repository: its name from list_repositories, or its path. Other repositories in the same workspace can be changed too."),
       title: z.string().min(1).max(200).describe("Short outcome-first title."),
       description: z.string().max(20_000).describe("The task prompt: end state, constraints, 'Done when' list."),
-      goal: z.string().max(4000).optional().describe("Evidence the implement step loops on, using the developer's allowed commands."),
-      acceptance: z.array(z.string().min(1).max(500)).max(10).optional().describe("Commands Agent Fleet itself runs in the worktree, with the repository's real .env, after the goal is met and before the review; any failure sends the work back to the developer. Use them to prove the feature on the code path the product really uses, e.g. a script that calls the real model and checks the content of its answer. Each must exit non-zero when the result is missing and finish within 15 minutes: Agent Fleet first runs them on the code before the change; when one already passes there or runs too long, the planner writes commands that do, and only if those fail too does the task come back to you (Needs input). A goal that measures its result with a script under eval/ or scripts/ needs that script here. The repository's gates (lint, the whole test suite) run anyway; do not repeat them here."),
+      goal: z.string().max(4000).optional().describe("Optional hint on how to prove it; the planner folds it into the acceptance criteria."),
+      acceptance: z.array(z.string().min(1).max(500)).max(10).optional().describe("Optional commands Agent Fleet itself runs in the worktree, with the repository's real .env, after the goal is met and before QC; any failure sends the work back to the developer. Each must exit non-zero when the result is missing and finish within 15 minutes. A goal that measures its result with a script under eval/ or scripts/ needs that script here. The repository's gates (lint, the whole test suite) run anyway; do not repeat them here."),
       goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional().describe(`Failed checks before the loop gives up (default ${DEFAULT_GOAL_ROUNDS}).`),
       priority: z.enum(PRIORITIES).optional().describe("P0 (urgent) … P3 (low); default P2."),
       risk: z.enum(RISKS).optional().describe("Leave empty for the supervisor to judge. high = auth, payments, migrations, contract changes, CI."),
@@ -277,7 +277,7 @@ export const TOOLS: readonly McpTool[] = [
       title: z.string().min(1).max(200).optional(),
       description: z.string().max(20_000).optional(),
       goal: z.string().max(4000).optional().describe("New goal; an empty string removes it."),
-      acceptance: z.array(z.string().min(1).max(500)).max(10).optional().describe("Replaces the acceptance commands; an empty list removes them. Commands Agent Fleet itself runs in the worktree, with the repository's real .env, after the goal is met and before the review; any failure sends the work back to the developer. Use them to prove the feature on the code path the product really uses, e.g. a script that calls the real model and checks the content of its answer. Each must exit non-zero when the result is missing and finish within 15 minutes: Agent Fleet first runs them on the code before the change; when one already passes there or runs too long, the planner writes commands that do, and only if those fail too does the task come back to you (Needs input). A goal that measures its result with a script under eval/ or scripts/ needs that script here. The repository's gates (lint, the whole test suite) run anyway; do not repeat them here."),
+      acceptance: z.array(z.string().min(1).max(500)).max(10).optional().describe("Replaces the acceptance commands; an empty list removes them. Optional commands Agent Fleet itself runs in the worktree, with the repository's real .env, after the goal is met and before QC; any failure sends the work back to the developer. Each must exit non-zero when the result is missing and finish within 15 minutes. A goal that measures its result with a script under eval/ or scripts/ needs that script here. The repository's gates (lint, the whole test suite) run anyway; do not repeat them here."),
       goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional(),
       priority: z.enum(PRIORITIES).optional(),
       risk: z.enum([...RISKS, "auto"]).optional().describe("auto = let the supervisor judge."),

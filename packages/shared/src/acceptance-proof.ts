@@ -2,9 +2,12 @@ const CRITERIA_HEADING_PATTERN = /^\s*(?:#+\s*)?\**\s*(?:done when|xong khi|acce
 const CRITERION_ITEM_PATTERN = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/;
 const PROOF_SECTION_PATTERN = /^##\s*(?:Tiêu chí hoàn thành|Acceptance criteria)\s*$([\s\S]*?)(?=^#{1,2}\s|^Summary:|^\**Verdict:|(?![\s\S]))/im;
 const CRITERION_HEADING_PATTERN = /^###\s*(?:\d+\.\s*)?(.+?)\s*$/;
-const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Kiểm tay)\b/i;
+const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Cần người làm|Kiểm tay)(?![\p{L}])/iu;
+const IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+const LOCAL_IMAGE_PATH_PATTERN = /^(?:qc|proof)\/[\w./-]+\.(?:png|jpe?g|webp|gif)$/i;
 
 export const PROOF_SECTION_HEADING = "## Tiêu chí hoàn thành";
+export const PERSON_TODO_HEADING = "## Cần người làm";
 
 export type CriterionResult = "met" | "not-met" | "manual";
 
@@ -38,7 +41,7 @@ export function acceptanceProofOf(review: string): string | null {
 function resultOf(word: string): CriterionResult {
   const lower = word.toLowerCase();
   if (lower === "đạt") return "met";
-  if (lower === "kiểm tay") return "manual";
+  if (lower === "kiểm tay" || lower === "cần người làm") return "manual";
   return "not-met";
 }
 
@@ -69,4 +72,19 @@ export function proofGapOf(review: string, criteria: readonly string[]): string 
   if (notMet.length > 0) return `these criteria are not shown met yet: ${notMet.join("; ")}`;
   if (proofs.length < criteria.length) return `the review proves ${proofs.length} of the ${criteria.length} criteria; every one needs its own heading and result`;
   return null;
+}
+
+// Screenshots live in the task folder (qc/ from the reviewer, proof/ from the developer) and are
+// shown only in the Agent Fleet app; only those paths are read, so a review cannot point outside it.
+export function localImagesOf(markdown: string): string[] {
+  const paths = new Set<string>();
+  for (const match of markdown.matchAll(IMAGE_PATTERN)) {
+    const path = match[2] ?? "";
+    if (LOCAL_IMAGE_PATH_PATTERN.test(path) && !path.includes("..")) paths.add(path);
+  }
+  return [...paths];
+}
+
+export function withoutLocalImages(markdown: string, note: string): string {
+  return markdown.replace(IMAGE_PATTERN, (whole, alt: string, path: string) => (LOCAL_IMAGE_PATH_PATTERN.test(path) ? `_(${alt ? `${alt}: ` : ""}${note})_` : whole));
 }

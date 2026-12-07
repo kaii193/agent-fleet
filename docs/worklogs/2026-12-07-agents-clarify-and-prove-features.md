@@ -1,0 +1,115 @@
+# Agents clarify the task themselves, QC tests the feature, and nothing waits for a person
+
+**Status:** PARTIAL. The flow, the prompts, the app, the pull request body and the PR worker are done, checked with fake agents and by four real-Claude e2e checks. Two things are not proven:
+- A real model wrote `## Tiêu chí` and QC tested a library feature itself (see Result), but no real task has yet started an app, taken a screenshot and opened it. That is unproven until the first UI task runs.
+- Screenshots depend on each repository's dev server starting on this machine. mvp has Playwright 1.56.1 and its browsers installed. The other repositories fall back to Edge headless (`--screenshot`), which cannot click or sign in.
+
+## Goal
+
+The owner asked (2026-12-07):
+- "trao toàn quyền cho agent … ko cần đoạn need human nhưng phải clear task xong rồi implement đến khi nào xong";
+- "AC và Proof rõ ràng theo ngôn ngữ tự nhiên thay vì các đoạn script: task UI thì phải screenshot, api thì có curl, hệ thống thì cũng phải chứng minh bằng script";
+- "Reviewer/QC cũng phải là dạng kiểm tra tính năng cũng pass khi có các tiêu chí".
+
+Decisions the owner made when asked:
+- Screenshots stay in the Agent Fleet app. Nothing is pushed to GitHub.
+- When a repository requires an issue and the task has none, Agent Fleet creates the issue itself.
+- Work no agent can do (a key missing from .env, deploy/, .github/) does not stop the task. The rest is done, and the pull request lists that work under "Cần người làm".
+
+What this change does not do:
+- It does not upload images to GitHub.
+- It does not change agent permissions.
+- It does not update the gf-fleet-task skill in gofind-method.
+
+## Success criteria
+
+- C1 The supervisor only judges risk, the commit title and whether an issue is required. It never sends a task back, and acceptance commands are no longer run on the code before the change.
+- C2 When an issue is required and the task names none, Agent Fleet creates one and appends `Refs #N`. If creating it fails, that becomes a "Cần người làm" item; the task never stops.
+- C3 Every task is planned first, including in a workflow without a plan step and for feature parts. The only exception is the parent's final run on the whole integration branch.
+- C4 The plan ends with three sections:
+  - `## Tiêu chí`: plain-Vietnamese criteria, each saying how it will be shown (Ảnh chụp, curl or Script);
+  - `## Decisions`;
+  - `## Cần người làm`.
+  
+  The criteria are stored on the task (`task.criteria`). The work for a person goes to `task.personTodos`. `## Needs a person` and `## Acceptance commands` are gone.
+- C5 The developer loops (default 8 rounds) until every criterion works, and saves real evidence in `<task>/proof/` with a `proof.md` index:
+  - a screenshot it opened, taken with the repository's Playwright or Edge headless;
+  - a curl request with its response;
+  - a script with its output.
+- C6 QC tests every criterion itself in the developer's worktree and saves its own evidence in `<task>/qc/`. It writes `Kết quả` (Đạt, Chưa đạt or Cần người làm), `Đã thử` and `Bằng chứng` per criterion. Any Chưa đạt is blocking. Cần người làm is not blocking.
+- C7 The app's Tiêu chí panel shows QC's screenshots, and only images under `qc/` or `proof/` are read. The pull request shows the criteria with a note where each screenshot is, and lists "Cần người làm" as boxes that the PR Reviewer Worker waits on.
+- C8 The Task Rescue Worker:
+  - has no needs-person verdict. `person-part` lists the work for the person merging and resumes the task.
+  - when it refuses a proposal, resumes the task as it is.
+  - after three rescues, opens the work done so far as a pull request with what is left. It hands nothing to "Needs you".
+- C9 Automatic stops never set `needsPerson`. The "Needs human" lane only shows tasks left from before this change.
+- C10 Lint, typecheck, unit tests and the e2e suites pass.
+- C11 (added after the owner asked why the PR worker looked stopped) In the PR Reviewer Worker, a manual check to do after merging no longer holds the merge, and the review agent starts a local server itself when a check needs one.
+
+## Result
+
+Gates:
+```
+$ pnpm -s lint        → oxlint --deny-warnings packages scripts (no output, exit 0)
+$ pnpm -s typecheck   → shared, app, daemon, mcp: Done, 0 errors
+$ pnpm -s test        → Test Files 14 passed (14) · Tests 137 passed (137)
+```
+
+e2e with fake agents (`node scripts/e2e/<check>.ts`):
+```
+acceptance-check: 30/30 checks passed
+rescue-check:     20/20 checks passed
+epic-check:       25/25 checks passed
+recovery-check:   25/25 checks passed
+pr-review-check:  31/31 checks passed
+sweep-check, restart-resume-check: exit 0, no FAIL
+```
+These acceptance-check lines cover C1–C9:
+```
+PASS the supervisor only judges risk and the commit: a task whose command already passes before the change is not sent back, and nothing waits for a person
+PASS when the repository requires an issue and the task names none, Agent Fleet creates one and links it instead of asking
+PASS the developer is told … to prove each criterion with a screenshot, a curl call or a script saved in the task's proof folder
+PASS the proof folder exists before every developer run that is asked to save evidence in it
+PASS a task with criteria loops until each one is proven in proof.md, for up to 8 rounds
+PASS the pull request opens with each criterion, its result, what was tried and the evidence, says where the screenshot is instead of embedding it, then lists what only a person can do as boxes
+PASS the app gets QC's screenshot from the task folder as an image it can show, and only images under qc/ or proof/ are read
+PASS QC is told to test every criterion itself (screenshot it opens, curl, script), save its own evidence, and write each result with that evidence
+PASS QC leaving a criterion not met is blocking even when it says clear, and the task lands once every criterion works
+PASS the planner's plain-language criteria, each with how it is shown, become the task's criteria that the developer proves and QC checks one by one
+PASS a criterion QC marks Cần người làm does not block the task
+PASS what no agent can do never stops the task: the agents do the rest and the pull request lists it for the person merging
+PASS every task is planned first, even in a workflow without a plan step
+PASS a step to do after merging does not hold the merge; it is passed on as a note, while a real check before merging still waits
+```
+The rescue-check lines for C8:
+```
+PASS work only a person can do is listed for the person merging and the task resumes instead of waiting
+PASS a task rescued three times already is not handed to a person: the work done so far goes out with what is left listed for the person merging
+PASS one with no work to open stays stopped, still without waiting for a person
+```
+
+e2e with real Claude (the `.mjs` checks):
+- **review-loop-check** (exit 0): QC tested the feature itself in the developer's worktree. It imported calc.mjs, saw `divide(1,0)` throw a RangeError and ran `node --test` (3 pass, 0 fail). It saved this to `qc/output.txt`. The first run also showed that `proof/` did not exist when the developer wrote to it (`tee: … proof/node-test-round2.txt: No such file or directory`). Agent Fleet now creates the folder; see the proof-folder check above.
+- **landing-check** (exit 0):
+  - First run: opus's plan had a correct `## Tiêu chí` section, with each criterion ending in "Bằng chứng: Script …". But it made one criterion stricter than the task: "no export named add" became "no `add` anywhere in the repository". That clashed with CLAUDE.md, so the task stopped as `spec`.
+  - Fix: the planner prompt now says a proof is never stricter than the task, and everything is shown in the worktree.
+  - Second run: `T3 rename (high) -> done … merged`.
+- **backlog-check** (exit 0): the vague task went through with no person (`vague task went through without asking a person: true`). T2 started planning at 02:14:03, the moment T1 was done.
+- **issue-link-rule-check** (exit 0): the task with no issue was never sent back (`stage=done`). Its test repository has no GitHub remote, so creating the issue failed. The failure became a Cần người làm item: `Tạo một issue GitHub cho task này … (gh issue create failed: no git remotes found)`.
+
+UI: a staged task (not a real agent run) rendered in the built app. The Tiêu chí panel showed QC's Edge-headless screenshot (640×360, read as a `data:image/png` URL), the curl block and the Cần người làm list. Screenshot: `scratchpad/shots/criteria-panel.png` in the session folder.
+
+Pre-existing failures, unrelated to this change:
+- `pnpm e2e` (Electron UI) fails in phase basic with `Timed out waiting for new run in list`. It fails the same way on master 9f2ede2, run with this change stashed.
+- task-flow-check, goal-loop-check, team-binding-check and worktree-prep-check call `createTask` without `dependsOn` or `risk`. The daemon refuses that because of a schema this change did not touch.
+- mcp-protocol-check needs a pipe argument and is not standalone.
+
+The PR Reviewer Worker change came from the owner's question "sao thấy WORK PR dừng hoạt động rồi". The worker was running every 15 minutes, but all 6 open pull requests were needs-human. Two of them waited only on steps to do after merging: gf-assistant-server#56 ("Sau khi merge, restart container assistant") and gofind-method#31 ("After merge, reinstall the skill"). Two more needed a local server that the review agent was not allowed to start: #54 and #55. Now:
+- steps to do after merging are a note for whoever deploys and do not hold the merge;
+- the review agent starts the repository's local server itself for a check that needs one, and stops it afterwards.
+
+## Deferred
+
+- The first real task after installing this version is the proof of C4–C6 with a real model. Watch it: the plan has `## Tiêu chí`, `proof/` has screenshots, and QC's report embeds `qc/` images.
+- The gf-fleet-task skill (gofind-method) still tells task authors that the goal must use allowed commands. It now only needs a 'Done when' list. Update it through an Agent Fleet task.
+- `TaskHost.describeDevelopersFor` is no longer used by the supervisor prompt. It is still used elsewhere and was left alone.

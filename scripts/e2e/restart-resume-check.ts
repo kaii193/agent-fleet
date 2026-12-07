@@ -26,7 +26,7 @@ function seedTask(id: string, title: string, patch: Partial<Task>): Task {
     id, homeProjectId: "p1", title, description: title, stage: "backlog", workflowName: "", steps: [], stepIndex: 0, reviewVerdict: null, goal: null, source: null,
     priority: "P2", risk: null, dependsOn: [], mode: { kind: "auto" }, checkRunId: null, readinessNote: null, reviewRound: 0, fixRunIds: [], commitTitle: null,
     landings: [], targetBranch: null, planRunIds: [], planPath: null, repoOrder: [], devRunIds: [], reviewRunId: null, reviewPath: null, devStepIndex: 0,
-    revisionNote: null, decisions: [], acceptance: [], verification: null, failureReason: null, isRetryable: false, retryCount: 0, isChecked: false, isHeld: false, parentId: null, integrationBranch: null, createdAt: at, updatedAt: at, ...patch,
+    revisionNote: null, decisions: [], criteria: [], personTodos: [], acceptance: [], verification: null, failureReason: null, isRetryable: false, retryCount: 0, isChecked: false, isHeld: false, parentId: null, integrationBranch: null, createdAt: at, updatedAt: at, ...patch,
   };
 }
 
@@ -103,6 +103,7 @@ const deps: OrchestratorDependencies = {
     commitAll: async () => false,
     pushBranch: async () => undefined,
     createPullRequest: async () => "https://fake.invalid/pr/9",
+    createIssue: async () => 101,
     enableAutoMerge: async () => undefined,
     pullRequestState: async () => "OPEN",
     ensureRemoteBranch: async () => undefined,

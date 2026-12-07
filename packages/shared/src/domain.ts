@@ -121,6 +121,8 @@ export interface Task {
   revisionNote: string | null;
   reopenNote: string | null;
   needsPerson: string | null;
+  criteria: string[];
+  personTodos: string[];
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
   acceptance: string[];

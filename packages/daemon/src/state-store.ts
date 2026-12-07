@@ -148,6 +148,8 @@ const taskSchema = z.object({
   revisionNote: z.string().nullable(),
   reopenNote: z.string().nullable().default(null),
   needsPerson: z.string().nullable().default(null),
+  criteria: z.array(z.string()).default([]),
+  personTodos: z.array(z.string()).default([]),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),
   verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number() }).nullable().default(null),

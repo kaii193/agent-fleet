@@ -2192,6 +2192,19 @@ button.skill-option:hover {
   margin: 6px 0;
 }
 
+.markdown .md-image {
+  display: block;
+  margin: 8px 0;
+}
+
+.markdown .md-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 520px;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 6px;
+}
+
 .markdown code {
   padding: 1px 5px;
   border-radius: 4px;

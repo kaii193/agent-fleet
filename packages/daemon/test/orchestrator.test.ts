@@ -125,6 +125,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
       commitAll: async () => false,
       pushBranch: async () => undefined,
       createPullRequest: async () => "https://example.invalid/pr/1",
+      createIssue: async () => 101,
       enableAutoMerge: async () => undefined,
       pullRequestState: async () => "OPEN",
       pullRequestDetails: async () => ({ createdAt: "2026-01-01T00:00:00.000Z", checks: "none" }),

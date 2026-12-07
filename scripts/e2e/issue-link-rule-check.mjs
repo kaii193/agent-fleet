@@ -88,10 +88,13 @@ while (Date.now() < deadline) {
     heldStartedAt = Date.now();
     log("dragged held #8 to Queued (startTasks)");
   }
-  const isWithoutDone = tasks[withoutIssue.id].stage === "on-hold" && Boolean(tasks[withoutIssue.id].readinessNote);
-  const isWithReady = tasks[withIssue.id].stage === "backlog" && tasks[withIssue.id].isChecked;
+  const isSettled = (task) => ["done", "failed", "rejected"].includes(task.stage);
+  const isWithoutDone = isSettled(tasks[withoutIssue.id]);
+  const isWithReady = isSettled(tasks[withIssue.id]);
   const isHeldChecked = heldStartedAt > 0 && !["on-hold", "checking"].includes(tasks[held.id].stage) && !(tasks[held.id].stage === "backlog" && !tasks[held.id].isChecked);
   if (isWithoutDone && isWithReady && isHeldChecked) break;
   await sleep(2000);
 }
+const finalWithout = (await byId())[withoutIssue.id];
+log(`without issue, never sent back: stage=${finalWithout.stage} issue linked=${/Refs #\d+/.test(finalWithout.description)} for a person=${JSON.stringify(finalWithout.personTodos)}`);
 await daemon("shutdown");

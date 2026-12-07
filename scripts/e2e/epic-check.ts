@@ -82,7 +82,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     if (role === "plan") {
       const planPath = /Write the plan to exactly (.+?plan\.md)/.exec(input.prompt)?.[1];
       const orderPath = /Then write (.+?order\.json) as JSON/.exec(input.prompt)?.[1];
-      if (planPath) writeFileSync(planPath, `# Plan\n\nGaps resolved: ${input.prompt.includes("gaps were found in this task") ? "yes" : "no"}\n`);
+      if (planPath) writeFileSync(planPath, `# Plan\n\nClarified by the planner: ${input.prompt.includes("decide everything still open") ? "yes" : "no"}\n`);
       if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [["calc"]] }));
     }
     if (role === "dev") {
@@ -218,8 +218,8 @@ check("each sub-task appears as its own merge commit on the integration branch",
 check("integration branch holds all three sub-tasks' files", ["add-multiply.txt", "add-square.txt", "add-negate.txt"].every((name) => integrationFiles.includes(name)), integrationFiles.join(","));
 const squareRun = runsSeen.find((run) => run.role === "dev" && run.title === "Add square");
 check("a dependent sub-task starts from the integration branch with the earlier sub-task's work", Boolean(squareRun?.files.includes("add-multiply.txt")), JSON.stringify(squareRun?.files));
-check("nobody planned: neither the parent nor any part", !runsSeen.some((run) => run.role === "plan" && run.title !== "Vague fix"), JSON.stringify(byId(parent.id).steps.map((step) => step.role)));
-check("a high-risk part runs develop then the regular reviewer, without planning", JSON.stringify(byId(negate.id).steps.map((step) => `${step.role}:${step.agentId}`)) === JSON.stringify(["dev:dev", "review:reviewer"]), JSON.stringify(byId(negate.id).steps));
+check("every part is planned first, and the parent's final run on the whole branch is not", ["Add multiply", "Add square", "Add negate"].every((title) => runsSeen.some((run) => run.role === "plan" && run.title === title)) && !runsSeen.some((run) => run.role === "plan" && run.title === "Calc operations"), JSON.stringify(byId(parent.id).steps.map((step) => step.role)));
+check("a high-risk part is planned, then runs develop and the regular reviewer", JSON.stringify(byId(negate.id).steps.map((step) => `${step.role}:${step.agentId}`)) === JSON.stringify(["plan:planner", "dev:dev", "review:reviewer"]), JSON.stringify(byId(negate.id).steps));
 check("the parent keeps the deep reviewer", byId(parent.id).steps.some((step) => step.role === "review" && step.agentId === "deep"), JSON.stringify(byId(parent.id).steps));
 const parentDev = runsSeen.find((run) => run.role === "dev" && run.title === "Calc operations");
 check("the parent's dev run sees every sub-task's work", ["add-multiply.txt", "add-negate.txt", "add-square.txt"].every((name) => parentDev?.files.includes(name)), JSON.stringify(parentDev?.files));
@@ -232,7 +232,7 @@ check("the parent waits for a person to merge", byId(parent.id).stage === "done"
 const standalonePrs = ledger.filter((pr) => pr.head.includes("standalone-fix"));
 const vagueTask = byId(vague.id);
 const vaguePlan = vagueTask.planPath ? readFileSync(vagueTask.planPath, "utf8") : "";
-check("a task the supervisor finds unclear still runs: planned with the gaps, then implemented and landed", vagueTask.stage === "done" && vagueTask.landings[0]?.state === "open" && vaguePlan.includes("Gaps resolved: yes"), `${vagueTask.stage} plan=${JSON.stringify(vaguePlan.slice(0, 40))} steps=${vagueTask.steps.map((step) => step.role).join(">")}`);
+check("a vague task still runs: the planner clarifies it, then it is implemented and landed", vagueTask.stage === "done" && vagueTask.landings[0]?.state === "open" && vaguePlan.includes("Clarified by the planner: yes"), `${vagueTask.stage} plan=${JSON.stringify(vaguePlan.slice(0, 40))} steps=${vagueTask.steps.map((step) => step.role).join(">")}`);
 check("a task without a parent still opens its own pull request into dev", standalonePrs.length === 1 && standalonePrs[0]?.base === "dev", JSON.stringify(standalonePrs.map((pr) => `${pr.head} -> ${pr.base}`)));
 
 check("a part whose feature is On hold never starts", byId(heldPart.id).stage === "backlog" && !runsSeen.some((run) => run.title === "Part of a held feature" && run.role === "dev"), byId(heldPart.id).stage);

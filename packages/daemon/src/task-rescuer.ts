@@ -12,13 +12,14 @@ const SETTLE_MS = 60_000;
 const STATE_VERSION = 4;
 const MAX_GOAL_GROWTH = 300;
 
-export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "needs-person" | "leave";
+export type RescueVerdict = "rewrite-proof" | "decide" | "retry" | "person-part" | "leave";
 
 export interface RescueDecision {
   verdict: RescueVerdict;
   reason: string;
   goal: string | null;
   decision: string | null;
+  isRefused?: boolean;
 }
 
 export interface RescueContext {
@@ -51,7 +52,8 @@ export interface TaskRescuerHost {
   rewriteGoal(taskId: string, condition: string): Promise<void>;
   addDecision(taskId: string, note: string, reason: string): Promise<void>;
   resume(taskId: string): Promise<void>;
-  markNeedsPerson(taskId: string, action: string): Promise<void>;
+  landUnfinished(taskId: string, reason: string): Promise<boolean>;
+  addPersonTodo(taskId: string, todo: string): Promise<void>;
   isActing(): boolean;
   now(): Date;
   reportError(message: string, error: unknown): void;
@@ -76,7 +78,7 @@ type Rescues = z.infer<typeof savedSchema>["rescues"];
 
 
 function refuse(reason: string): RescueDecision {
-  return { verdict: "needs-person", reason, goal: null, decision: null };
+  return { verdict: "retry", reason, goal: null, decision: null, isRefused: true };
 }
 
 export class TaskRescuer {
@@ -149,9 +151,10 @@ export class TaskRescuer {
   }
 
   private async handOver(task: Task): Promise<void> {
-    const reason = `Task Rescue Worker đã cứu task này ${MAX_RESCUES_PER_TASK} lần mà vẫn dừng; cần người xem lý do dừng và quyết định.`;
-    if (this.host.isActing()) await this.host.markNeedsPerson(task.id, reason);
-    this.record({ kind: "needs-person", subject: `${task.id.slice(0, 8)} ${task.title}`, detail: `${this.host.isActing() ? "" : "Would hand over: "}${reason}` });
+    const reason = `Task Rescue Worker đã cứu task này ${MAX_RESCUES_PER_TASK} lần mà vẫn dừng.`;
+    const isOpened = this.host.isActing() ? await this.host.landUnfinished(task.id, reason) : false;
+    const outcome = isOpened ? "Opened the work done so far as a pull request, with what is left listed for the person merging" : this.host.isActing() ? "No work to open; left it stopped" : "Would open the work done so far as a pull request";
+    this.record({ kind: "needs-person", subject: `${task.id.slice(0, 8)} ${task.title}`, detail: `${outcome}: ${reason}` });
     const previous = this.rescues[task.id] ?? { count: MAX_RESCUES_PER_TASK, handledStopAt: null };
     this.rescues[task.id] = { ...previous, handledStopAt: this.host.listTasks().find((candidate) => candidate.id === task.id)?.updatedAt ?? task.updatedAt };
   }
@@ -181,10 +184,10 @@ export class TaskRescuer {
       };
       const first = await this.writer(context);
       const firstChecked = this.guard(task, first);
-      const isRefused = first.verdict !== "needs-person" && firstChecked.verdict === "needs-person";
+      const isRefused = firstChecked.isRefused === true;
       const checked = isRefused ? this.guard(task, await this.writer({ ...context, feedback: `Your answer ${JSON.stringify(first)} was refused: ${firstChecked.reason}` })) : firstChecked;
       await this.apply(task, checked, subject);
-      const acted = this.host.isActing() && (checked.verdict === "rewrite-proof" || checked.verdict === "decide" || checked.verdict === "retry");
+      const acted = this.host.isActing() && checked.verdict !== "leave";
       this.rescues[task.id] = { count: previous.count + (acted ? 1 : 0), handledStopAt: this.host.listTasks().find((candidate) => candidate.id === task.id)?.updatedAt ?? task.updatedAt };
     } catch (error) {
       this.host.reportError(`The Task Rescue Worker could not handle task ${task.id}`, error);
@@ -213,15 +216,15 @@ export class TaskRescuer {
     const note = decision.decision?.trim() ?? "";
     if (!note) return refuse(`Worker muốn tự quyết nhưng không ghi quyết định: ${decision.reason}`);
     if (note.length > MAX_DECISION_LENGTH) return refuse(`Quyết định worker viết dài quá ${MAX_DECISION_LENGTH} ký tự, nên worker không tự quyết. Lý do: ${decision.reason}`);
-    if (!keepsEveryThreshold(note, `${task.description}\n${task.goal?.condition ?? ""}`)) return refuse(`Quyết định của worker đưa vào một ngưỡng hoặc con số mới mà task không có, nên cần người quyết. Worker đề xuất: ${note}`);
+    if (!keepsEveryThreshold(note, `${task.description}\n${task.goal?.condition ?? ""}`)) return refuse(`Quyết định của worker đưa vào một ngưỡng hoặc con số mới mà task không có, nên worker không tự quyết. Worker đề xuất: ${note}`);
     const goal = decision.goal?.trim() || null;
     if (goal && !task.goal) return refuse(`Worker muốn viết lại goal nhưng task không có goal. Worker đề xuất: ${note}`);
-    if (goal && task.goal && !keepsEveryThreshold(task.goal.condition, goal)) return refuse(`Goal worker viết lại cùng quyết định làm mất một ngưỡng hoặc con số, nên cần người quyết. Worker đề xuất: ${note}`);
+    if (goal && task.goal && !keepsEveryThreshold(task.goal.condition, goal)) return refuse(`Goal worker viết lại cùng quyết định làm mất một ngưỡng hoặc con số, nên worker không tự quyết. Worker đề xuất: ${note}`);
     const decisions = [...task.decisions, { by: "rescue-worker" as const, note, reason: decision.reason, at: this.host.now().toISOString() }];
     const goalIssue = goal && task.goal ? this.goalProblem(task.goal.condition, goal) : null;
     if (goalIssue) return refuse(`${goalIssue} Worker đề xuất: ${note}`);
     const condition = goal ?? task.goal?.condition ?? null;
-    if (condition && fullGoal(condition, decisions).length > GOAL_CONDITION_LIMIT) return refuse(`Thêm quyết định này thì goal dài quá giới hạn ${GOAL_CONDITION_LIMIT} ký tự của /goal; cần người rút gọn goal. Worker đề xuất: ${note}`);
+    if (condition && fullGoal(condition, decisions).length > GOAL_CONDITION_LIMIT) return refuse(`Thêm quyết định này thì goal dài quá giới hạn ${GOAL_CONDITION_LIMIT} ký tự của /goal, nên worker không tự quyết. Worker đề xuất: ${note}`);
     return { ...decision, goal, decision: note };
   }
 
@@ -232,9 +235,13 @@ export class TaskRescuer {
       this.record({ kind: "check", subject, detail: `Left as it is: ${decision.reason}` });
       return;
     }
-    if (decision.verdict === "needs-person") {
-      if (isActing) await this.host.markNeedsPerson(task.id, decision.reason);
-      this.record({ kind: "needs-person", subject, detail: `${would}${isActing ? "Needs a person" : "hand it to a person"}: ${decision.reason}` });
+    if (decision.verdict === "person-part") {
+      const todo = decision.decision?.trim() || decision.reason;
+      if (isActing) {
+        await this.host.addPersonTodo(task.id, todo);
+        await this.host.resume(task.id);
+      }
+      this.record({ kind: "task-decided", subject, detail: `${would}${isActing ? "Listed for the person merging and resumed the rest" : "list for the person merging and resume the rest"}: ${decision.reason}\nFor the person: ${todo}` });
       return;
     }
     if (decision.verdict === "rewrite-proof" && decision.goal) {
@@ -255,7 +262,7 @@ export class TaskRescuer {
       return;
     }
     if (isActing) await this.host.resume(task.id);
-    this.record({ kind: "task-retried", subject, detail: `${would}${isActing ? "Resumed" : "resume"} as it is: ${decision.reason}` });
+    this.record({ kind: "task-retried", subject, detail: `${would}${isActing ? "Resumed" : "resume"} as it is${decision.isRefused ? " (its proposal was refused)" : ""}: ${decision.reason}` });
   }
 
   private record(entry: { kind: WorkerActivity["kind"]; subject: string | null; detail: string }): void {

@@ -19,6 +19,7 @@ export interface TaskDocuments {
   pullRequest: TaskDocument | null;
   proof: TaskDocument | null;
   verification: TaskDocument | null;
+  images: Record<string, string>;
 }
 
 export interface TaskDraftParams {

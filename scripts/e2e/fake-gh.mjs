@@ -30,6 +30,13 @@ if (args[0] === "pr" && args[1] === "create") {
   ledger.push(pr);
   save();
   console.log(`https://fake.invalid/pr/${pr.number}`);
+} else if (args[0] === "issue" && args[1] === "create") {
+  const issuesPath = join(dirname(origin), "fake-issues.json");
+  const issues = existsSync(issuesPath) ? JSON.parse(readFileSync(issuesPath, "utf8")) : [];
+  const issue = { number: 700 + issues.length + 1, title: option("--title"), body: option("--body") };
+  issues.push(issue);
+  writeFileSync(issuesPath, JSON.stringify(issues, null, 2));
+  console.log(`https://fake.invalid/issues/${issue.number}`);
 } else if (args[0] === "pr" && args[1] === "merge") {
   const pr = ledger.find((candidate) => args[2].endsWith(`/pr/${candidate.number}`));
   pr.autoMerge = args.includes("--auto");

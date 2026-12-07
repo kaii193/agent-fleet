@@ -79,6 +79,14 @@ function act(role: string, title: string, text: string, worktree: string): strin
   const isRecovery = text.includes("A diagnosis found the root cause");
   runsSeen.push({ role, title, isRecovery });
   if (role === "review" && text.includes("A person reopened this task")) reopenSeen.reviewSawNote = text.includes(REOPEN_NOTE);
+  if (role === "plan") {
+    const planPath = /Write the plan to exactly (.+?\.md) \(/.exec(text)?.[1] ?? "";
+    const orderPath = /Then write (.+?order\.json) as JSON/.exec(text)?.[1] ?? "";
+    const repository = /the first is the current directory\):\n- ([^:\n]+):/.exec(text)?.[1] ?? "";
+    if (planPath) writeFileSync(planPath, "# Plan\n\n## Decisions\n- None\n");
+    if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [[repository]] }));
+    return "done";
+  }
   if (role === "diagnose") {
     const diagnosisPath = /Write your report to exactly (.+?\.md):/.exec(text)?.[1] ?? "";
     const evidence = /without the task's changes: (\S+)/.exec(text)?.[1] ?? "";
@@ -262,13 +270,13 @@ check("Pass makes a stopped task Done with a pull request at once, without start
 const skipped = await orchestrator.passTask(beforeReview.id);
 check("Pass at Develop skips the Review step and goes straight to Done", skipped.stage === "done" && skipped.landings[0]?.state === "open" && !runsSeen.some((run) => run.title === "Needs environment before review" && run.role === "review"), `${skipped.stage} reviews=${runsSeen.filter((run) => run.title === "Needs environment before review" && run.role === "review").length}`);
 const documents = await orchestrator.getTaskDocuments(environment.id);
-check("the task's diagnosis, checks and pull request body can be read for review", Boolean(documents.diagnosis?.content.includes("Diagnosis: environment") && documents.checks?.content.includes("base commit") && documents.pullRequest?.content.includes("## Passed by a person")), Object.entries(documents).map(([key, value]) => `${key}:${value ? "yes" : "no"}`).join(" "));
+check("the task's diagnosis, checks and pull request body can be read for review", Boolean(documents.diagnosis?.content.includes("Diagnosis: environment") && documents.checks?.content.includes("base commit") && documents.pullRequest?.content.includes("## Opened before every step finished")), Object.entries(documents).map(([key, value]) => `${key}:${value ? "yes" : "no"}`).join(" "));
 const [archivedTask] = await orchestrator.archiveTasks([environment.id]);
 const refusedArchive = await orchestrator.archiveTasks([permission.id]).then(() => "archived", (error: unknown) => (error instanceof Error ? error.message : String(error)));
 const [restoredTask] = await orchestrator.unarchiveTasks([environment.id]);
 check("a done task can be archived and restored, and a task that is not done cannot be archived", Boolean(archivedTask?.archivedAt) && restoredTask?.archivedAt === null && refusedArchive.includes("not done"), `archived=${archivedTask?.archivedAt} restored=${restoredTask?.archivedAt} refused=${refusedArchive}`);
 const passedBody = readFileSync(join(WORK, "tasks", environment.id, "pr-body.md"), "utf8");
-check("the pull request lists the step a person passed and why", passedBody.includes("## Passed by a person") && passedBody.includes(`Passed by a person at the Develop step, skipping the steps after it, after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
+check("the pull request lists the step a person passed and why", passedBody.includes("## Opened before every step finished") && passedBody.includes(`Passed by a person at the Develop step, skipping the steps after it, after it stopped with: ${ENVIRONMENT_SUMMARY}`), passedBody.slice(0, 300));
 
 check("diagnosis runs on Opus while developers keep their agent's model", [...(modelsByRole.get("diagnose") ?? [])].join(",") === "opus" && !(modelsByRole.get("dev") ?? new Set()).has("opus"), [...modelsByRole].map(([role, models]) => `${role}:${[...models].join("/")}`).join(" "));
 const stoppedBeforeEdit = byId(permission.id);

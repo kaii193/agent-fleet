@@ -171,3 +171,20 @@ The cause: a Claude Code `result` event ends one turn, not the run. When the age
 PASS a run shows Finished only once its process has exited; a turn that ends while it keeps working says so instead — Finished: succeeded
 ```
 Unit tests 137/137 (run-activity test updated to the new label). Lint and typecheck clean.
+
+## Follow-up (v0.1.59): prove each criterion with a quick check, run slow suites once
+
+The owner: "chạy routing_eval mất thời gian quá tôi muốn sửa AC hay Proof thành gì đó gọn nhanh hơn". The developer of 0b87908c re-ran `routing_eval` (77 questions, one model call each, sequential), sometimes `--runs 3`, after each change.
+
+**Change (prompts only):**
+- **Planner:** the proof of one criterion is the smallest real check of its own case, three to five questions or requests run once. A whole eval suite, or any command over about 3 minutes, only proves the 'must not break' line, run once at the end.
+- **Developer:** while working, run only the quick check of the criterion being changed. Run a whole suite or a slow command at most once at the end, because Agent Fleet runs the acceptance commands itself afterwards. Acceptance commands are run "once, at the end, not after every change".
+- **QC:** test each criterion with its own cases, run once. Run a whole suite at most once, and not at all when Agent Fleet's own run of it is in the checks.
+
+**Result:** acceptance-check passed 33/33, including:
+```
+PASS the planner, the developer and QC are told to prove each criterion with its own few cases run once, and to run a whole eval suite or a slow command only once at the end
+```
+Unit tests 137/137; lint and typecheck clean.
+
+**Follow-up task:** making the evals themselves faster in gf-assistant-server (`--only` and parallel calls with retry on 429) is task 40341864, On hold.

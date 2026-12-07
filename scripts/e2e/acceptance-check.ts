@@ -312,6 +312,11 @@ check(
   JSON.stringify(proofFolderReady),
 );
 check(
+  "the planner, the developer and QC are told to prove each criterion with its own few cases run once, and to run a whole eval suite or a slow command only once at the end",
+  planPrompts.every((prompt) => prompt.includes("only the questions or requests that case is about (three to five), run once")) && firstDev?.text.includes("run only the quick check of the criterion you are changing") === true && firstDev.text.includes("never repeat a slow command in a loop") && firstDev.text.includes("Run them yourself once, at the end") && (reviewPrompts.find((prompt) => prompt.title === "Acceptance fails until real")?.text ?? "").includes("run a whole eval suite at most once"),
+  "",
+);
+check(
   "a task with criteria loops until each one is proven in proof.md, for up to 8 rounds",
   firstDev?.text.startsWith("/goal ") === true && firstDev.text.includes(join(proofDirectory, "proof.md")) && firstDev.text.includes("a screenshot you opened and checked"),
   firstDev?.text.slice(0, 200) ?? "",

@@ -436,7 +436,7 @@ export class RunOrchestrator {
             : "Checks your open pull requests, reviews each new commit once and says whether it would squash-merge, block, or hand it to you. Shadow mode: it never merges, comments or labels.",
         lastCheckedAt: this.pullRequestReviewer.lastCheckedAt(),
         activeReviews: this.pullRequestReviewer.activeReviews(),
-        isRunning: this.pullRequestReviewer.isPolling() || this.pullRequestReviewer.activeReviews().length >= Math.min(settings.maxParallelReviews, this.maxConcurrentRuns()),
+        isRunning: this.pullRequestReviewer.isPolling() || this.pullRequestReviewer.activeReviews().length >= settings.maxParallelReviews,
       },
     ];
   }
@@ -493,7 +493,7 @@ export class RunOrchestrator {
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
-      maxParallelReviews: () => Math.min(this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1, this.maxConcurrentRuns()),
+      maxParallelReviews: () => this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1,
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
       now: () => this.deps.now(),
@@ -1726,11 +1726,23 @@ export class RunOrchestrator {
     this.deps.reportError(`Claude usage limit reached; agents wait until ${resetAt.toISOString()}`, new Error("usage limit"));
   }
 
+  // Task runs and worker runs (the PR Reviewer Worker's reviews) have separate pools: a worker
+  // never takes a task's slot, and the worker's own limit is its "parallel reviews" setting.
   private startQueuedRuns(): void {
     if (this.isPaused()) return;
+    const isWorkerRun = (runId: string) => this.runs.get(runId)?.role === "pr-review";
+    let taskRuns = [...this.activeRuns.keys()].filter((runId) => !isWorkerRun(runId)).length;
+    let workerRuns = this.activeRuns.size - taskRuns;
+    const workerLimit = this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1;
     for (const run of this.runs.values()) {
-      if (this.activeRuns.size >= this.maxConcurrentRuns()) return;
       if (run.status !== "queued") continue;
+      if (run.role === "pr-review") {
+        if (workerRuns >= workerLimit) continue;
+        workerRuns += 1;
+      } else {
+        if (taskRuns >= this.maxConcurrentRuns()) continue;
+        taskRuns += 1;
+      }
       this.launchRun(run.id);
     }
   }

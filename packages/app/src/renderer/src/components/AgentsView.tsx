@@ -23,7 +23,7 @@ export function AgentsView(props: AgentsViewProps) {
           <dd>{agent?.allowedTools.join(", ") ?? "—"}</dd>
           <dt>Limits</dt>
           <dd>{agent ? `${agent.maxTurns === null ? "no turn limit" : `${agent.maxTurns} turns`}, ${agent.maxBudgetUsd === null ? "no cost limit" : `$${agent.maxBudgetUsd}`} per run` : "—"}</dd>
-          <dt>Parallel</dt>
+          <dt>Task slots</dt>
           <dd className="slot-control">
             {daemonInfo ? (
               <>
@@ -34,7 +34,7 @@ export function AgentsView(props: AgentsViewProps) {
                 <button type="button" className="ghost" data-testid="slots-up" disabled={daemonInfo.maxConcurrentRuns >= MAX_AGENTS} onClick={() => props.onSetMaxConcurrentRuns(daemonInfo.maxConcurrentRuns + 1)}>
                   +
                 </button>
-                <span className="muted">agents at once · applies now; each agent needs about 0.3–2 GB of RAM</span>
+                <span className="muted">task runs at once · applies now · the PR Reviewer Worker has its own limit (Workers tab) and never takes these slots · each agent needs about 0.3–2 GB of RAM</span>
               </>
             ) : (
               "—"

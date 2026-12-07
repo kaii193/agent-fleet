@@ -48,7 +48,7 @@ export function ActiveAgents({ agents, pausedUntil, maxConcurrentRuns, now, onSe
       <header className="active-agents-head">
         <strong>Running now</strong>
         <span className="muted">
-          {agents.filter((agent) => agent.status === "running").length} of {maxConcurrentRuns ?? "?"} slots
+          {agents.filter((agent) => agent.status === "running" && agent.role !== "pr-review").length} of {maxConcurrentRuns ?? "?"} task slots
         </span>
       </header>
       {agents.length === 0 && <p className="muted active-agents-empty">No agent is working right now.</p>}

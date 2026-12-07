@@ -267,11 +267,13 @@ check("a worker with no repositories chosen lists nothing, and keeps recent merg
 const parallelShas = [commitOn("p-8", "p8.txt"), commitOn("p-9", "p9.txt"), commitOn("p-10", "p10.txt")];
 openPullRequests = [pullRequest(8, "Parallel one", parallelShas[0] ?? ""), pullRequest(9, "Parallel two", parallelShas[1] ?? ""), pullRequest(10, "Parallel three", parallelShas[2] ?? "")];
 await orchestrator.saveWorkerSettings({ id: "pr-reviewer", isEnabled: false, mode: "shadow", projectIds: ["p1"], intervalMinutes: 5, agentId: null, maxParallelReviews: 3 });
+await orchestrator.setMaxConcurrentRuns(1);
 const startedBefore = reviewRuns.length;
 await orchestrator.reviewPullRequestsNow(undefined);
 const runningAtOnce = orchestrator.listWorkers()[0]?.activeReviews.length ?? 0;
 reviews = await settle();
-check("parallel reviews start up to the configured number at once", runningAtOnce === 3 && reviewRuns.length === startedBefore + 3, `running at once=${runningAtOnce}, started=${reviewRuns.length - startedBefore}`);
+check("parallel reviews start up to the worker's own number at once, even with a single task slot: worker runs never use the task pool", runningAtOnce === 3 && reviewRuns.length === startedBefore + 3, `running at once=${runningAtOnce}, started=${reviewRuns.length - startedBefore}, task slots=1`);
+await orchestrator.setMaxConcurrentRuns(8);
 const activity = orchestrator.listWorkerActivity("pr-reviewer");
 const kinds = new Set(activity.map((entry) => entry.kind));
 check(

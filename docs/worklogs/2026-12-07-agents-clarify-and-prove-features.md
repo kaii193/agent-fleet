@@ -280,3 +280,22 @@ agents headings: ["Plans","Develops (one per repository)","Reviews","Skills ever
 workflows headings: ["How tasks flow","GitHub issues"]
 ```
 Lint and typecheck clean. `scripts/e2e/run-e2e.mjs` still clicks `tab-agents`, which still exists; that suite already failed on master in phase basic before this change.
+
+## Follow-up (v0.1.65): separate pools for task runs and worker runs; slot control on top
+
+The owner: "Mất chỗ config số lượng slot chạy rồi, đảm bảo pool làm task và worker là riêng nhau nhé".
+
+Two problems:
+- The "Parallel" control was at the bottom of the new Agents tab, below the agent cards.
+- `startQueuedRuns` let every run share `maxConcurrentRuns`, so a PR Reviewer Worker review took a task's slot, and the worker's own limit was capped at the task slots (`min(maxParallelReviews, maxConcurrentRuns)`).
+
+**Change:**
+- Task runs (supervise, plan, dev, review, diagnose) are limited by the task slots. Worker runs (`pr-review`) are limited only by the worker's "parallel reviews" setting. Neither takes the other's slots.
+- The header's "slots in use" and "Running now … of N task slots" count task runs only.
+- The slot control (now "Task slots") is at the top of the Agents tab, and says the PR Reviewer Worker has its own limit.
+
+**Result:** pr-review-check passed 33/33, including:
+```
+PASS parallel reviews start up to the worker's own number at once, even with a single task slot: worker runs never use the task pool — running at once=3, started=3, task slots=1
+```
+Against the old scheduler: `FAIL … running at once=1, started=3, task slots=1`. acceptance-check 38/38, rescue-check 20/20, unit tests 137/137, lint and typecheck clean.

@@ -455,7 +455,7 @@ export function App() {
   const visibleProjectIds = new Set(visibleGroups.flatMap((group) => group.members.map((member) => member.project.id)));
   const visibleRuns = state.runs.filter((run) => visibleProjectIds.has(run.projectId));
   const unassignedProjects = allGroups.find((group) => group.workspace === null)?.members.map((member) => member.project) ?? [];
-  const runningEverywhere = state.runs.filter((run) => run.status === "running").length;
+  const runningEverywhere = state.runs.filter((run) => run.status === "running" && run.role !== "pr-review").length;
   const selectedRun = state.runs.find((run) => run.id === state.selectedRunId);
   const activeAgents = listActiveAgents(state.runs, agentProfiles, state.projects, state.tasks, state.daemonInfo);
   const editingWorkspace = state.workspaces.find((workspace) => workspace.id === state.editingContextWorkspaceId);
@@ -701,8 +701,8 @@ export function App() {
               <TeamView key={refreshCount} onError={reportError} section="workflows" />
             ) : (
               <>
-                <TeamView key={`agents-${refreshCount}`} onError={reportError} section="agents" />
                 <AgentsView daemonInfo={state.daemonInfo} onSetMaxConcurrentRuns={setMaxConcurrentRuns} />
+                <TeamView key={`agents-${refreshCount}`} onError={reportError} section="agents" />
                 <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
               </>
             )}

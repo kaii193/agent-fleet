@@ -9,6 +9,12 @@ export class LandingError extends Error {
   override name = "LandingError";
 }
 
+// The pull request's title, branch or description breaks the repository's own pull request rules.
+// A developer run cannot fix that, so it goes to a person instead of a diagnosis.
+export class PullRequestRulesError extends LandingError {
+  override name = "PullRequestRulesError";
+}
+
 export type PullRequestState = "OPEN" | "MERGED" | "CLOSED";
 
 export interface PullRequestInput {

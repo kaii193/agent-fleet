@@ -4,6 +4,7 @@ import type { PullRequestChecks, PullRequestDecision, PullRequestReview, Run, Ta
 import { z } from "zod";
 import type { FixProblem, FixTaskContext, WrittenFixTask } from "./fix-task-writer.ts";
 import { describeTestAccounts, readReviewVerdict } from "./task-coordinator.ts";
+import { BLOCKING_RULES } from "./review-rules.ts";
 
 const SKIP_LABELS = new Set(["wip", "do-not-merge"]);
 const PROTECTED_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -83,6 +84,9 @@ export interface PullRequestReviewerHost {
   isMergeEnabled(): boolean;
   testAccountsOf(projectId: string): TestAccount[];
   fixTasksOf(url: string): Task[];
+  // Whether the task that opened this pull request is proven: the verifier reproduced every
+  // completion criterion itself; null when no Agent Fleet task opened it.
+  verificationOfPullRequest(url: string): boolean | null;
   createFixTask(spec: FixTaskSpec): Promise<Task>;
   writeFixTask(context: FixTaskContext): Promise<WrittenFixTask | null>;
   developerCommandsOf(projectId: string): string[];
@@ -210,7 +214,7 @@ function describeAttention(reviews: Iterable<PullRequestReview>): string {
 export const STATUS_COMMENT_MARKER = "<!-- agent-fleet-status -->";
 
 const DECISION_HEADLINES: Partial<Record<PullRequestDecision, string>> = {
-  "needs-human": "Chưa merge: cần người làm. PR Reviewer Worker tự merge khi mọi ô dưới đây được tích.",
+  "needs-human": "Chưa merge: cần người làm.",
   blocked: "Chưa merge: đang bị chặn.",
   "would-merge": "Đủ điều kiện merge, nhưng worker đang ở chế độ chỉ review nên không tự merge.",
   merged: "Đã merge.",
@@ -236,7 +240,7 @@ export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boole
     ...(review.decision === "blocked" ? bulletsOf("Lý do", review.reasons) : []),
     ...(review.decision === "blocked" && fixTask ? [`Agent Fleet đang sửa bằng task \`${fixTask.slice(0, 8)}\`.`, ""] : []),
     ...(review.decision === "blocked" && review.unfixableReason ? [`Agent không tự sửa được: ${review.unfixableReason}`, ""] : []),
-    ...(review.decision === "needs-human" ? bulletsOf("Cần người làm (tích ô trong mô tả PR khi xong)", forPerson, true) : []),
+    ...(review.decision === "needs-human" ? (forPerson.length > 0 ? bulletsOf("Cần người làm (tích ô trong mô tả PR khi xong; PR Reviewer Worker tự merge khi mọi ô được tích)", forPerson, true) : bulletsOf("Lý do", review.reasons)) : []),
     ...(review.decision === "merged" ? [`Squash-merge vào \`${review.baseRef}\` bởi PR Reviewer Worker.`, ""] : []),
     ...bulletsOf("Agent đã tự kiểm (output thật trong báo cáo review)", review.decision === "merged" ? [] : done),
     ...bulletsOf("Làm sau khi merge (không chặn merge)", afterMerge),
@@ -268,6 +272,18 @@ export function decide(facts: Facts): { decision: PullRequestDecision; reasons: 
   const deep = facts.protectedPaths.length > 0 ? ` after a deep review (touches ${facts.protectedPaths.join(", ")})` : "";
   const noCi = facts.checks === "none" ? " (no CI check ran; the agent review is the only gate)" : "";
   return { decision: "would-merge", reasons: [`Would squash-merge into ${facts.baseRef}${deep}${noCi}`, ...(done.length > 0 ? [`Manual checks the agent did, with real output in the review report: ${done.join(" · ")}`] : []), ...afterMergeNote] };
+}
+
+// A pull request opened by an Agent Fleet task merges by itself only when that task is proven:
+// it has completion criteria and the verifier, an agent with no context of the work, showed each
+// one met with its own evidence. A task with no criteria has nothing that says it is done. Pull requests people opened
+// keep the usual rules.
+export function requireVerification(decided: { decision: PullRequestDecision; reasons: string[] }, isVerified: boolean | null): { decision: PullRequestDecision; reasons: string[] } {
+  if (decided.decision !== "would-merge" || isVerified !== false) return decided;
+  return {
+    decision: "needs-human",
+    reasons: ["The task behind this pull request has no completion criteria proven with evidence, so it is not merged by itself. A person reviews and merges it.", ...decided.reasons.slice(1)],
+  };
 }
 
 export class PullRequestReviewer {
@@ -459,7 +475,7 @@ export class PullRequestReviewer {
   private put(facts: Facts): void {
     const previous = this.reviews.get(facts.id);
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
-    this.reviews.set(facts.id, { ...facts, mergedAt: null, ...decide(facts) });
+    this.reviews.set(facts.id, { ...facts, mergedAt: null, ...requireVerification(decide(facts), this.host.verificationOfPullRequest(facts.url)) });
   }
 
   private async postStatuses(): Promise<void> {
@@ -637,7 +653,7 @@ export class PullRequestReviewer {
       `Your working directory is checked out at the pull request's head commit ${review.headSha}. The full change is the diff in ${diffPath}.`,
       describeTestAccounts(review.repository, this.host.testAccountsOf(review.projectId)),
       "Use the gf-review-diff skill. Review the change against what the pull request says it does.",
-      "Block only on real defects: wrong behaviour, a bug, a security problem, a broken contract, or a missing piece the description promises. Style and taste are never blocking.",
+      BLOCKING_RULES,
       `Write your report to exactly ${reportPath}. Name file and line for every finding.`,
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words: what must be fixed, or that the change is fine>`.",
       "The last line of the report must be exactly `Verdict: blocking` or `Verdict: clear`.",

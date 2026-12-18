@@ -1,11 +1,13 @@
 export const ANY_COMMAND = "*";
 
+// Only what would bypass Agent Fleet's own committing, landing and review is denied. Commands that
+// read the repository's state (git fetch, git branch, git remote, git config, git log, git diff)
+// stay open: agents need them to see where they are, and denying them cost dozens of blocked calls.
 const COMMANDS_AGENT_FLEET_OWNS = [
   "git add",
   "git commit",
   "git push",
   "git pull",
-  "git fetch",
   "git reset",
   "git restore",
   "git checkout",
@@ -14,15 +16,12 @@ const COMMANDS_AGENT_FLEET_OWNS = [
   "git rebase",
   "git cherry-pick",
   "git revert",
-  "git branch",
   "git tag",
   "git stash",
   "git clean",
   "git rm",
   "git mv",
   "git worktree",
-  "git remote",
-  "git config",
   "gh",
 ];
 

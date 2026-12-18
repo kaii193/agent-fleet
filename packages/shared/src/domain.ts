@@ -169,6 +169,14 @@ export interface TestAccount {
   passwordEnv: string;
 }
 
+export interface PullRequestRules {
+  titlePattern: string | null;
+  branchPattern: string | null;
+  bodyPattern: string | null;
+  protectedPaths: string[];
+  changeRequestFile: string | null;
+}
+
 export interface RepositorySettings {
   projectId: string;
   linkPaths: string[];
@@ -180,6 +188,7 @@ export interface RepositorySettings {
   allowedTargetBranches: string[];
   mergeMethod: MergeMethod;
   testAccounts?: TestAccount[];
+  pullRequestRules?: PullRequestRules | undefined;
 }
 
 export type FailureKind = "code" | "conflict" | "environment" | "permission" | "spec";

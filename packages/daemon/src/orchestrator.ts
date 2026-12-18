@@ -49,11 +49,11 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
-import { LandingError, type LandingGit, type PullRequestState } from "./task-landing.ts";
+import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
-import { TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
+import { isProven, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -71,6 +71,7 @@ import type { PlainSummarizer } from "./plain-summary.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
+import { metadataProblems } from "./pr-metadata.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -492,6 +493,11 @@ export class RunOrchestrator {
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
       testAccountsOf: (projectId) => this.repositorySettings.get(projectId)?.testAccounts ?? [],
       fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),
+      verificationOfPullRequest: (url) => {
+        const tasks = this.taskCoordinator.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url));
+        const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
+        return task ? isProven(task) : null;
+      },
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
@@ -966,7 +972,7 @@ export class RunOrchestrator {
     const failures: string[] = [];
     for (const runId of task.devRunIds) {
       const run = this.requireRun(runId);
-      const commands = [...this.gatesOf(run.projectId), ...(run.projectId === task.homeProjectId ? task.acceptance : [])];
+      const commands = this.gatesOf(run.projectId);
       if (!run.worktreePath || commands.length === 0) continue;
       const project = this.requireProject(run.projectId);
       const results = await runChecks(commands, run.worktreePath);
@@ -1036,8 +1042,14 @@ export class RunOrchestrator {
     if (!run.worktreePath || !run.baseCommit) throw new LandingError(`Run ${runId} has no worktree to land`);
     const hasChanges = await this.deps.landingGit.commitAll(run.worktreePath, request.title, run.baseCommit);
     if (!hasChanges) return { prUrl: null, autoMerge: false, state: "local", note: "No changes to land" };
-    await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
     const integrationBranch = this.integrationBranchOf(run);
+    const rules = settings?.pullRequestRules;
+    if (!integrationBranch && rules) {
+      const changedFiles = (await runGit(["diff", "--name-only", run.baseCommit, "HEAD"], run.worktreePath)).split("\n").map((line) => line.trim()).filter(Boolean);
+      const problems = metadataProblems(rules, { title: request.title, branch: request.branch, body: await readFile(request.bodyFile, "utf8"), changedFiles });
+      if (problems.length > 0) throw new PullRequestRulesError(`The pull request would fail ${project.name}'s pull request checks, so it was not pushed: ${problems.join("; ")}`);
+    }
+    await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
     if (integrationBranch) {
       await this.deps.landingGit.mergeIntoBranch(run.worktreePath, integrationBranch, `Merge ${request.branch}: ${request.title}`);
       return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
@@ -1046,7 +1058,7 @@ export class RunOrchestrator {
     const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile });
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed;
     if (!wantsAutoMerge) {
-      const note = settings?.landing === "pr-auto-merge" ? "High risk: waiting for a person to merge" : "Waiting for a person to merge";
+      const note = settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
       return { prUrl, autoMerge: false, state: "open", note };
     }
     try {

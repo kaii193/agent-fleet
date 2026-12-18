@@ -5,11 +5,21 @@ import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, sect
 import { z } from "zod";
 import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
-import { branchNameFor, childBranchName, fallbackCommitTitle, type PullRequestState } from "./task-landing.ts";
+import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
+import { BLOCKING_RULES } from "./review-rules.ts";
+
+// A task's work is proven when the verifier, an agent that knows nothing of the developer's run,
+// reproduced every completion criterion itself and showed it met with its own evidence (a
+// screenshot, a request and response, a script's or a command's output). Agent Fleet's own run of
+// the repository's gates is not proof of the task: it only shows nothing else broke.
+export function isProven(task: Task): boolean {
+  const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+  return criteria.length > 0 && task.reviewVerdict === "clear";
+}
 
 export class TaskError extends Error {
   override name = "TaskError";
@@ -897,6 +907,13 @@ export class TaskCoordinator {
     if (run.role === "review") await this.finishReview(task.id);
   }
 
+  // Checked once, before any developer run: a task must say how its completion is shown. Without
+  // completion criteria, a goal or a command for the verifier, nothing can show it is done.
+  private proofProblems(task: Task): string[] {
+    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    return criteria.length === 0 && task.acceptance.length === 0 && !task.goal ? ["the task has no completion criteria, goal or acceptance command, so nothing can show it is done"] : [];
+  }
+
   private currentStep(taskId: string): WorkflowStep {
     const task = this.requireTask(taskId);
     const step = task.steps[task.stepIndex];
@@ -913,6 +930,14 @@ export class TaskCoordinator {
     }
     if (step.role === "plan") await this.startPlanning(taskId);
     if (step.role === "dev") {
+      if (task.devRunIds.length === 0) {
+        const problems = this.proofProblems(task);
+        if (problems.length > 0) {
+          this.park(taskId, `Chưa giao cho developer vì thước đo hoàn thành chưa dùng được: ${problems.join("; ")}. Sửa task rồi kéo lại vào Queued.`);
+          await this.host.persist();
+          return;
+        }
+      }
       const repoOrder = task.repoOrder.length > 0 ? task.repoOrder : [[task.homeProjectId]];
       this.update(taskId, { stage: "developing", devStepIndex: 0, repoOrder });
       await this.startDevStep(taskId);
@@ -948,7 +973,7 @@ export class TaskCoordinator {
       task.description ? `\nTask description:\n${task.description}\n` : "",
       previousPlan,
       task.goal ? `The task author's idea of how to prove it, as a hint for the criteria (not a script to keep): ${task.goal.condition}` : "",
-      task.acceptance.length > 0 ? `Commands the task author gave, which Agent Fleet still runs itself before the work may land: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
+      task.acceptance.length > 0 ? `Commands the task author gave, which an independent verifier runs itself before the work may land: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
       task.fixesPullRequest?.mergeBase ? `This task resolves the conflicts of merging origin/${task.fixesPullRequest.mergeBase} into a pull request. Agent Fleet stages the conflicted files and commits the merge itself, and agents cannot run git, so no criterion may depend on git's view of the merge (staged, resolved, the index, a commit): prove it by no conflict marker left and the repository's checks passing.` : "",
       ...[home, ...others].map((project) => describeTestAccounts(project.name, this.host.testAccountsOf(project.id))),
@@ -1127,7 +1152,7 @@ export class TaskCoordinator {
     const proofDirectory = join(this.taskDirectory(task.id), PROOF_DIRECTORY);
     return [
       `The acceptance criteria:\n${criteria.map((criterion, index) => `${index + 1}. ${criterion}`).join("\n")}`,
-      `Work until every criterion really works on the code path the product uses. While you work, run only the quick check of the criterion you are changing: its own cases, one run. Run a whole eval suite, or any command that takes more than about 3 minutes, at most once, at the end; Agent Fleet runs the acceptance commands itself afterwards, so never repeat a slow command in a loop. A model's answers vary from run to run: a difference within the spread an eval itself reports across runs (for example 'chênh 1' with --runs 3), or of one case in a suite of dozens, is noise, not a regression; do not chase it. Then prove each criterion with real evidence saved in ${proofDirectory}, the way the criterion says:`,
+      `Work until every criterion really works on the code path the product uses. While you work, run only the quick check of the criterion you are changing: its own cases, one run. Run a whole eval suite, or any command that takes more than about 3 minutes, at most once, at the end; an independent verifier runs the acceptance commands itself afterwards, so never repeat a slow command in a loop. A model's answers vary from run to run: a difference within the spread an eval itself reports across runs (for example 'chênh 1' with --runs 3), or of one case in a suite of dozens, is noise, not a regression; do not chase it. Then prove each criterion with real evidence saved in ${proofDirectory}, the way the criterion says:`,
       `- Ảnh chụp (anything a user sees): start the app yourself in the background on a free port, open the page in the exact state the criterion describes, and save a screenshot \`<n>-<short-name>.png\`. Use the repository's own Playwright when it has one (for example \`pnpm exec playwright screenshot --full-page <url> <file>\`, or a short Playwright script for clicking, typing or signing in); otherwise Edge headless: \`"${EDGE_PATH}" --headless=new --screenshot=<file> --window-size=1280,900 <url>\`. Open the image with Read and check it really shows the criterion before you count it.`,
       "- curl (an API): call the running server with curl and save the exact command, the request body and the full response (status line and body) in `<n>-<short-name>.txt`.",
       "- Script (behaviour with no screen or API): run a script that drives the real code path and prints the input it used and the output it got; save the command and its output in `<n>-<short-name>.txt`.",
@@ -1150,7 +1175,7 @@ export class TaskCoordinator {
     const acceptance = projectId === task.homeProjectId ? task.acceptance : [];
     const lines: string[] = [];
     if (acceptance.length > 0) {
-      lines.push(`When you finish, Agent Fleet itself runs the task's acceptance commands in this worktree, with the repository's real .env, and sends the work back to you if any fails, whatever you report: ${acceptance.map((command) => `\`${command}\``).join(", ")}. Run them yourself once, at the end, not after every change; each must finish within ${CHECK_TIME_LIMIT}.`);
+      lines.push(`When you finish, a verifier that knows nothing of your run reproduces every criterion and runs the task's acceptance commands itself in this worktree, with the repository's real .env, and the work comes back to you if any fails, whatever you report: ${acceptance.map((command) => `\`${command}\``).join(", ")}. Run them yourself once, at the end, not after every change; each must finish within ${CHECK_TIME_LIMIT}.`);
     }
     if (gates.length > 0) lines.push(`Agent Fleet also runs the repository's gates itself: ${gates.map((command) => `\`${command}\``).join(", ")}. Do not run them yourself and do not report on them: they are not part of your goal.`);
     if (lines.length > 0) lines.push("A command that takes longer than a foreground command may run in the background: wait for it to finish, then continue. Agent Fleet waits up to 60 minutes for a background command or a scheduled wake-up before it treats the run as stuck.");
@@ -1204,27 +1229,35 @@ export class TaskCoordinator {
     const qcDirectory = join(directory, QC_DIRECTORY);
     await mkdir(qcDirectory, { recursive: true });
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    // With completion criteria the step is a verification by an agent with no context of the work;
+    // a task without criteria falls back to a review of the diff, and is never counted as proven.
+    const isVerifier = criteria.length > 0;
     const prompt = [
-      `You are QC for agent-fleet task "${task.title}". You test the feature yourself, the way a tester does, and pass it only when every acceptance criterion really works.`,
-      task.planPath ? `The intent is the plan at ${task.planPath}.` : `The intent is the task:\n${task.description || task.title}`,
+      isVerifier
+        ? `You are the verifier for agent-fleet task "${task.title}". You know nothing of how the work was done, and you must keep it that way: you get the task and the code, and you pass the task only when you reproduced every completion criterion yourself. Do not read the developer's notes or evidence, the plan, an earlier report or any diff; anything you did not see happen yourself does not count.`
+        : `You are QC for agent-fleet task "${task.title}". You test the feature yourself, the way a tester does, and pass it only when every acceptance criterion really works.`,
+      isVerifier || !task.planPath ? `The intent is the task:\n${task.description || task.title}` : `The intent is the plan at ${task.planPath}.`,
+      task.acceptance.length > 0 ? `The task names these commands as part of its proof. Run each one yourself, once, in the developer's worktree, and quote its summary line; a command that fails or cannot run makes the verdict blocking: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       task.reopenNote ? `A person reopened this task after it was marked done, because:\n${task.reopenNote}\nThe diffs show only the work since then. Block if the note is not dealt with.` : "",
       task.decisions.length > 0 ? `${describeDecisions(task)}\nJudge the work against these decisions; following one is never a finding.` : "",
       task.verification
-        ? `Agent Fleet ran the repository's gates and the task's commands itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking.`}`
+        ? `Agent Fleet ran the repository's gates itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking.`}`
         : "",
       `Judge by this repository's own rules in \`${TASK_GUIDE_PATH}\` (inside the worktrees) when that file exists.`,
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding and never a reason to block.",
-      `The developer's evidence is in ${proofDirectory} (proof.md and the files it names). Read it, but never pass a criterion on it alone: test every criterion yourself in the developer's worktree, on the code path the product really uses, for the exact case the criterion describes:`,
+      isVerifier
+        ? "Test every criterion yourself in the developer's worktree, on the code path the product really uses, for the exact case the criterion describes:"
+        : `The developer's evidence is in ${proofDirectory} (proof.md and the files it names). Read it, but never pass a criterion on it alone: test every criterion yourself in the developer's worktree, on the code path the product really uses, for the exact case the criterion describes:`,
       `- anything a user sees: start the app in the background on a free port, open the page in that state and save a screenshot (the repository's own Playwright, or \`"${EDGE_PATH}" --headless=new --screenshot=<file> --window-size=1280,900 <url>\`), then open the image with Read and judge what it really shows;`,
       "- an API: call it with curl and keep the request and the full response;",
       "- behaviour with no screen or API: run a script that drives the real code and prints the input and the output.",
       `Save your own evidence in ${qcDirectory}: screenshots as \`<n>-<name>.png\`, outputs as text. Keep any script you write there, never in the repositories, and stop every server you started before you finish. Do not change any code.`,
-      "Hashes, greps, counts and 'the answer is not empty' never prove a criterion, and a check that also passes on the code before the change proves nothing. Test each criterion with its own cases, run once; run a whole eval suite at most once, and not at all when Agent Fleet's own run of it is in the checks above. A difference within the spread an eval reports across runs, or of one case in a suite of dozens, is model noise and never a finding.",
-      `Read the diffs too and block on a real bug they add, naming file and line. The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
+      "Hashes, greps, counts and 'the answer is not empty' never prove a criterion, and a check that also passes on the code before the change proves nothing. Test each criterion with its own cases, run once; run a whole eval suite at most once. A difference within the spread an eval reports across runs, or of one case in a suite of dozens, is model noise and never a finding.",
+      isVerifier ? "You do not review the code: the pull request review does that. Judge only whether each criterion works." : `Read the diffs too and block on a real bug they add, naming file and line. The changes, one diff per repository, are:\n${diffPaths.join("\n")}`,
       "The repositories with the changes applied are among the extra directories you can read; test there.",
       ...task.devRunIds.map((runId) => this.host.requireRun(runId).projectId).filter((projectId, index, all) => all.indexOf(projectId) === index).map((projectId) => describeTestAccounts(this.host.requireProject(projectId).name, this.host.testAccountsOf(projectId))),
-      describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
-      "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
+      isVerifier ? describeAgent({ ...agent, skills: [] }, []) : describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
+      isVerifier ? "" : "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
       criteria.length > 0
         ? [
             `Start the report with a \`${PROOF_SECTION_HEADING}\` section, written in Vietnamese for the task's owner, who reads it first and must see at a glance what was promised and what really happened. For each criterion below, in this order:`,
@@ -1252,6 +1285,7 @@ export class TaskCoordinator {
       `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking.`,
       `Write your report to exactly ${reviewPath}.`,
       "Block only on what a developer can fix with the tools it has; never block on something only a person can do.",
+      BLOCKING_RULES,
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what does not work yet and why it matters, or that every criterion works>`; no file paths or jargon there.",
       "The last line of the report must be exactly `Verdict: blocking` if anything must be fixed before this work is gathered, otherwise `Verdict: clear`.",
       "You run unattended: never ask questions.",
@@ -1316,7 +1350,7 @@ export class TaskCoordinator {
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}, round ${task.reviewRound + 2}.`,
         `QC tested the feature and found problems. Their report is ${reviewPath}: make every criterion marked Chưa đạt work, and fix every finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories. Then make fresh evidence for the criteria you touched in ${join(directory, PROOF_DIRECTORY)} and update proof.md there.`,
         "Your earlier work is already in this worktree; build on it rather than starting over.",
-        task.verification ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
+        task.verification ? `Agent Fleet ran the repository's gates itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeTestAccounts(project.name, this.host.testAccountsOf(project.id)),
@@ -1538,7 +1572,7 @@ export class TaskCoordinator {
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
-      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" });
+      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task) });
       const at = this.host.now().toISOString();
       landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at });
     }
@@ -1598,7 +1632,8 @@ export class TaskCoordinator {
         await this.land(taskId);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
-        await this.recoverOrPark(taskId, "landing", `Landing failed: ${error.message}`);
+        if (error instanceof PullRequestRulesError) this.update(taskId, { stage: "failed", failureReason: `${error.message}\nThe code is finished and committed in the worktree. Fix the task's title or issue link, then press Resume to open the pull request.`, isRetryable: false, recovery: null, failureKind: "spec", needsPerson: null });
+        else await this.recoverOrPark(taskId, "landing", `Landing failed: ${error.message}`);
         await this.host.persist();
       }
       for (const runId of task.devRunIds.filter((candidate) => !pullRequestRuns.includes(candidate))) {

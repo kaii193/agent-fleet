@@ -187,6 +187,15 @@ const stateSchema = z.object({
         allowedTargetBranches: z.array(z.string()).default([]),
         mergeMethod: z.enum(["squash", "merge", "rebase"]).default("squash"),
         testAccounts: z.array(z.object({ who: z.string(), loginEnv: z.string(), passwordEnv: z.string() })).default([]),
+        pullRequestRules: z
+          .object({
+            titlePattern: z.string().nullable().default(null),
+            branchPattern: z.string().nullable().default(null),
+            bodyPattern: z.string().nullable().default(null),
+            protectedPaths: z.array(z.string()).default([]),
+            changeRequestFile: z.string().nullable().default(null),
+          })
+          .optional(),
       }),
     )
     .default([]),

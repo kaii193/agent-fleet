@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import type { AgentProfile, Project, RepositorySettings, TaskRisk, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, Project, PullRequestRules, RepositorySettings, TaskRisk, Workflow, Workspace } from "@agent-fleet/shared";
+import { patternOf } from "./pr-metadata.ts";
 import { validateLinkPath } from "./worktree-prep.ts";
 import { z } from "zod";
 
@@ -85,6 +86,15 @@ const teamFileSchema = z.object({
             }),
           )
           .default([]),
+        pullRequestRules: z
+          .object({
+            title: z.string().min(1).optional(),
+            branch: z.string().min(1).optional(),
+            body: z.string().min(1).optional(),
+            protectedPaths: z.array(z.string().min(1)).default([]),
+            changeRequestFile: z.string().min(1).optional(),
+          })
+          .optional(),
       }),
     )
     .default([]),
@@ -108,6 +118,28 @@ export function slugify(name: string): string {
 
 function toPortable(path: string): string {
   return path.replaceAll("\\", "/");
+}
+
+function pullRequestRulesOf(rules: { title?: string | undefined; branch?: string | undefined; body?: string | undefined; protectedPaths: string[]; changeRequestFile?: string | undefined }): PullRequestRules {
+  for (const [name, pattern] of [["title", rules.title], ["branch", rules.branch], ["body", rules.body]] as const) {
+    if (!pattern) continue;
+    try {
+      patternOf(pattern);
+    } catch (error) {
+      throw new Error(`pullRequestRules.${name} is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { titlePattern: rules.title ?? null, branchPattern: rules.branch ?? null, bodyPattern: rules.body ?? null, protectedPaths: rules.protectedPaths, changeRequestFile: rules.changeRequestFile ?? null };
+}
+
+function serializePullRequestRules(rules: PullRequestRules): Record<string, unknown> {
+  return {
+    ...(rules.titlePattern ? { title: rules.titlePattern } : {}),
+    ...(rules.branchPattern ? { branch: rules.branchPattern } : {}),
+    ...(rules.bodyPattern ? { body: rules.bodyPattern } : {}),
+    ...(rules.protectedPaths.length > 0 ? { protectedPaths: rules.protectedPaths } : {}),
+    ...(rules.changeRequestFile ? { changeRequestFile: rules.changeRequestFile } : {}),
+  };
 }
 
 export function resolveTeamFile(text: string, filePath: string, projects: readonly Project[]): ResolvedTeam {
@@ -166,6 +198,7 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
         allowedTargetBranches: repository.allowedTargetBranches,
         mergeMethod: repository.mergeMethod,
         testAccounts: repository.testAccounts.map((account) => ({ who: account.who, loginEnv: account.login, passwordEnv: account.password })),
+        ...(repository.pullRequestRules ? { pullRequestRules: pullRequestRulesOf(repository.pullRequestRules) } : {}),
       };
     } catch (error) {
       if (error instanceof Error) throw new TeamFileError(`Repository ${repository.name}: ${error.message}`);
@@ -219,6 +252,7 @@ export function serializeTeam(
       allowedTargetBranches: repository.allowedTargetBranches,
       mergeMethod: repository.mergeMethod,
       ...((repository.testAccounts ?? []).length > 0 ? { testAccounts: (repository.testAccounts ?? []).map((account) => ({ who: account.who, login: account.loginEnv, password: account.passwordEnv })) } : {}),
+      ...(repository.pullRequestRules ? { pullRequestRules: serializePullRequestRules(repository.pullRequestRules) } : {}),
     })),
     riskWorkflows: team.riskWorkflows,
   };

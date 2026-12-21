@@ -27,7 +27,7 @@ flowchart LR
 | **App** | `packages/app` (Electron) | Xem bảng task, duyệt plan, xem log run, cấu hình đội. Đóng app thì daemon vẫn chạy. |
 | **MCP server** | `packages/mcp` | Cho Claude Desktop và Claude Code tạo, theo dõi task. Chỉ tạo và đọc, **không duyệt được**. |
 | **Cấu hình đội** | `gofind-method/agent-fleet/team.json` | Agent, skill, workflow, repo và cách đưa code vào repo. Sửa qua PR như code. |
-| **Skill** | `~/.claude/skills`, cài từ gofind-method | Cách agent làm việc, và cách Claude viết task (`gf-write-requirement`, `gf-fleet-task`). |
+| **Skill** | Nguồn ở `skills/` của repo này, cài vào `~/.claude/skills` | Cách agent làm việc, và cách Claude viết task (`af-write-requirement`, `af-fleet-task`). Cài và cấu hình một workspace mới bằng skill `af-setup`. |
 
 Dữ liệu (trạng thái, log, báo cáo) nằm ở `%LOCALAPPDATA%\agent-fleet\`.
 
@@ -138,7 +138,7 @@ Cần Node 24+ trên PATH (daemon và MCP server chạy bằng `node`), Claude C
    ```
    Chạy từ source thì `args` là `<repo>/packages/mcp/src/main.ts`.
 2. Thoát hẳn Claude Desktop rồi mở lại. Kiểm ở **Settings → Desktop app**: `agent-fleet` phải ở trạng thái **Running**.
-3. **Không cần tải skill.** Tool `get_task_writing_guide` đọc thẳng `gf-write-requirement` và `gf-fleet-task` từ `~/.claude/skills`.
+3. **Không cần tải skill.** Tool `get_task_writing_guide` đọc thẳng `af-write-requirement` và `af-fleet-task` từ `~/.claude/skills`.
 4. Tạo một **Project** (ví dụ "Agent Fleet – giao task") và dán vào Instructions:
    ```
    Bạn giúp tôi biến yêu cầu + kiến trúc thành task cho Agent Fleet (MCP server "agent-fleet").
@@ -175,7 +175,7 @@ Claude đọc hướng dẫn, hỏi lại chỗ còn mơ hồ, rồi đưa bản
 | Cách | Khi nào dùng | Giới hạn |
 |---|---|---|
 | App → Tasks → **+ New task** | Một task nhỏ, bạn đã biết rõ phải làm gì | Tự viết goal; **chưa chọn được phụ thuộc** |
-| Claude Code (`gf-fleet-task`) | Đang làm việc trong terminal hoặc IDE | Giống Desktop |
+| Claude Code (`af-fleet-task`) | Đang làm việc trong terminal hoặc IDE | Giống Desktop |
 
 ### Một goal tốt
 

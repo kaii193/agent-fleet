@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="730" viewBox="0 0 680 730" role="img" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Vòng đời một task trong Agent Fleet</title>
+  <desc>Cột giữa là các bước agent tự chạy từ giao việc tới merge. Ô tím là chỗ cần bạn, ô xám là vòng quay lại Developer.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#5E5E5E" stroke-width="1.5"/>
+    </marker>
+    <style>
+      .p rect{fill:#EEEDFE;stroke:#534AB7} .p .h{fill:#3C3489} .p .s{fill:#534AB7}
+      .t rect{fill:#E1F5EE;stroke:#0F6E56} .t .h{fill:#085041} .t .s{fill:#0F6E56}
+      .g rect{fill:#EFEFEF;stroke:#5E5E5E} .g .h{fill:#444444} .g .s{fill:#5E5E5E}
+      rect{stroke-width:0.8}
+      .h{font-size:14px;font-weight:600;text-anchor:middle;dominant-baseline:central}
+      .s{font-size:12px;text-anchor:middle;dominant-baseline:central}
+      .l{font-size:12px;fill:#444444;dominant-baseline:central}
+      line{stroke:#5E5E5E;stroke-width:1.2}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="680" height="730" fill="#FFFFFF" stroke="none"/>
+  <g class="p"><rect x="170" y="40" width="240" height="56" rx="8"/><text class="h" x="290" y="58">Bạn giao việc</text><text class="s" x="290" y="78">Chat Claude, bảng nháp, ok</text></g>
+  <line x1="290" y1="96" x2="290" y2="117" marker-end="url(#a)"/>
+  <g class="t"><rect x="170" y="120" width="240" height="56" rx="8"/><text class="h" x="290" y="138">Supervisor kiểm tra</text><text class="s" x="290" y="158">Goal kiểm được? Chấm rủi ro</text></g>
+  <line x1="290" y1="176" x2="290" y2="197" marker-end="url(#a)"/>
+  <g class="t"><rect x="170" y="200" width="240" height="56" rx="8"/><text class="h" x="290" y="218">Planner lập plan</text><text class="s" x="290" y="238">Bỏ qua nếu rủi ro thấp</text></g>
+  <line x1="290" y1="256" x2="290" y2="277" marker-end="url(#a)"/>
+  <g class="t"><rect x="170" y="280" width="240" height="56" rx="8"/><text class="h" x="290" y="298">Developer làm theo goal</text><text class="s" x="290" y="318">Worktree riêng, lặp vòng</text></g>
+  <line x1="290" y1="336" x2="290" y2="357" marker-end="url(#a)"/>
+  <g class="t"><rect x="170" y="360" width="240" height="56" rx="8"/><text class="h" x="290" y="378">Verifier và gates</text><text class="s" x="290" y="398">Không ngữ cảnh, chạy lại</text></g>
+  <line x1="290" y1="416" x2="290" y2="437" marker-end="url(#a)"/>
+  <g class="t"><rect x="170" y="440" width="240" height="56" rx="8"/><text class="h" x="290" y="458">Reviewer</text><text class="s" x="290" y="478">Soi diff, chỉ chặn bug thật</text></g>
+  <line x1="290" y1="496" x2="290" y2="517" marker-end="url(#a)"/>
+  <g class="t"><rect x="170" y="520" width="240" height="56" rx="8"/><text class="h" x="290" y="538">Mở pull request</text><text class="s" x="290" y="558">Proof từng tiêu chí</text></g>
+  <line x1="290" y1="576" x2="290" y2="597" marker-end="url(#a)"/>
+  <g class="p"><rect x="170" y="600" width="240" height="56" rx="8"/><text class="h" x="290" y="618">Merge</text><text class="s" x="290" y="638">Bạn, hoặc PR Reviewer Worker</text></g>
+  <line x1="413" y1="148" x2="447" y2="148" marker-start="url(#a)" marker-end="url(#a)"/>
+  <g class="p"><rect x="450" y="120" width="190" height="56" rx="8"/><text class="h" x="545" y="138">Needs input</text><text class="s" x="545" y="158">Bạn bổ sung, kiểm lại</text></g>
+  <line x1="410" y1="228" x2="447" y2="228" marker-end="url(#a)"/>
+  <g class="p"><rect x="450" y="200" width="190" height="56" rx="8"/><text class="h" x="545" y="218">Bạn duyệt plan</text><text class="s" x="545" y="238">Chỉ khi rủi ro cao</text></g>
+  <line x1="410" y1="388" x2="447" y2="388" marker-end="url(#a)"/>
+  <g class="g"><rect x="450" y="360" width="190" height="56" rx="8"/><text class="h" x="545" y="378">Trượt, về Developer</text><text class="s" x="545" y="398">Fail tiêu chí hoặc gate</text></g>
+  <line x1="410" y1="468" x2="447" y2="468" marker-end="url(#a)"/>
+  <g class="g"><rect x="450" y="440" width="190" height="56" rx="8"/><text class="h" x="545" y="458">Bị chặn, về Developer</text><text class="s" x="545" y="478">Có finding Important</text></g>
+  <line x1="410" y1="628" x2="447" y2="628" marker-end="url(#a)"/>
+  <g class="g"><rect x="450" y="600" width="190" height="56" rx="8"/><text class="h" x="545" y="618">Task phụ thuộc chạy</text><text class="s" x="545" y="638">Sau khi PR merge</text></g>
+  <g class="p"><rect x="170" y="686" width="14" height="14" rx="3"/></g><text class="l" x="190" y="693">Việc của bạn</text>
+  <g class="t"><rect x="300" y="686" width="14" height="14" rx="3"/></g><text class="l" x="320" y="693">Agent tự chạy</text>
+  <g class="g"><rect x="440" y="686" width="14" height="14" rx="3"/></g><text class="l" x="460" y="693">Vòng lặp lại</text>
+</svg>

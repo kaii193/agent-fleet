@@ -2,7 +2,36 @@
 
 Agent Fleet chạy một đội agent Claude Code trên máy bạn để làm task. Đội gồm supervisor, planner, developer theo từng repo và reviewer. Bạn đưa yêu cầu. Claude giúp viết thành task đúng chuẩn và đưa vào hàng đợi. Agent tự kéo task về làm cho tới khi đạt goal, có bằng chứng, rồi mở pull request. **Bạn chỉ duyệt và merge.**
 
-Tài liệu này có hai phần: [hiểu hệ thống](#hiểu-hệ-thống) và [dùng hằng ngày](#dùng-hằng-ngày).
+Tài liệu này có ba phần: [bắt đầu nhanh](#bắt-đầu-nhanh), [hiểu hệ thống](#hiểu-hệ-thống) và [dùng hằng ngày](#dùng-hằng-ngày).
+
+---
+
+## Bắt đầu nhanh
+
+![Vòng đời một task: bạn giao việc, agent kiểm tra, lập plan, làm, kiểm chứng, review, mở PR; bạn chỉ trả lời khi được hỏi, duyệt plan rủi ro cao và merge](docs/images/task-lifecycle.svg)
+
+Ô tím là việc của bạn. Mọi ô xanh agent tự chạy, kể cả vòng sửa lại khi trượt kiểm hoặc bị review chặn.
+
+**Lần đầu (khoảng một buổi):**
+
+1. **Cài app** từ trang [Releases](https://github.com/kaii193/agent-fleet/releases), thoát hẳn Claude Desktop (khay hệ thống → Quit), rồi trong thư mục repo này chạy:
+   ```
+   node scripts/install.mjs
+   ```
+   Lệnh này chép skill, nối Claude Code và Claude Desktop với fleet, và báo thiếu gì (Node 24, `claude`, `gh`). Xong thì mở lại Claude Desktop. Chi tiết và cách làm tay ở [Cài đặt](#cài-đặt-một-lần).
+2. **Dạy fleet cách sản phẩm chạy.** Trong Claude Code, gõ *"setup agent fleet"* để chạy skill `af-setup`. Skill đăng ký repo, ghi vào `AGENTS.md` cách cài, chạy, kiểm và đăng nhập từng service, điền `team.json`, rồi chạy preflight. Agent chỉ chứng minh được những gì nó chạy được, nên bỏ bước này thì task sẽ kẹt ở "not met".
+3. **Giao một task nhỏ để thử**, ví dụ *"endpoint health trả về version"*, rồi theo nó tới khi có PR. Xem PR đúng chuẩn của repo chưa và mỗi tiêu chí có bằng chứng riêng chưa.
+
+**Mỗi lần giao việc:**
+
+1. **Mở app** (app bật daemon). Daemon tắt thì Claude không tạo được task.
+2. **Nói với Claude việc cần làm**, kèm repo, nhánh và số issue nếu có:
+   > Form đăng ký mvp phải báo lỗi khi email sai định dạng, trước khi gọi API. Repo mvp, nhánh dev, issue #123.
+3. **Đọc bảng nháp Claude đưa ra**: tiêu đề, loại task, tiêu chí "Done when", cách chứng minh từng tiêu chí, rủi ro. Sửa chỗ sai, rồi trả lời **"ok tạo"**. Việc chưa muốn làm thì nói *"chưa làm"*: task vào On hold, khi nào muốn chạy thì kéo sang Queued.
+4. **Đi làm việc khác.** Hỏi *"fleet đang thế nào"* khi muốn biết tình hình. Claude báo những việc cần bạn trước.
+5. **Làm các ô tím:** trả lời Needs input trong chat, duyệt plan rủi ro cao trong app, tick các ô kiểm tay trong PR rồi merge. Merge xong, task phụ thuộc tự chạy.
+
+Một task tốt nhỏ (một kết quả, PR đọc được trong một lần), và mỗi tiêu chí chỉ ra được bằng chứng: ảnh màn hình, request và response, hoặc output của một lệnh. Chi tiết ở [Một goal tốt](#một-goal-tốt).
 
 ---
 
@@ -68,9 +97,9 @@ flowchart LR
    | Vừa (logic thường, cache, config) | Standard | plan → dev → review |
    | Cao (auth, thanh toán, migration, contract, CI) | High risk | plan (architect) → **bạn duyệt** → dev → review sâu |
 
-5. **Dev lặp theo goal.** Agent làm, tự chạy lệnh kiểm, và chỉ dừng khi một bộ kiểm riêng xác nhận goal đã đạt. Mỗi task có tối đa 9 vòng, chỉnh được.
-6. **Review.** Nếu review chặn, dev sửa tiếp trong cùng worktree, tối đa 3 vòng. Mỗi task có file `proof.md` ghi goal, lệnh đã chạy kèm kết quả, và kết luận review.
-7. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. **Không tự merge**, bạn merge.
+5. **Dev lặp theo goal.** Agent làm, tự chạy lệnh kiểm, và chỉ dừng khi một bộ kiểm riêng xác nhận goal đã đạt. Mặc định tối đa 8 vòng, chỉnh theo từng task (`goal_rounds`).
+6. **Kiểm chứng và review.** Daemon tự chạy gates của repo và các lệnh nghiệm thu của task. Một verifier không biết gì về lượt chạy của dev tái hiện lại từng tiêu chí. Trượt kiểm, hoặc review chặn, thì dev sửa tiếp trong cùng worktree: mặc định tối đa 20 vòng (mỗi repo đặt được 1–30), và dừng sớm khi cùng một lỗi lặp lại 3 vòng liên tiếp. Mỗi task có file `proof.md` ghi goal, lệnh đã chạy kèm kết quả, và kết luận review.
+7. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. Bước kiểm tay chưa làm hiện thành ô chưa tick trong PR. Ai merge tuỳ **PR Reviewer Worker** (bật trong tab **Workers**): ở chế độ *shadow* nó chỉ nói nó sẽ làm gì và bạn merge; ở chế độ *merge* nó tự squash-merge PR khi review sạch, CI qua và mọi ô kiểm tay đã tick.
 
 ### Repo và nhánh đích
 
@@ -115,7 +144,11 @@ Cần Node 24+ trên PATH (daemon và MCP server chạy bằng `node`), Claude C
 1. **Cài app**, một trong hai cách:
    - **Từ bản release (khuyên dùng):** tải `Agent-Fleet-Setup-<version>.exe` ở trang [Releases](https://github.com/kaii193/agent-fleet/releases) rồi chạy. App cài vào `%LOCALAPPDATA%\Programs\Agent Fleet` và có shortcut ở Start Menu. Bản cài chưa ký số nên SmartScreen hỏi ở lần đầu: **More info → Run anyway**. Daemon và MCP server nằm sẵn trong bản cài, ở `resources\services\daemon.mjs` và `resources\services\mcp.mjs`.
    - **Từ source:** chạy `pnpm install` trong thư mục repo, rồi mở app bằng `pnpm dev`.
-2. **Cài skill gofind-method** vào `~/.claude/skills` bằng installer của gofind-method. Agent và hướng dẫn viết task đều dùng bản cài này.
+2. **Cài skill và nối Claude:** trong thư mục repo này chạy `node scripts/install.mjs` (thêm `--dry-run` để xem trước). Lệnh này:
+   - chép mọi skill `af-*` vào `~/.claude/skills`; agent, `af-setup` và hướng dẫn viết task đều đọc từ đó;
+   - đăng ký MCP server `agent-fleet` cho Claude Code (phạm vi user) và ghi vào mọi `claude_desktop_config.json` tìm thấy (giữ bản cũ ở `.bak`);
+   - dùng MCP server của bản cài nếu có, không thì bản source (`--source` để ép dùng source).
+   Chạy lại mỗi khi skill trong repo đổi; chạy nhiều lần không sao. Muốn làm tay thì xem [Kết nối Claude Desktop](#kết-nối-claude-desktop).
 3. **Mở app.** App tự khởi động daemon nếu daemon chưa chạy.
 4. **Thêm repo:** tab **Fleet** → **+ Repository**, thêm từng repo cần dùng (mvp, gf-assistant-server, gofind-method, gofind-brd). Tên thư mục repo phải khớp với tên trong `team.json`.
 5. **Gắn file cấu hình đội:** tab **Team** → **Store in a file** (hoặc **Change**) → nhập `C:\GoFind\Projects\gofind-method\agent-fleet\team.json` → **Use this file**. Daemon tự nạp lại mỗi khi file đổi.
@@ -129,7 +162,7 @@ Cần Node 24+ trên PATH (daemon và MCP server chạy bằng `node`), Claude C
 
 ### Kết nối Claude Desktop
 
-1. Thêm vào `claude_desktop_config.json`. Bản Store nằm ở `%LOCALAPPDATA%\Claude-Data\claude_<id>\`; hoặc mở **Settings → Desktop app → Edit config**:
+1. `node scripts/install.mjs` đã làm bước này. Làm tay thì thêm vào `claude_desktop_config.json`. Bản Store nằm ở `%LOCALAPPDATA%\Claude-Data\claude_<id>\`; hoặc mở **Settings → Desktop app → Edit config**:
    ```json
    "agent-fleet": {
      "command": "C:/Program Files/nodejs/node.exe",
@@ -255,7 +288,7 @@ Sửa `gofind-method/agent-fleet/team.json` qua PR, hoặc trong tab **Team** c�
 | App báo `Unknown daemon method …` | Cửa sổ app cũ còn chạy với code cũ | Đóng hết cửa sổ Agent Fleet và các tiến trình `electron.exe` của nó, rồi `pnpm dev` |
 | Claude báo không kết nối được daemon | Daemon không chạy | Mở app, hoặc đăng ký autostart |
 | Tool `agent-fleet` không có trong Desktop | Desktop chưa nạp lại MCP | Settings → Desktop app → restart `agent-fleet`, hoặc mở lại Desktop |
-| `get_task_writing_guide` báo chưa cài | Chưa cài skill gofind-method | Cài gofind-method vào `~/.claude/skills` |
+| `get_task_writing_guide` báo chưa cài | Chưa chép skill `af-*` | Chạy `node scripts/install.mjs` |
 | Task vào **Needs input** | Thiếu goal kiểm được, thiếu số issue, yêu cầu mơ hồ | Đọc lý do, bổ sung, Resubmit |
 | Goal "not met" | Goal dùng lệnh agent không được chạy, hoặc goal không đạt được | Viết lại goal bằng lệnh trong bảng ở trên |
 | Task nằm mãi ở On hold | Được tạo kèm "chưa làm" | Kéo thẻ sang Queued, hoặc chọn task → **Start** |

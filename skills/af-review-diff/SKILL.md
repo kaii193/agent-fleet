@@ -23,6 +23,11 @@ Then load the repo's own rules: `CLAUDE.md`, and `REVIEW.md` if it exists. `REVI
 
 Get the diff against its real base, for example `git diff <base>...HEAD` or the worktree compared with its base commit, and note which lines are new.
 
+**A large diff is reviewed in slices, not read top to bottom.** When it changes more than about 15 files or 500 lines (not counting lockfiles, generated files and snapshots):
+1. Write one line per file saying what the change does there, and mark the files that are mechanical (renames, generated code, moved code) apart from the files that hold the real change.
+2. Run the lenses in section 2 on the real-change files first, one group of related files at a time, together with the tests that cover them.
+3. In the summary, say that the change was large, list the files you only skimmed, and say whether it should have been split. Do not let size alone block it.
+
 ## 2. Hunt
 
 Read the diff together with the surrounding code it touches, not the diff alone. Many bugs only show up at a call site, in a caller's assumption, or in a contract. Work through each lens:

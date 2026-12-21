@@ -107,7 +107,7 @@ For each repository under `repositories`:
 | `testAccounts` | `{ "who", "login", "password" }` with `.env` variable names, never values |
 | `pullRequestRules` | `title`, `branch`, `body` (patterns, `/…/i` for flags), `protectedPaths`, `changeRequestFile`, copied from the repository's CI |
 
-Agents: one `dev` agent per repository with `allowedCommands: ["*"]` and the repository's own skills; a supervisor with `af-write-requirement`; a planner with `af-planning`; a reviewer with `af-review-diff`. Workspace: `sharedSkills: ["af-start-coding"]` and `context` pointing at the `AGENTS.md` from step 4.
+Agents: one `dev` agent per repository with `allowedCommands: ["*"]` and the repository's own skills; a supervisor with `af-write-requirement`; a planner with `af-planning`; a reviewer with `af-review-diff`. Give the reviewer (and the deep reviewer) a different `model` from the developers when more than one is available: a reviewer on the same model tends to share the developer's blind spots. Workspace: `sharedSkills: ["af-start-coding"]` and `context` pointing at the `AGENTS.md` from step 4.
 
 Skill names in `team.json` must be installed `af-` skills, or the daemon refuses the file and keeps the old team.
 

@@ -53,7 +53,7 @@ import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestS
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
-import { isProven, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
+import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -266,12 +266,15 @@ function isSameRepoPath(left: string, right: string): boolean {
 }
 
 async function readTaskGuide(repoPath: string): Promise<string | null> {
-  try {
-    return await readFile(join(repoPath, TASK_GUIDE_PATH), "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
-    throw error;
+  for (const path of [TASK_GUIDE_PATH, LEGACY_TASK_GUIDE_PATH]) {
+    try {
+      return await readFile(join(repoPath, path), "utf8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      throw error;
+    }
   }
+  return null;
 }
 
 export class RunOrchestrator {

@@ -652,7 +652,7 @@ export class PullRequestReviewer {
         : "",
       `Your working directory is checked out at the pull request's head commit ${review.headSha}. The full change is the diff in ${diffPath}.`,
       describeTestAccounts(review.repository, this.host.testAccountsOf(review.projectId)),
-      "Use the gf-review-diff skill. Review the change against what the pull request says it does.",
+      "Use the af-review-diff skill. Review the change against what the pull request says it does.",
       BLOCKING_RULES,
       `Write your report to exactly ${reportPath}. Name file and line for every finding.`,
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words: what must be fixed, or that the change is fine>`.",

@@ -28,9 +28,9 @@ export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Deve
 
 export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
   const agents: AgentProfile[] = [
-    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["gf-planning"], instructions: "", projectIds: [], commandAllowlist: [] },
-    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: ["gf-dev-from-plan"], instructions: "", projectIds: [], commandAllowlist: [] },
-    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["gf-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] },
+    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["af-planning"], instructions: "", projectIds: [], commandAllowlist: [] },
+    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["af-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] },
   ];
   const workflows: Workflow[] = [
     {

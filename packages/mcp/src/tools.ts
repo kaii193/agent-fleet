@@ -157,20 +157,31 @@ export const TOOLS: readonly McpTool[] = [
     name: "get_task_writing_guide",
     title: "How to write Agent Fleet tasks",
     description:
-      "Return the team's guide for turning a request and its architecture into Agent Fleet tasks: how to pin the goal and the check that proves it (gf-write-requirement), then how to shape, draft, confirm and create the tasks (gf-fleet-task). Pass `repository`: when that repository has its own `.claude/skills/gf-fleet-task/SKILL.md`, its rules for acceptance criteria and proof replace the general ones. Call it before writing or creating any task, and follow it.",
+      "Return the team's guide for turning a request and its architecture into Agent Fleet tasks: how to pin the goal and the check that proves it (af-write-requirement), then how to shape, draft, confirm and create the tasks (af-fleet-task). Pass `repository`: when that repository has its own `.claude/skills/af-fleet-task/SKILL.md`, its rules for acceptance criteria and proof replace the general ones, and the guide also returns the context of the repository's workspace (how its repositories fit together and how the product runs), which decides what proof each criterion can have. Call it before writing or creating any task, and follow it.",
     input: z.object({
       repository: z.string().min(1).optional().describe("The main repository of the tasks you will write: its name from list_repositories, or its path."),
     }),
     async run(args, daemon) {
-      const repoPath = args.repository ? findRepository(await daemon("listProjects", {}), args.repository).repoPath : null;
+      const project = args.repository ? findRepository(await daemon("listProjects", {}), args.repository) : null;
+      const repoPath = project?.repoPath ?? null;
       const sections = await readTaskWritingGuide(skillsDirectory(process.env), repoPath);
       const missing = sections.filter((section) => section.content === null);
       if (missing.length > 0) {
-        throw new ToolInputError(`The task-writing guide is not installed: ${missing.map((section) => section.path).join(", ")} not found. Install the gofind-method skills (they go to ~/.claude/skills), then call this again.`);
+        throw new ToolInputError(`The task-writing guide is not installed: ${missing.map((section) => section.path).join(", ")} not found. Copy the skills in the agent-fleet repository's skills/ folder into ~/.claude/skills (the af-setup skill does it), then call this again.`);
       }
+      const workspace = project ? (await daemon("listWorkspaces", {})).find((candidate) => candidate.repos.some((repo) => repo.projectId === project.id)) : undefined;
+      const context = workspace ? await daemon("getWorkspaceContext", { workspaceId: workspace.id }) : null;
       return {
-        howToUse: "Follow both parts in order: first pin the goal and its check with the user, then draft the tasks and create them only after the user agrees.",
+        howToUse: [
+          "Follow both parts in order: first pin the goal and its check with the user, then draft the tasks and create them only after the user agrees.",
+          context?.content
+            ? "Read workspaceContext first. Its 'How the product runs' section says how each repository starts, which services and test accounts exist and what agents cannot reach: give every criterion a proof the agents can produce there, and move the rest to manual checks."
+            : project
+              ? "This repository's workspace has no context file yet, so nothing says how the product runs. Ask the user how each criterion can be proven, and suggest running the af-setup skill."
+              : "Pass `repository` to also get its workspace context, which says what proof each criterion can have.",
+        ].join(" "),
         guides: sections.map((section) => ({ skill: section.skill, source: section.path, content: section.content })),
+        ...(workspace && context?.content ? { workspaceContext: { workspace: workspace.name, source: context.path, content: context.content } } : {}),
       };
     },
   }),

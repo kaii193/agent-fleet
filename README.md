@@ -27,6 +27,7 @@ Tài liệu này có ba phần: [bắt đầu nhanh](#bắt-đầu-nhanh), [hi�
 1. **Mở app** (app bật daemon). Daemon tắt thì Claude không tạo được task.
 2. **Nói với Claude việc cần làm**, kèm repo, nhánh và số issue nếu có:
    > Form đăng ký mvp phải báo lỗi khi email sai định dạng, trước khi gọi API. Repo mvp, nhánh dev, issue #123.
+   Mới chỉ có ý tưởng, chưa có plan? Nói *"brainstorm: <yêu cầu>"*. Skill `af-brainstorm` cùng bạn chọn cách làm, chốt output mong đợi bằng ví dụ, kiểm task có chạy xong được không, rồi mới chuyển sang bảng nháp.
 3. **Đọc bảng nháp Claude đưa ra**: tiêu đề, loại task, tiêu chí "Done when", cách chứng minh từng tiêu chí, rủi ro. Sửa chỗ sai, rồi trả lời **"ok tạo"**. Việc chưa muốn làm thì nói *"chưa làm"*: task vào On hold, khi nào muốn chạy thì kéo sang Queued.
 4. **Đi làm việc khác.** Hỏi *"fleet đang thế nào"* khi muốn biết tình hình. Claude báo những việc cần bạn trước.
 5. **Làm các ô tím:** trả lời Needs input trong chat, duyệt plan rủi ro cao trong app, tick các ô kiểm tay trong PR rồi merge. Merge xong, task phụ thuộc tự chạy.

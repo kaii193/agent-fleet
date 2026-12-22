@@ -70,6 +70,7 @@ const repos = {
   dead: makeRepo("dead"),
   contract: makeRepo("contract", { "api/openapi.yaml": "openapi: 3.0.0\n" }),
   shadow: makeRepo("shadow"),
+  budgetpr: makeRepo("budgetpr"),
 };
 const projects = Object.entries(repos).map(([name, repoPath], index) => ({ id: `p${index + 1}`, name, repoPath }));
 const projectOf = (name: keyof typeof repos) => projects.find((project) => project.name === name)?.id ?? "";
@@ -82,13 +83,13 @@ const agents: AgentProfile[] = [
 ];
 const workflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] }];
 
-const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {}, reviewRounds = 20): RepositorySettings => ({
+const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {}, reviewRounds = 20, landing: RepositorySettings["landing"] = "local"): RepositorySettings => ({
   projectId,
   linkPaths: [],
   setupCommands: [],
   gates: [GATE],
   reviewRounds,
-  landing: "local",
+  landing,
   targetBranch: "main",
   allowedTargetBranches: [],
   mergeMethod: "squash",
@@ -115,6 +116,11 @@ const plans: Record<string, Plan> = {
   "Never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
   "Goes back and forth": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", round % 2 === 1 ? "A\n" : "B\n"), met: () => [] },
   "Cannot reach the database": { criteria: ["c1"], dev: () => "Tried to connect.\nGoal: blocked — environment: `psql: could not connect to server: Connection refused` on port 5439", met: () => [] },
+  "Runs out on a pull request repository": {
+    criteria: ["c1", "c2", "c3", "c4"],
+    dev: (round, worktree) => write(worktree, `part-${round}.txt`, `${round}\n`),
+    met: (round) => ["c1", "c2", "c3", "c4"].slice(0, round),
+  },
   "Uses its budget": {
     criteria: ["c1", "c2", "c3", "c4"],
     dev: (round, worktree) => write(worktree, `part-${round}.txt`, `${round}\n`),
@@ -236,11 +242,12 @@ const orchestrator = await RunOrchestrator.create({
       issueSources: [],
       teamFile: null,
       repositorySettings: [
-        settings(projectOf("calc"), { escalationModel: "fake-strong-model" }),
+        settings(projectOf("calc"), { escalationModel: "fake-strong-model" }, 20, "pr"),
         settings(projectOf("budgeted"), { budget: { rounds: 2, hours: 6, costUsd: null }, readyChecks: [{ command: "node ready.mjs", start: "node start.mjs", waitSeconds: 10 }] }),
         settings(projectOf("dead"), { readyChecks: [{ command: "node never-ready.mjs", start: null, waitSeconds: 5 }] }),
         settings(projectOf("contract")),
         settings(projectOf("shadow"), { policy: "shadow" }, 3),
+        settings(projectOf("budgetpr"), { budget: { rounds: 2, hours: 6, costUsd: null } }, 20, "pr"),
       ],
     }),
     save: async () => undefined,
@@ -287,6 +294,13 @@ const base = { mode: { kind: "workflow" as const, workflowId: "dev-review" }, ta
 const describe = (title: string) => `${title}.\n\nDone when:\n${plans[title]?.criteria.map((criterion) => `- ${criterion}`).join("\n") ?? ""}\n\nManual checks when merging:\n- none`;
 const create = (title: string, repository: keyof typeof repos, acceptance: string[] = [], hold = true) => orchestrator.createTask({ ...base, hold, homeProjectId: projectOf(repository), title, description: describe(title), acceptance });
 
+const draftOf = (title: string): { draft: boolean; body: string } | undefined => {
+  const path = join(WORK, "fake-prs.json");
+  const prs = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Array<{ number: number; body: string; draft?: boolean }>) : [];
+  const url = orchestrator.listTasks().find((task) => task.title === title)?.landings.find((landing) => landing.prUrl)?.prUrl ?? "";
+  const found = prs.find((pr) => url.endsWith(`/pr/${pr.number}`));
+  return found ? { draft: found.draft === true, body: found.body } : undefined;
+};
 const byId = (id: string): Task => {
   const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
   if (!task) throw new Error(`task ${id} vanished`);
@@ -320,6 +334,7 @@ const narrow = await create("Narrows down", "calc");
 const questions = await create("Asks questions", "calc");
 const dead = await create("Dead service", "dead");
 const shadow = await create("Shadow never changes", "shadow");
+const budgetDraft = await create("Runs out on a pull request repository", "budgetpr");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -329,15 +344,15 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
 const neverTask = byId(never.id);
 const neverStop = existsSync(join(WORK, "tasks", never.id, "stop.md")) ? readFileSync(join(WORK, "tasks", never.id, "stop.md"), "utf8") : "";
 check(
-  "T1 a developer that never changes the worktree is stopped as stalled after one diagnosis, long before the round limit, with a stop report and no automatic retry",
-  neverTask.stage === "failed" && neverTask.stopKind === "stalled" && !neverTask.isRetryable && (devRounds.get("Never changes") ?? 0) <= 5 && diagnosed.has("Never changes") && neverStop.includes("| c1 | chưa đạt |") && neverStop.includes("Pass → Done"),
+  "T1 a developer that never changes the worktree stops looping after one diagnosis, long before the round limit: what is done opens as a draft pull request with what is left, and nobody is waited for",
+  neverTask.stage === "done" && neverTask.stopKind === "stalled" && (devRounds.get("Never changes") ?? 0) <= 5 && diagnosed.has("Never changes") && neverStop.includes("| c1 | chưa đạt |") && draftOf("Never changes")?.draft === true && (draftOf("Never changes")?.body ?? "").includes("Task chưa xong"),
   `stage=${neverTask.stage} stop=${neverTask.stopKind} devRounds=${devRounds.get("Never changes")} diagnosed=${diagnosed.has("Never changes")} ledger=${neverTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
 );
 check(
@@ -347,19 +362,19 @@ check(
 );
 const backTask = byId(back.id);
 check(
-  "T2 a developer that goes back to an earlier state is stopped as oscillating",
-  backTask.stage === "failed" && backTask.stopKind === "oscillating" && (devRounds.get("Goes back and forth") ?? 0) <= 5,
+  "T2 a developer that goes back to an earlier state stops looping as oscillating and opens a draft pull request",
+  backTask.stage === "done" && backTask.stopKind === "oscillating" && draftOf("Goes back and forth")?.draft === true && (devRounds.get("Goes back and forth") ?? 0) <= 5,
   `stage=${backTask.stage} stop=${backTask.stopKind} devRounds=${devRounds.get("Goes back and forth")} ledger=${backTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
 );
 const blockedTask = byId(blocked.id);
 check(
-  "T3 a developer reporting `Goal: blocked` goes to a person after that one run, with no diagnosis",
-  blockedTask.stage === "failed" && blockedTask.stopKind === "blocked" && blockedTask.failureKind === "environment" && blockedTask.needsPerson !== null && devRounds.get("Cannot reach the database") === 1 && !diagnosed.has("Cannot reach the database"),
+  "T3 a developer reporting `Goal: blocked` while running waits and is tried again on its own, with no diagnosis and nobody waited for",
+  blockedTask.stage === "failed" && blockedTask.stopKind === "blocked" && blockedTask.failureKind === "environment" && blockedTask.needsPerson === null && blockedTask.isRetryable && (blockedTask.failureSummary ?? "").includes("tự thử lại sau 15 phút") && devRounds.get("Cannot reach the database") === 1 && !diagnosed.has("Cannot reach the database"),
   `stage=${blockedTask.stage} stop=${blockedTask.stopKind} kind=${blockedTask.failureKind} devRounds=${devRounds.get("Cannot reach the database")}`,
 );
 const budgetTask = byId(budget.id);
 check(
-  "T6 a task that keeps making progress still stops at its budget, for a person, with what it spent",
+  "T6 in a repository that lands locally, a task that keeps making progress still stops at its budget, for a person, with what it spent",
   budgetTask.stage === "failed" && budgetTask.stopKind === "budget" && budgetTask.spent.rounds === 2 && budgetTask.needsPerson !== null && (budgetTask.failureSummary ?? "").includes("2/2"),
   `stage=${budgetTask.stage} stop=${budgetTask.stopKind} spent=${JSON.stringify(budgetTask.spent)} summary=${budgetTask.failureSummary}`,
 );
@@ -368,10 +383,16 @@ check(
   existsSync(join(repos.budgeted, "ready.marker")) && (devRounds.get("Uses its budget") ?? 0) >= 1,
   `marker=${existsSync(join(repos.budgeted, "ready.marker"))} devRounds=${devRounds.get("Uses its budget")}`,
 );
+const draftBudget = byId(budgetDraft.id);
+check(
+  "T6c in a repository that lands by pull request, a task at its budget opens what it has as a draft pull request instead of waiting for a person",
+  draftBudget.stage === "done" && draftBudget.stopKind === "budget" && draftBudget.spent.rounds === 2 && draftOf("Runs out on a pull request repository")?.draft === true && (draftOf("Runs out on a pull request repository")?.body ?? "").includes("- [ ] Task chưa xong"),
+  `stage=${draftBudget.stage} stop=${draftBudget.stopKind} rounds=${draftBudget.spent.rounds} draft=${draftOf("Runs out on a pull request repository")?.draft}`,
+);
 const deadTask = byId(dead.id);
 check(
-  "T8b a service that never becomes ready stops the task before any developer runs, as an environment problem for a person",
-  deadTask.stage === "failed" && deadTask.stopKind === "environment" && deadTask.needsPerson !== null && (devRounds.get("Dead service") ?? 0) === 0 && (deadTask.failureReason ?? "").includes("never-ready.mjs"),
+  "T8b a service that is not ready when the task is handed over stops it at intake, before any round, for a person",
+  deadTask.stage === "failed" && deadTask.stopKind === "environment" && deadTask.needsPerson !== null && deadTask.spent.rounds === 0 && (devRounds.get("Dead service") ?? 0) === 0 && (deadTask.failureReason ?? "").includes("not queued") && (deadTask.failureReason ?? "").includes("never-ready.mjs"),
   `stage=${deadTask.stage} stop=${deadTask.stopKind} devRounds=${devRounds.get("Dead service")} reason=${(deadTask.failureReason ?? "").slice(0, 120)}`,
 );
 const flakyTask = byId(flaky.id);
@@ -394,8 +415,8 @@ check(
 );
 const questionTask = byId(questions.id);
 check(
-  "T11 a high-impact question stops the task before it lands, for a person; a low-impact one is recorded as an assumption",
-  questionTask.stage === "failed" && questionTask.stopKind === "question" && questionTask.questions.some((question) => question.impact === "low" && question.status === "assumed") && questionTask.questions.some((question) => question.impact === "high" && question.status === "open"),
+  "T11 questions never stop a running task: both become assumptions in the pull request, and a high-impact one is a box the person ticks before merging",
+  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions to confirm") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] Xác nhận lựa chọn của developer: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
   `stage=${questionTask.stage} stop=${questionTask.stopKind} questions=${JSON.stringify(questionTask.questions.map((question) => `${question.impact}:${question.status}`))}`,
 );
 const shadowTask = byId(shadow.id);
@@ -413,21 +434,13 @@ check(
 );
 
 await orchestrator.startTasks([budget.id]);
-await orchestrator.answerTask(questions.id, "Show prices without VAT.");
-await runUntilSettled([budget.id, questions.id]);
+await runUntilSettled([budget.id]);
 const granted = byId(budget.id);
 check(
   "T6b a person's Start after a budget stop grants 4 more rounds without resetting what was spent, and the task finishes",
   granted.stage === "done" && granted.spent.granted === 4 && granted.spent.rounds === 4 && granted.decisions.some((decision) => decision.by === "person" && decision.note.includes("4 more rounds")),
   `stage=${granted.stage} spent=${JSON.stringify(granted.spent)}`,
 );
-const answered = byId(questions.id);
-check(
-  "T11b answering the question lets the task land with the answer recorded",
-  answered.stage === "done" && answered.questions.some((question) => question.status === "answered" && question.answer === "Show prices without VAT."),
-  `stage=${answered.stage} questions=${JSON.stringify(answered.questions.map((question) => `${question.status}:${question.answer}`))}`,
-);
-
 const first = await create("Contract first", "contract");
 const second = await create("Contract second", "contract");
 await orchestrator.startTasks([first.id]);

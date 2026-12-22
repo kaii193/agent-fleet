@@ -216,7 +216,7 @@ When asked for status later, call `get_sweep_report` first. The daemon sweeps ev
 
 Say when the sweep ran. If it ran long ago, or never since the daemon started, say so and rely on the task list. Then use `list_tasks` (optionally by stage), and `get_task` for detail.
 
-A task that stopped early (its `stopKind` is set) has a `stop.md` in its task folder: what is met, what it spent, why it stopped, and the options. Read it before suggesting anything. A budget stop gets 4 more rounds when the user starts it again; a question stop goes on once the user answers with `answer_task`; a stall usually needs a better goal or criterion, not more rounds.
+A task that ended early (its `stopKind` is set) has a `stop.md` in its task folder: what is met, what it spent, why, and the options. Read it before suggesting anything. Once running, a task is never stopped for a person: a stall or an exhausted budget opens a draft pull request with what is left (review that pull request); a blocker waits and retries every 15 minutes on its own. Only intake stops a task for the user (a service not ready, an acceptance command that cannot run), so make the environment and the proof right before creating the task. A stall usually means the goal or a criterion needs rewriting, not more rounds.
 
 Lead with what needs a person:
 - tasks waiting for approval, and tasks the sweep lists as waiting;

@@ -11,23 +11,24 @@ A task that cannot finish used to keep going: the retry layers multiplied (recov
 - C1 A task has a budget (rounds, hours, cost) that retries, diagnoses, rescues and starts never reset; over it the task stops for a person, and a person's Start grants 4 more rounds.
 - C2 After each round the daemon records the round (diff hash, files, failure fingerprints, passing gates, criteria met and not met, snapshot, hand-over) and judges it: progress only for a newly met criterion or a failure never seen before.
 - C3 Rounds without progress escalate: narrow to one criterion, then another model, then one diagnosis, then a stop. Going back to an earlier state stops as oscillating.
-- C4 A developer's `Goal: blocked — environment|permission|spec: …` stops the task for a person after that run, with no diagnosis.
+- C4 A developer's `Goal: blocked — environment|permission|spec: …` ends the run with no diagnosis; the task waits and retries on its own.
 - C5 A gate failing for a passing reason (`ECONNREFUSED`, 429) is run again; one failing for a reason no code change fixes stops the task.
 - C6 Every early stop writes `stop.md` and is not retried by the sweep; the Task Rescue Worker leaves stops that wait for a person.
 - C7 The acceptance commands are run on the target branch at intake: one that cannot run stops the task; one that already passes is recorded for the developer and the verifier, and the task is not sent back.
 - C8 Each round gets `rounds.md` (facts) and writes `handoff.md` (notes); the verifier reads neither.
 - C9 A "Ready when" check fails → its start command runs → the round goes on; still failing → the task stops before any developer runs.
 - C10 A gate that passed earlier and fails now puts the code back to the best earlier round.
-- C11 A low-impact question becomes an assumption in the pull request; a high-impact one holds the landing until answered.
+- C11 Questions never stop a running task: both kinds are assumptions in the pull request; a high-impact one is a box the person ticks before merging.
 - C12 Of two tasks changing the same contract or migration, the later waits for the earlier.
 - C13 `policy: "shadow"` only writes what it would do.
 - C14 Gates pass; no e2e check that passed before fails now.
 
 ## Decisions and trade-offs
 
+- **Stop before the handover, not after** (the user, 2026-12-22): only intake stops a task for a person (a service not ready, an acceptance command that cannot run). Once running, a stall, oscillation or exhausted budget opens a draft pull request with what is left; `Goal: blocked`, a dead service or a refused command waits and retries every 15 minutes, 8 times, then asks a person; questions never stop the work and become boxes on the pull request. Work that cannot land as a pull request of its own (local landing, sub-tasks, pull request fixes) still stops for a person at its budget.
+
 - The acceptance probe does not send back a task whose command already passes: the 2026-12-07 decision ("intake never sends a task back") stands. It is recorded as `todayCheck` instead.
 - Stall and oscillation stops leave `needsPerson` empty, so the Task Rescue Worker may still act on them in merge mode, within the same budget. Budget, blocked, environment, permission, probe and question stops wait for a person.
-- A high-impact question holds the landing, not individual criteria: simpler, and the work still goes on.
 - Collisions are read from each round's diff, not from the plan. A database per task is not built; migrations are exclusive paths instead.
 - Only gates count as stable checks for restoring a snapshot: acceptance commands are run by the verifier agent.
 - `policy` defaults to `enforce`, as the user asked for the whole design at once rather than the shadow-first roll-out; `shadow` exists for a careful roll-out per repository.
@@ -70,7 +71,7 @@ PASS each round's context file carries the facts and the older rounds' ruled-out
 PASS T6b a person's Start after a budget stop grants 4 more rounds without resetting what was spent, and the task finishes
 PASS T11b answering the question lets the task land with the answer recorded
 PASS collision: the later of two tasks changing the same contract waits for the earlier one, then goes on
-18/18 checks passed
+18/18 checks passed (after the 2026-12-22 decision: T1, T2 and T6c open draft pull requests; T3 waits and retries; T8b stops at intake; T11 lists both questions in the pull request)
 ```
 
 Unit tests (`packages/daemon/test/anti-stuck.test.ts`: fingerprints, the judge, snapshots on a real repository, the classifier, blocked and question lines, round context, stop report, collision paths, the default settings): 17 passed.

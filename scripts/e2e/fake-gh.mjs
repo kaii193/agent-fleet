@@ -26,7 +26,7 @@ function mergeIntoBase(pr) {
 }
 
 if (args[0] === "pr" && args[1] === "create") {
-  const pr = { number: ledger.length + 1, base: option("--base"), head: option("--head"), title: option("--title"), body: readFileSync(option("--body-file"), "utf8"), state: "OPEN", autoMerge: false, createdAt: new Date().toISOString(), checks: [] };
+  const pr = { number: ledger.length + 1, base: option("--base"), head: option("--head"), title: option("--title"), body: readFileSync(option("--body-file"), "utf8"), state: "OPEN", autoMerge: false, draft: args.includes("--draft"), createdAt: new Date().toISOString(), checks: [] };
   ledger.push(pr);
   save();
   console.log(`https://fake.invalid/pr/${pr.number}`);

@@ -1076,8 +1076,8 @@ export class RunOrchestrator {
       return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
     }
     const base = this.targetBranchFor(project.id, run.taskId);
-    const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile });
-    const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed;
+    const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile, draft: request.isDraft === true });
+    const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
       const note = settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
       return { prUrl, autoMerge: false, state: "open", note };

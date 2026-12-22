@@ -14,7 +14,7 @@ The system meets this design when, measured over all tasks from the progress led
 
 | # | Criterion | Measured as | Target |
 |---|---|---|---|
-| K1 | Every task ends in one of three states: **Done** with every criterion proven, **Needs you** with a stop report, or **sent back at intake**. None runs without end | tasks still running past their budget | 0 |
+| K1 | Every task ends Done with every criterion proven, as a draft pull request with a stop report (or, where it cannot land as one, Needs you), or stopped at intake. None runs without end | tasks still running past their budget | 0 |
 | K2 | A stuck task is noticed quickly | rounds between the last round with progress and the first escalation; and the stop | ≤ 1 before escalation; ≤ 4 before the stop (narrow, other model, one diagnosis) |
 | K3 | A failure no code change can fix (environment, permission, contradicting criteria) stops the first time it is seen | rounds spent after the first such failure | 0 |
 | K4 | No retry layer buys a task more than its budget | rounds and cost per task, against budget plus what a person granted | never above |
@@ -22,6 +22,16 @@ The system meets this design when, measured over all tasks from the progress led
 | K6 | Stops are right | stopped tasks that finished after a person only granted more rounds, without changing the task | set after the shadow week |
 
 K6 keeps the other five honest: stopping everything after one round would meet K1–K4 and fail K6.
+
+### Decision 2026-12-22: stop before the handover, not after
+
+A task is stopped for a person only **at intake**, while the person who handed it over is the one who can fix it: a service that is not ready, an acceptance command that cannot run here. Once it runs, it is not stopped to wait for a person:
+
+| While running | What happens |
+|---|---|
+| Out of budget, stalled, oscillating | what is done opens as a **draft pull request**, with a `stop.md` and a "Task chưa xong" box listing what is left. The person decides on the pull request. Only work that cannot land as a pull request of its own (a repository that lands locally, a sub-task, a fix to an existing pull request) stops for a person instead |
+| `Goal: blocked`, a dead service, a refused command | the task **waits and is tried again on its own** every 15 minutes, up to 8 times; only after that does it wait for a person |
+| A question, even a high-impact one | never stops the work: the developer goes on with its assumption, and the pull request lists it; a high-impact one is a box the person ticks before merging |
 
 ## 2. Why tasks get stuck
 
@@ -56,7 +66,7 @@ K6 keeps the other five honest: stopping everything after one round would meet K
 - **A. Intake gate** — a task that cannot finish never enters the queue.
 - **B. Keep on course** — between rounds, give the agent what it needs not to repeat itself and a working environment.
 - **C. Detect** — after every round, decide from outside whether it bought progress or information.
-- **D. Exit** — when it did not, stop once, cleanly, with everything a person needs to decide.
+- **D. Exit** — when it did not, end once, cleanly: a draft pull request with what is done and what is left, or a wait that retries on its own; a person is asked only at intake or when the waits run out.
 
 Which mechanism handles each cause, at each line. **Have** = in the code or skills today; **New** = specified in this design (section number).
 
@@ -118,7 +128,7 @@ spent: { rounds: number; runs: number; costUsd: number; activeMs: number; grante
 - Each run's `totalCostUsd` and duration are added when it finishes.
 - Retries, diagnoses, rescues and a person's Start **do not reset it**. Only an explicit grant does (below).
 - Limits come from the main repository's settings in `team.json`: `taskBudget: { rounds: 8, hours: 6, costUsd: null }` by default, each configurable per repository; `costUsd: null` means no cost limit. The budget is the backstop; the stall detector (5.3) should stop a stuck task well before it.
-- One guard, `ensureBudget(taskId)`, is called before every `host.startTaskRun` in the coordinator. Over budget → the task stops with reason `budget` (5.6). At 80 % the task gets a warning line in its run log and on its card.
+- One guard, `beginRound`, runs before every round. Over budget → what is done opens as a draft pull request (5.6); a repository without pull requests stops for a person instead.
 - A person continuing a task past its budget grants more: Resume asks "how many more rounds?" (default +4), recorded as a decision by `person` and added to `granted`. The Task Rescue Worker cannot grant; its resumes count against the same budget.
 
 ### 5.2 Progress ledger
@@ -179,13 +189,13 @@ Patterns live in one table so they can be extended per repository later. A wrong
 - `GOAL_VERDICT_INSTRUCTION` gains a third form: `Goal: blocked — environment|permission|spec: <reason>`, with the rule that the reason quotes the error or names the contradicting criteria.
 - `readGoalVerdict` returns `{ kind: "blocked", failureKind, reason }`.
 - The goal condition sent with `/goal` gets one sentence saying that a developer who reports `Goal: blocked` with quoted evidence has finished. **This needs a probe** (open question 1): the stop-hook checker decides when the run may stop, and it must accept a blocked report, or the developer keeps getting sent back until the goal rounds run out.
-- `onRunFinished`: a blocked dev run skips diagnosis and goes straight to Needs you (5.6), with `failureKind` set. It is not retried automatically.
+- `onRunFinished`: a blocked dev run skips diagnosis. The task waits and is tried again on its own every 15 minutes (up to 8 times, then a person), as a dead service or a refused command does.
 
 ### 5.6 Stop report and stopping state
 
-Every early stop (budget, stalled, oscillating, blocked, environment, permission) ends the same way:
+Every early end writes the same report. Budget, stalled and oscillating then open a draft pull request; blocked, environment and permission wait and retry; intake stops (probe, a service not ready) wait for a person:
 
-- stage `failed`, `isRetryable: false`, `needsPerson` set, so neither the sweep nor the Task Rescue Worker restarts it;
+- `stopKind` set; a draft is landed as a draft pull request (no auto-merge); a wait is `isRetryable` with `needsPerson` empty until its retries run out; an intake stop has `needsPerson` set. The Task Rescue Worker leaves waits and person stops alone;
 - `tasks/<id>/stop.md`, written by the daemon from the ledger, no model needed:
   - the criteria, each met or not, with the round it was met in;
   - runs, cost and time spent against the budget;
@@ -238,7 +248,7 @@ The first round without progress does not stop the task; it changes how the next
 1. **Narrow** (first round without progress): the next round works on one failing criterion only (the one failing longest), with the others listed as "keep met".
 2. **Fresh model** (second round without progress): the next round runs with the repository's `escalationModel`; unset skips this step. Experimental: the shadow week measures whether it helps.
 3. **Diagnose** (next round without progress, or oscillation): the existing diagnosis, at most once for a stall (`diagnosesUsed`, which no retry or rescue resets).
-4. **Exit** with the stop report. A stall or oscillation stop has `needsPerson` empty, so the Task Rescue Worker may still take it within the same budget; every other early stop waits for a person.
+4. **Exit**: what is done opens as a draft pull request with the stop report; nobody is waited for.
 
 Progress at any step resets the ladder to the bottom, not the budget.
 
@@ -247,7 +257,7 @@ Progress at any step resets the ladder to the bottom, not the budget.
 A developer can end with `Question: <question> — assumed: <assumption> — impact: low|high` and continue with the other criteria.
 
 - **low** (naming, order, wording): the agent proceeds on its assumption; the assumption is listed in the pull request as a decision for the person to confirm.
-- **high** (behaviour, data, API, anything a criterion depends on): the work goes on, but the task does not land: when it would, it stops with `stopKind: question` for a person. The person answers with `answer_task` (MCP) or Resume; the answer is recorded on the question and as a decision, and the task lands. (The first draft paused the affected criteria; this simpler version keeps the work going and holds only the landing.)
+- **high** (behaviour, data, API, anything a criterion depends on): the work goes on too. The pull request lists it under "Assumptions to confirm" and adds a box `Xác nhận lựa chọn của developer: …` that the person ticks; the PR Reviewer Worker does not merge while it is unticked.
 
 The agent never weakens a criterion or moves it to manual checks to get past a question; only a person changes what is expected.
 
@@ -346,7 +356,7 @@ Sandboxing what agents can reach (network, `.env`), uninstall clean-up, cost das
 
 - The readiness probe does not send back a task whose acceptance command already passes; it only records it (5.7).
 - K2: the first round without progress escalates; the stop comes after the ladder and one diagnosis (up to four rounds after the last progress), not after two.
-- A high-impact question holds the landing, not individual criteria (5.12).
+- A running task never stops for a person: stalls and budget open a draft pull request, blockers wait and retry, questions become boxes on the pull request (decision of 2026-12-22, section 1). Intake is the only place a task stops for a person, and it now also checks the repository's `readyChecks`.
 - Collisions are detected from the diff after each round, not from the plan (5.13); a separate database per task is not built.
 - Acceptance commands are run by the verifier agent, not by the daemon, so only gates count as stable checks for snapshots (5.10).
 - `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks.

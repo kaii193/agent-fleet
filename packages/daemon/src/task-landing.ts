@@ -22,6 +22,7 @@ export interface PullRequestInput {
   head: string;
   title: string;
   bodyFile: string;
+  draft?: boolean;
 }
 
 export interface PullRequestDetails {
@@ -134,7 +135,7 @@ export const systemLandingGit: LandingGit = {
     await wrapGit(`git push ${branch}`, () => runGit(["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], worktreePath));
   },
   async createPullRequest(repoPath, input) {
-    const output = await runGh(["pr", "create", "--base", input.base, "--head", input.head, "--title", input.title, "--body-file", input.bodyFile], repoPath);
+    const output = await runGh(["pr", "create", "--base", input.base, "--head", input.head, "--title", input.title, "--body-file", input.bodyFile, ...(input.draft ? ["--draft"] : [])], repoPath);
     const url = output.trim().split(/\s+/).find((word) => word.startsWith("http"));
     if (!url) throw new LandingError(`gh pr create did not print a pull request URL: ${output.trim().slice(0, 200)}`);
     return url;

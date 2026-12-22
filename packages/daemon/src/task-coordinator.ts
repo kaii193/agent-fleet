@@ -60,6 +60,7 @@ export interface LandingRequest {
   title: string;
   bodyFile: string;
   isAutoMergeAllowed: boolean;
+  isDraft?: boolean;
 }
 
 export interface LandingOutcome {
@@ -188,6 +189,10 @@ const STOP_FILE = "stop.md";
 const SHADOW_FILE = "anti-stuck-shadow.md";
 const ACCEPTANCE_TODAY_FILE = "acceptance-today.md";
 const GRANTED_ROUNDS = 4;
+// While a task runs, what blocks it waits and is tried again (every 15 minutes, this many times)
+// instead of waiting for a person; only intake stops a task for a person (2026-12-22 decision).
+const WAIT_RETRIES = 8;
+const WAIT_KINDS: ReadonlySet<StopKind> = new Set(["blocked", "environment", "permission"]);
 const BUDGET_WARNING_SHARE = 0.8;
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing", "landing"]);
 const ROUNDS_GUIDE = `Read it first: what earlier rounds changed and how Agent Fleet checked them, which criteria are already met (do not break them), what was ruled out, and the hand-over notes of earlier developers. Do not repeat an approach it lists as ruled out.`;
@@ -722,6 +727,10 @@ export class TaskCoordinator {
       isChecked: true,
       reopenNote,
       fixesPullRequest: { url: pullRequest.url, branch: pullRequest.branch, mergeBase: null },
+      // Reopening is new work a person asked for: a fresh budget and ladder.
+      stopKind: null,
+      ladderStep: 0,
+      spent: { ...task.spent, granted: task.spent.granted + Math.max(0, task.spent.rounds - task.spent.granted) },
     });
     await this.host.persist();
     await this.startDevStep(taskId);
@@ -822,7 +831,8 @@ export class TaskCoordinator {
     // Start can take it before the probe has decided.
     this.probing.add(taskId);
     try {
-      await this.probeAcceptance(taskId);
+      await this.checkEnvironmentAtIntake(taskId);
+      if (this.requireTask(taskId).stopKind === null) await this.probeAcceptance(taskId);
     } finally {
       this.probing.delete(taskId);
     }
@@ -1290,7 +1300,7 @@ export class TaskCoordinator {
     this.update(taskId, { verification: { passed: outcome.passed, path, at: this.host.now().toISOString(), failures: outcome.failures, repeats, fingerprints: outcome.fingerprints ?? [], passing: outcome.passing ?? [] } });
     if (outcome.blocking && this.isEnforcing(this.requireTask(taskId))) {
       this.update(taskId, { isChecking: false });
-      await this.stopEarly(taskId, outcome.blocking.kind, `A check failed in a way no code change can fix: ${outcome.blocking.detail}. Output: ${path}`, outcome.blocking.kind, true);
+      await this.waitAndRetry(taskId, outcome.blocking.kind, `A check failed in a way no code change can fix: ${outcome.blocking.detail}. Output: ${path}`, outcome.blocking.kind);
       await this.host.persist();
       return false;
     }
@@ -1699,7 +1709,7 @@ export class TaskCoordinator {
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
-      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task) });
+      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task), isDraft: task.stopKind !== null });
       const at = this.host.now().toISOString();
       landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at });
     }
@@ -1753,12 +1763,6 @@ export class TaskCoordinator {
   }
 
   private async complete(taskId: string): Promise<void> {
-    const open = this.requireTask(taskId).questions.filter((question) => question.status === "open");
-    if (open.length > 0 && this.isEnforcing(this.requireTask(taskId))) {
-      await this.stopEarly(taskId, "question", `The developers asked ${open.length} question(s) that change what gets built: ${open.map((question) => `${question.question} (assumed: ${question.assumed})`).join("; ")}. Answer them, then the task lands.`, "spec", true);
-      await this.host.persist();
-      return;
-    }
     await this.writeProof(taskId);
     const task = this.requireTask(taskId);
     const pullRequestRuns = task.devRunIds.filter((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
@@ -1888,7 +1892,7 @@ export class TaskCoordinator {
     const isEnforcing = this.isEnforcing(task);
     const over = this.overBudget(task);
     if (over && isEnforcing) {
-      await this.stopEarly(taskId, "budget", `The task stopped before another round because ${over}.`, null, true);
+      await this.finishAsDraft(taskId, "budget", `The task stopped before another round because ${over}.`);
       return false;
     }
     if (over) await this.noteShadow(taskId, `would stop: budget (${over})`);
@@ -1897,7 +1901,7 @@ export class TaskCoordinator {
       if (check.ok) continue;
       const reason = `${this.host.requireProject(projectId).name} is not ready, so no developer was started: ${check.detail}`;
       if (isEnforcing) {
-        await this.stopEarly(taskId, "environment", reason, "environment", true);
+        await this.waitAndRetry(taskId, "environment", reason, "environment");
         return false;
       }
       await this.noteShadow(taskId, `would stop: ${reason}`);
@@ -2060,7 +2064,40 @@ export class TaskCoordinator {
       await this.recoverOrPark(taskId, "review", `Rounds stopped buying progress (${kind}): ${reason}`);
       return;
     }
-    await this.stopEarly(taskId, kind, `${reason}. A diagnosis already ran, so more rounds would look the same.`, null, false);
+    await this.finishAsDraft(taskId, kind, `${reason}. A diagnosis already ran, so more rounds would look the same.`);
+  }
+
+  // While a task runs it is not stopped for a person: what is done is opened as a draft pull
+  // request with what is left, so the person decides on the pull request. Work that cannot land as a
+  // pull request of its own (local repositories, sub-tasks, pull request fixes) stops instead.
+  private async finishAsDraft(taskId: string, kind: Extract<StopKind, "budget" | "stalled" | "oscillating">, reason: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const canDraft = task.devRunIds.length > 0 && !task.parentId && !task.integrationBranch && !task.fixesPullRequest && task.devRunIds.every((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
+    if (!canDraft) {
+      await this.stopEarly(taskId, kind, reason, null, true);
+      return;
+    }
+    await this.stopEarly(taskId, kind, reason, null, false);
+    const budget = this.budgetOf(task);
+    const plain = plainStopLine(kind, this.requireTask(taskId), budget).replace(" Xem stop.md để quyết.", "");
+    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `Task chưa xong: ${plain} Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.`);
+  }
+
+  private async waitAndRetry(taskId: string, kind: Extract<StopKind, "blocked" | "environment" | "permission">, reason: string, failureKind: FailureKind): Promise<void> {
+    const task = this.requireTask(taskId);
+    const canWait = task.retryCount < WAIT_RETRIES;
+    await this.stopEarly(taskId, kind, reason, failureKind, !canWait);
+    if (!canWait) return;
+    this.update(taskId, { isRetryable: true, failureSummary: `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} Agent Fleet tự thử lại sau 15 phút (lần ${task.retryCount + 1}/${WAIT_RETRIES}).` });
+  }
+
+  // A dead service is found before any agent runs, while the person who handed the task over is
+  // still the one to fix it.
+  private async checkEnvironmentAtIntake(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const check = await this.host.checkEnvironment(task.homeProjectId);
+    if (check.ok || !this.isEnforcing(task)) return;
+    await this.stopEarly(taskId, "environment", `${this.host.requireProject(task.homeProjectId).name} is not ready, so the task was not queued: ${check.detail}`, "environment", true);
   }
 
   private async stopEarly(taskId: string, kind: StopKind, reason: string, failureKind: FailureKind | null, needsPerson: boolean): Promise<void> {
@@ -2103,7 +2140,7 @@ export class TaskCoordinator {
       await this.noteShadow(taskId, `would stop: ${reason}`);
       return false;
     }
-    await this.stopEarly(taskId, "blocked", reason, blocked.kind, true);
+    await this.waitAndRetry(taskId, "blocked", reason, blocked.kind);
     return true;
   }
 
@@ -2112,8 +2149,11 @@ export class TaskCoordinator {
     const known = new Set(task.questions.map((question) => question.question.toLowerCase()));
     const raised = readQuestions(message).filter((question) => !known.has(question.question.toLowerCase()));
     if (raised.length === 0) return;
-    const added = raised.map((question): TaskQuestion => ({ id: hashText(`${taskId}:${question.question}`), question: question.question, assumed: question.assumed, impact: question.impact, status: question.impact === "high" ? "open" : "assumed", answer: null, round: task.spent.rounds }));
-    this.update(taskId, { questions: [...task.questions, ...added] });
+    const added = raised.map((question): TaskQuestion => ({ id: hashText(`${taskId}:${question.question}`), question: question.question, assumed: question.assumed, impact: question.impact, status: "assumed", answer: null, round: task.spent.rounds }));
+    // A choice that changes what gets built never stops the work; it is a box the person ticks on
+    // the pull request, which also keeps the PR Reviewer Worker from merging it unconfirmed.
+    const confirmations = added.filter((question) => question.impact === "high").map((question) => `Xác nhận lựa chọn của developer: ${question.question} → đã chọn: ${question.assumed}`);
+    this.update(taskId, { questions: [...task.questions, ...added], personTodos: withTodos(task.personTodos, confirmations) });
   }
 
   private async probeAcceptance(taskId: string): Promise<void> {
@@ -2272,12 +2312,12 @@ export class TaskCoordinator {
 
   async retryFailedTasks(): Promise<SweepTaskNote[]> {
     const retried = this.listTasks()
-      .filter((task) => task.isRetryable && task.retryCount < MAX_AUTOMATIC_RETRIES && task.stage === "failed")
+      .filter((task) => task.isRetryable && task.retryCount < (task.stopKind && WAIT_KINDS.has(task.stopKind) ? WAIT_RETRIES : MAX_AUTOMATIC_RETRIES) && task.stage === "failed")
       .filter((task) => this.host.now().getTime() - Date.parse(task.updatedAt) >= RETRY_DELAY_MS)
       .map((task) => {
         const attempt = task.retryCount + 1;
         const restingStage = task.isHeld ? "on-hold" : "backlog";
-        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null, needsPerson: null });
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null, needsPerson: null, stopKind: null });
         else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });

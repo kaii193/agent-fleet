@@ -424,6 +424,7 @@ export class TaskCoordinator {
   private readonly summarizing = new Set<string>();
   private readonly summarizedReasons = new Map<string, string>();
   private readonly spentRuns = new Set<string>();
+  private readonly probing = new Set<string>();
 
   constructor(host: TaskHost, tasksRoot: string, tasks: readonly Task[]) {
     this.host = host;
@@ -509,6 +510,7 @@ export class TaskCoordinator {
   }
 
   private isCheckRunning(task: Task): boolean {
+    if (this.probing.has(task.id)) return true;
     return task.checkRunId !== null && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status);
   }
 
@@ -816,6 +818,18 @@ export class TaskCoordinator {
   private async finishReadinessCheck(taskId: string, runId: string): Promise<void> {
     const verdict = readReadinessVerdict(await this.host.finalMessageOf(runId));
     await this.host.removeRunWorktree(runId);
+    // The probe runs while the task still counts as being checked, so neither the scheduler nor a
+    // Start can take it before the probe has decided.
+    this.probing.add(taskId);
+    try {
+      await this.probeAcceptance(taskId);
+    } finally {
+      this.probing.delete(taskId);
+    }
+    if (this.requireTask(taskId).stopKind !== null) {
+      await this.host.persist();
+      return;
+    }
     const task = this.requireTask(taskId);
     this.update(taskId, {
       stage: task.isHeld ? "on-hold" : "backlog",
@@ -827,7 +841,6 @@ export class TaskCoordinator {
       isUnclear: false,
     });
     if (verdict?.needsIssue) await this.linkIssue(taskId);
-    await this.probeAcceptance(taskId);
     await this.host.persist();
   }
 

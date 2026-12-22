@@ -56,10 +56,11 @@ function lastRounds(ledger: readonly LedgerRound[]): string[] {
 }
 
 export function renderStopReport(task: Task, kind: StopKind, reason: string, budget: TaskBudget, criteria: readonly string[]): string {
+  const because = reason.charAt(0).toUpperCase() + reason.slice(1);
   return [
     `# Stopped: ${task.title}`,
     "",
-    `Why: ${WHY[kind]}. ${reason}`,
+    `Why: ${WHY[kind]}. ${because}`,
     "",
     `Spent: ${budgetLine(task, budget)}`,
     "",

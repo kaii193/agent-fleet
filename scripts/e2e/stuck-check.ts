@@ -327,7 +327,7 @@ const probed = byId(passes.id);
 const passesReview = (roundsSeen.get("Check already passes") ?? []).length;
 check("T4 an acceptance command that already passes on the target branch is recorded for the developer and the verifier, and the task is not sent back", probed.stage === "done" && (probed.todayCheck ?? "").includes(GATE) && probed.stopKind === null && passesReview >= 1 && existsSync(join(WORK, "tasks", passes.id, "acceptance-today.md")), `stage=${probed.stage} today=${probed.todayCheck}`);
 const unrunnable = byId(cannotRun.id);
-check("T5 an acceptance command that cannot run here stops the task at intake, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
+check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
 const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id];
 await orchestrator.startTasks(firstWave);

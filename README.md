@@ -126,6 +126,8 @@ Agent dev chỉ chạy được các lệnh trong `allowedCommands` của nó. *
 
 ### Chống kẹt: task xong, hoặc dừng sớm kèm báo cáo
 
+![Chống kẹt: cổng giao việc chặn task chưa đủ điều kiện; qua cổng, mỗi vòng developer làm dưới mắt watchdog, Agent Fleet tự kiểm, ghi sổ và chấm; có tiến triển thì vòng sau, không tiến triển thì thu hẹp và đổi model, đoán mò thì về bản tốt nhất và chẩn đoán trước; kết cục là PR xong, PR nháp, tự chờ rồi thử lại, hoặc dừng ở cổng](docs/images/anti-stuck.svg)
+
 Thiết kế ở `docs/design/phase-3-finish-or-stop.md`. Mỗi vòng (làm + kiểm), daemon tự ghi lại từ bên ngoài: code có đổi không, tiêu chí nào đạt, lỗi nào lặp lại. Developer vẫn được chạy mọi lệnh trong worktree của nó.
 
 **Nguyên tắc: chỉ dừng trước khi giao, đã chạy thì không dừng chờ người.** Task bị dừng chờ bạn chỉ ở bước nhận (cổng giao việc). Task chỉ qua cổng khi:

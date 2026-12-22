@@ -107,6 +107,12 @@ Checks:
 - `stuck-check.ts` 18/18, `rescue-check.ts` 21/21, `restart-resume-check.ts` and `sweep-check.ts` pass, `acceptance-check.ts` 33/41 and `recovery-check.ts` 20/25 as on master.
 - Not run on Windows: `processStartedAt` uses PowerShell `Get-Process` there.
 
+## Addendum: the handover gate
+
+The handover point is intake: past it, no person is needed until the pull request. Intake now also checks (`handover-gate.ts`): a criterion under "Done when:" or a goal (R1), landing by pull request for a task's own work (R7), the Task Rescue Worker on in merge mode (R8), the developer allowed to run every acceptance command (R9). A task that fails one stops at intake as `not-ready` with a `stop.md`; Start sends it through intake again. Intake checks now run even when the team has no supervisor. `antiStuck.handoverGate: false` turns the gate off for a repository.
+
+E2E scripts that test other things and use local landing or no Task Rescue Worker set `handoverGate: false` (stuck, watchdog phases A–D, acceptance, epic, recovery, sweep, pr-review). Checks: unit 177 passed, 1 failed (the same `run-executor` test); `handover-gate.test.ts` 4; `watchdog-check.ts` 15/15 with G1–G5; `stuck-check` 18/18; `rescue-check` 21/21; `pr-review-check` 33/33; `restart-resume-check` and `sweep-check` pass; `acceptance-check` 33/41 and `recovery-check` 20/25 as before; `epic-check` stops at the same missing `fake-prs.json`.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

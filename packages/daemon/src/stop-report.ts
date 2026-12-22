@@ -12,6 +12,7 @@ const PLAIN_WHY: Record<StopKind, string> = {
   permission: "Kiểm thử cần một lệnh developer không được chạy.",
   question: "Có câu hỏi ảnh hưởng tới kết quả đang chờ bạn trả lời.",
   probe: "Lệnh nghiệm thu của task không chạy được ở đây.",
+  "not-ready": "Task chưa đủ điều kiện để giao cho agent chạy tới pull request mà không cần người.",
 };
 
 const OPTIONS = [

@@ -941,6 +941,11 @@ export class RunOrchestrator {
     return wanted && allowed.includes(wanted) ? wanted : (allowed[0] ?? DEFAULT_TARGET_BRANCH);
   }
 
+  private rescuerActsOn(projectId: string): boolean {
+    const settings = this.workerSettings.get(TASK_RESCUER_ID);
+    return Boolean(this.taskRescuer && settings?.isEnabled && settings.mode === "merge" && (settings.projectIds.length === 0 || settings.projectIds.includes(projectId)));
+  }
+
   private landsByPullRequest(projectId: string): boolean {
     const landing = this.repositorySettings.get(projectId)?.landing ?? "local";
     return landing !== "local";
@@ -1188,6 +1193,7 @@ export class RunOrchestrator {
       maxReviewRounds: (projectId) => this.repositorySettings.get(projectId)?.reviewRounds ?? DEFAULT_REVIEW_ROUNDS,
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
+      rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId) => this.verifyTask(taskId),

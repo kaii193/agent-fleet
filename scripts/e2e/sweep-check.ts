@@ -5,6 +5,7 @@ import type { Task } from "@agent-fleet/shared";
 import { RunOrchestrator, type OrchestratorDependencies } from "../../packages/daemon/src/orchestrator.ts";
 import type { ClaudeRunExit, ClaudeRunHandle } from "../../packages/daemon/src/run-executor.ts";
 import type { PullRequestDetails } from "../../packages/daemon/src/task-landing.ts";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 
 const MS_PER_MINUTE = 60_000;
 const WAITING_TITLE = "Waits on a long eval";
@@ -51,7 +52,7 @@ const seededTasks = [
 const stopsByRun: string[] = [];
 const deps: OrchestratorDependencies = {
   store: {
-    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seededTasks, agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] }),
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seededTasks, agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false } }] }),
     save: async () => undefined,
   },
   runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },

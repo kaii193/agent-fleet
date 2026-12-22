@@ -11,6 +11,7 @@ import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
 import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
 import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
 import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const WORK = join(tmpdir(), "agent-fleet-epic-check");
@@ -105,7 +106,7 @@ const orchestrator = await RunOrchestrator.create({
   store: {
     load: async () => ({
       workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
-      repositorySettings: [{ projectId: "p1", linkPaths: [], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash" }],
+      repositorySettings: [{ projectId: "p1", linkPaths: [], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false } }],
     }),
     save: async () => undefined,
   },

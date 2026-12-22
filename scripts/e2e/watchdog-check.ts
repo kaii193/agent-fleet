@@ -1,6 +1,7 @@
 // A developer stuck while its run is still going is ended and the task goes on with a new session;
 // a task waiting to be tried again is tried without the sweep; an agent a crashed daemon left
-// running is ended before its task goes on (docs/design/phase-3-finish-or-stop.md, N3 N4 N6).
+// running is ended before its task goes on; a task that could only wait for a person once it runs
+// waits at intake instead (docs/design/phase-3-finish-or-stop.md, N3 N4 N6 and the handover gate).
 // Real git, fake agents and a clock the check moves forward. Run: node scripts/e2e/watchdog-check.ts
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -65,7 +66,7 @@ const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {})
   allowedTargetBranches: [],
   mergeMethod: "squash" as const,
   testAccounts: [],
-  antiStuck: { ...DEFAULT_ANTI_STUCK, ...antiStuck },
+  antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, ...antiStuck },
 });
 
 // The fake developers. Each title's first round gets stuck in its own way; later rounds finish.
@@ -293,8 +294,8 @@ check(
   waitsRun?.status === "running" && !waitsRun.watchdog,
   `status=${waitsRun?.status} watchdog=${JSON.stringify(waitsRun?.watchdog)}`,
 );
-const evalWorktree = waitsRun?.worktreePath ?? "";
-writeFileSync(join(evalWorktree, "feature.txt"), "done\n");
+const evalWorktree = waitsRun?.worktreePath;
+if (evalWorktree) writeFileSync(join(evalWorktree, "feature.txt"), "done\n");
 live.get("Waits for its eval")?.finish("Goal: met — done");
 await settle(["Busy doing nothing", "Goes silent", "Waits for its eval"]);
 const busyRun = devRunsOf("Busy doing nothing")[0];
@@ -393,6 +394,56 @@ check(
   `orphanAlive=${isAlive(orphan.pid)} bystanderAlive=${isAlive(bystander.pid)} runs=${restarted.listRuns().map((run) => run.status).join(",")}`,
 );
 bystander.kill();
+
+// Phase E: the handover gate. A task that could only wait for a person once it runs waits at intake
+// instead; a task that can run to its pull request alone goes through.
+const gateRepos = { gated: makeRepo("gated"), localgate: makeRepo("localgate") };
+git(WORK, "init", "-q", "--bare", "-b", "main", join(WORK, "gated.git"));
+git(gateRepos.gated, "remote", "add", "origin", join(WORK, "gated.git"));
+git(gateRepos.gated, "push", "-q", "origin", "main");
+const gateProjects = [
+  { id: "g1", name: "gated", repoPath: gateRepos.gated },
+  { id: "g2", name: "localgate", repoPath: gateRepos.localgate },
+];
+const gateAgents: AgentProfile[] = [{ ...agents[0], id: "gdev", projectIds: ["g1", "g2"], commandAllowlist: ["pnpm test"] } as AgentProfile, agents[1] as AgentProfile, agents[2] as AgentProfile];
+const gateWorkflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "gdev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] }];
+const gate = await RunOrchestrator.create(
+  baseDeps(
+    async () => ({
+      workspaces: [],
+      projects: gateProjects,
+      runs: [],
+      tasks: [],
+      agents: gateAgents,
+      workflows: gateWorkflows,
+      issueSources: [],
+      teamFile: null,
+      repositorySettings: [{ ...settings("g1"), landing: "pr" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, probeAcceptance: false } }, { ...settings("g2"), antiStuck: { ...DEFAULT_ANTI_STUCK, probeAcceptance: false } }],
+    }),
+    { rescueTask: async () => ({ verdict: "leave", reason: "test", goal: null, decision: null }) },
+  ),
+);
+const gateCreate = (title: string, projectId: string, description: string, acceptance: string[] = []) => gate.createTask({ ...base, homeProjectId: projectId, title, description, acceptance });
+const gateTasks = [
+  await gateCreate("Ready to hand over", "g1", "Ready.\n\nDone when:\n- c1", ["pnpm test --run"]),
+  await gateCreate("No criteria", "g1", "Just make it better."),
+  await gateCreate("Lands locally", "g2", "Local.\n\nDone when:\n- c1"),
+  await gateCreate("Developer may not run it", "g1", "Eval.\n\nDone when:\n- c1", ["python eval.py"]),
+];
+const gateById = (id: string) => gate.listTasks().find((task) => task.id === id) as Task;
+const gateDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < gateDeadline && !gateTasks.every((task) => gateById(task.id).isChecked || gateById(task.id).stage === "failed")) await sleep(100);
+const [readyTask, noCriteria, localTask, refusedTask] = gateTasks.map((task) => gateById(task.id));
+const isGateStop = (task: Task | undefined, words: string) => task?.stage === "failed" && task.stopKind === "not-ready" && task.needsPerson !== null && task.spent.rounds === 0 && task.devRunIds.length === 0 && (task.failureReason ?? "").includes(words) && existsSync(join(WORK, "tasks", task.id, "stop.md"));
+check("G1 a task with criteria, landing by pull request, the rescuer on and acceptance commands the developer may run passes the handover gate", readyTask?.stopKind === null && readyTask.isChecked && readyTask.stage !== "failed", `stage=${readyTask?.stage} stop=${readyTask?.stopKind} reason=${(readyTask?.failureReason ?? "").slice(0, 160)}`);
+check("G2 a task with no criterion and no goal waits at intake, before any agent writes code", isGateStop(noCriteria, "Done when"), `stage=${noCriteria?.stage} stop=${noCriteria?.stopKind}`);
+check("G3 a task in a repository that lands locally waits at intake, because running out of budget there would wait for a person", isGateStop(localTask, "lands locally"), `stage=${localTask?.stage} stop=${localTask?.stopKind}`);
+check("G4 a task whose acceptance command the developer may not run waits at intake, naming the command", isGateStop(refusedTask, "`python eval.py`"), `stage=${refusedTask?.stage} stop=${refusedTask?.stopKind} reason=${(refusedTask?.failureReason ?? "").slice(0, 160)}`);
+await gate.startTasks([noCriteria?.id ?? ""]);
+const regateDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < regateDeadline && !(gateById(noCriteria?.id ?? "").stage === "failed" && gateById(noCriteria?.id ?? "").stopKind === "not-ready")) await sleep(100);
+const regated = gateById(noCriteria?.id ?? "");
+check("G5 Start on a task stopped at intake sends it through intake again instead of straight to a developer", regated.stopKind === "not-ready" && regated.devRunIds.length === 0 && !regated.isChecked, `stage=${regated.stage} stop=${regated.stopKind} checked=${regated.isChecked} devRuns=${regated.devRunIds.length}`);
 
 const failed = results.filter((passed) => !passed).length;
 log(`${results.length - failed}/${results.length} checks passed`);

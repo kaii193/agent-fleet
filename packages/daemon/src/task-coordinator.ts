@@ -7,6 +7,7 @@ import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocke
 import { bestRoundOf, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
 import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
 import { snapshotRef } from "./snapshot.ts";
+import { handoverGaps } from "./handover-gate.ts";
 import { plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
@@ -135,6 +136,8 @@ export interface TaskHost {
   restoreRun(runId: string, commit: string): Promise<string[]>;
   installInWorktree(runId: string, command: string): Promise<string>;
   probeAcceptance(taskId: string): Promise<AcceptanceProbe>;
+  // The Task Rescue Worker is on and allowed to act on this repository's tasks.
+  rescuerActsOn(projectId: string): boolean;
   now(): Date;
   createId(): string;
 }
@@ -193,6 +196,7 @@ const GRANTED_ROUNDS = 4;
 // instead of waiting for a person; only intake stops a task for a person (2026-12-22 decision).
 const WAIT_RETRIES = 8;
 const WAIT_KINDS: ReadonlySet<StopKind> = new Set(["blocked", "environment", "permission"]);
+const INTAKE_STOP_KINDS: ReadonlySet<StopKind> = new Set(["not-ready", "probe", "environment"]);
 const BUDGET_WARNING_SHARE = 0.8;
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing", "landing"]);
 const ROUNDS_GUIDE = `Read it first: what earlier rounds changed and how Agent Fleet checked them, which criteria are already met (do not break them), what was ruled out, and the hand-over notes of earlier developers. Do not repeat an approach it lists as ruled out.`;
@@ -504,9 +508,15 @@ export class TaskCoordinator {
     const supervisor = this.host.supervisorAgent();
     const restingStage = task.isHeld ? "on-hold" : "backlog";
     const isFeature = task.integrationBranch !== null;
-    this.update(taskId, { stage: restingStage, isChecked: !supervisor || isFeature, checkRunId: null });
+    this.update(taskId, { stage: restingStage, isChecked: isFeature, checkRunId: null });
     await this.host.persist();
-    if (!supervisor || isFeature) return;
+    if (isFeature) return;
+    if (!supervisor) {
+      await this.runIntakeChecks(taskId);
+      if (this.requireTask(taskId).stopKind === null) this.update(taskId, { isChecked: true });
+      await this.host.persist();
+      return;
+    }
     try {
       await this.startReadinessCheck(taskId, supervisor);
     } catch (error) {
@@ -571,7 +581,14 @@ export class TaskCoordinator {
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
+      // A task stopped at intake goes through intake again, so the gate sees what the person fixed.
+      const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
       this.continueAfterEarlyStop(task.id);
+      if (isStoppedAtIntake) {
+        this.update(task.id, { stage: "backlog", isHeld: false, isChecked: false, failureReason: null, failureSummary: null, failureKind: null, isRetryable: false, needsPerson: null, isStoppedByPerson: false });
+        await this.check(task.id);
+        continue;
+      }
       if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, needsPerson: null, isStoppedByPerson: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
@@ -824,18 +841,25 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  // Intake: the handover gate, the services, the acceptance commands on the target branch. A task
+  // that fails one waits here for the person who handed it over.
+  private async runIntakeChecks(taskId: string): Promise<void> {
+    this.probing.add(taskId);
+    try {
+      await this.checkReadyForHandover(taskId);
+      if (this.requireTask(taskId).stopKind === null) await this.checkEnvironmentAtIntake(taskId);
+      if (this.requireTask(taskId).stopKind === null) await this.probeAcceptance(taskId);
+    } finally {
+      this.probing.delete(taskId);
+    }
+  }
+
   private async finishReadinessCheck(taskId: string, runId: string): Promise<void> {
     const verdict = readReadinessVerdict(await this.host.finalMessageOf(runId));
     await this.host.removeRunWorktree(runId);
     // The probe runs while the task still counts as being checked, so neither the scheduler nor a
     // Start can take it before the probe has decided.
-    this.probing.add(taskId);
-    try {
-      await this.checkEnvironmentAtIntake(taskId);
-      if (this.requireTask(taskId).stopKind === null) await this.probeAcceptance(taskId);
-    } finally {
-      this.probing.delete(taskId);
-    }
+    await this.runIntakeChecks(taskId);
     if (this.requireTask(taskId).stopKind !== null) {
       await this.host.persist();
       return;
@@ -2109,6 +2133,26 @@ export class TaskCoordinator {
     await this.stopEarly(taskId, kind, reason, failureKind, !canWait);
     if (!canWait) return;
     this.update(taskId, { isRetryable: true, nextAttemptAt: this.retryTime(), failureSummary: `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} Agent Fleet tự thử lại sau 15 phút (lần ${task.retryCount + 1}/${WAIT_RETRIES}).` });
+  }
+
+  // The handover gate: everything that would make a running task wait for a person is found here,
+  // while the person who handed it over is still the one to fix it (docs/design/phase-3-finish-or-stop.md).
+  private async checkReadyForHandover(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const settings = this.antiStuckOf(task);
+    if (!settings.handoverGate || !this.isEnforcing(task)) return;
+    const missing = handoverGaps(task, {
+      landsByPullRequest: this.host.landsByPullRequest(task.homeProjectId),
+      rescuerActs: this.host.rescuerActsOn(task.homeProjectId),
+      developerCommands: this.developerOf(task)?.commandAllowlist ?? null,
+    });
+    if (missing.length === 0) return;
+    await this.stopEarly(taskId, "not-ready", `The task was not queued, because it could not run to its pull request without a person:\n${missing.map((line) => `- ${line}`).join("\n")}`, null, true);
+  }
+
+  private developerOf(task: Task): AgentProfile | undefined {
+    const devStep = task.steps.find((step) => step.role === "dev");
+    return this.host.devAgentFor(task.homeProjectId) ?? (devStep ? this.host.requireAgent(devStep.agentId) : undefined);
   }
 
   // A dead service is found before any agent runs, while the person who handed the task over is

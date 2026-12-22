@@ -47,6 +47,22 @@ A task is stopped for a person only **at intake**, while the person who handed i
 | N6 | A daemon restart or a usage limit does not leave a task orphaned or two developers on one worktree | agents a crashed daemon left running are ended before their tasks go on; only one daemon listens on the pipe | `orchestrator.ts` `endOrphanedAgents`, `process-tree.ts` `processStartedAt`, `ipc-server.ts` |
 | N7 | A draft pull request is not merged unfinished | GitHub refuses to merge a draft; a required check fails while a box under "Cần người làm" is unticked | `templates/github/agent-fleet-person-todos.yml` |
 
+**The handover gate.** Intake is the last place a person is needed, so everything that would make a running task wait for one is checked there, with the services and the acceptance probe. A task that fails a check waits at intake (`stopKind: "not-ready"`, a `stop.md` naming each gap); Start sends it through intake again. The checks (`handover-gate.ts` `handoverGaps`, run from `task-coordinator.ts` `runIntakeChecks`, with or without a supervisor):
+
+| # | Ready when | Else, after the handover |
+|---|---|---|
+| R1 | the task has at least one criterion under "Done when:", or a goal (structure only; the quality of the criteria is the supervisor's note, never a reason to send the task back) | the verifier has nothing to prove |
+| R2 | its acceptance commands run on the target branch (5.7) | they fail for reasons no code fixes |
+| R3 | the repository's `readyChecks` pass (5.9) | the developer works against a dead service |
+| R4 | the goal asks for no evidence the developer cannot produce and agrees with the acceptance commands (checked when the task is written) | the goal can never be met |
+| R5 | a high-risk task's plan is approved | — |
+| R6 | the tasks it depends on are done | — |
+| R7 | its repository lands by pull request (not for sub-tasks and pull request fixes, which land through their feature or pull request) | out of budget, it can only wait for a person (`no-draft`) |
+| R8 | the Task Rescue Worker is on in merge mode for the repository | a task that fails after its retries waits for a person (`rescue-off`) |
+| R9 | the repository's developer may run every acceptance command (its command allowlist, every part of a compound command) | its runs are refused and it waits as `permission` |
+
+`antiStuck.handoverGate: false` turns R1, R7, R8 and R9 off for a repository that accepts a task waiting for a person after the handover; `policy: "shadow"` skips them too. A single run of the acceptance commands cannot tell a flaky check from a steady one, and a service can still die after intake: those are the limits of the gate.
+
 Allowed reasons to wait for a person after the handover, each with its code in `personWaitOf`: `stopped-by-person` (Stop pressed, pull request closed), `no-draft` (out of budget or stalled where the work cannot land as a draft pull request: local landing, sub-task, pull request fix), `wait-exhausted` (still blocked after 8 automatic tries). Any other reason is counted as a broken promise: `rescue-off` (stopped for the Task Rescue Worker while it is off or only watching), `approval-after-handover` (a workflow step after the developer waits for approval), `unknown`.
 
 ## 2. Why tasks get stuck
@@ -326,7 +342,8 @@ Settings, per repository under `antiStuck.watchdog`: `repeatLimit` (5), `noProgr
   "installCommand": "pnpm install",
   "resumeSessions": false,
   "probeAcceptance": true,
-  "watchdog": { "repeatLimit": 5, "noProgressMinutes": 30, "activeMinutes": 90, "maxTurns": null }
+  "watchdog": { "repeatLimit": 5, "noProgressMinutes": 30, "activeMinutes": 90, "maxTurns": null },
+  "handoverGate": true
 }
 ```
 
@@ -354,6 +371,7 @@ Settings, per repository under `antiStuck.watchdog`: `repeatLimit` (5), `noProgr
 | Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
 | Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
 | Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
+| Handover gate (R1–R9) | `handover-gate.ts`; `task-coordinator.ts` `runIntakeChecks`, `checkReadyForHandover`, re-check on Start in `startTogether`; `orchestrator.ts` `rescuerActsOn` |
 | Settings | `shared/src/domain.ts` (`AntiStuckSettings`, `DEFAULT_ANTI_STUCK`), `state-store.ts` (`antiStuckSchema`), `team-file.ts` |
 
 ## 8. Rollout
@@ -402,5 +420,5 @@ Sandboxing what agents can reach (network, `.env`), uninstall clean-up, cost das
 - A running task never stops for a person: stalls and budget open a draft pull request, blockers wait and retry, questions become boxes on the pull request (decision of 2026-12-22, section 1). Intake is the only place a task stops for a person, and it now also checks the repository's `readyChecks`.
 - Collisions are detected from the diff after each round, not from the plan (5.13); a separate database per task is not built.
 - Acceptance commands are run by the verifier agent, not by the daemon, so only gates count as stable checks for snapshots (5.10).
-- `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks. `scripts/e2e/watchdog-check.ts` covers the watchdog, the guard and restart safety (W1–W9), 10 checks.
+- `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks. `scripts/e2e/watchdog-check.ts` covers the watchdog, the guard and restart safety (W1–W9) and the handover gate (G1–G5), 15 checks.
 - The watchdog (5.14), the guard's own timer and restart safety were added after the first implementation, once it was clear that the judge never sees a run that does not end.

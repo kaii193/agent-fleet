@@ -94,7 +94,7 @@ const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {},
   allowedTargetBranches: [],
   mergeMethod: "squash",
   testAccounts: [],
-  antiStuck: { ...DEFAULT_ANTI_STUCK, ...antiStuck },
+  antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, ...antiStuck },
 });
 
 // What each fake agent does, by task title and round.

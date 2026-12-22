@@ -109,6 +109,7 @@ export const antiStuckSchema = z.object({
       maxTurns: z.number().int().min(1).nullable().default(null),
     })
     .default({ repeatLimit: 5, noProgressMinutes: 30, activeMinutes: 90, maxTurns: null }),
+  handoverGate: z.boolean().default(true),
 });
 
 const workspaceSchema = z.object({
@@ -221,7 +222,7 @@ const taskSchema = z.object({
   diagnosesUsed: z.number().int().min(0).default(0),
   ladderStep: z.number().int().min(0).default(0),
   nextAttemptAt: z.string().nullable().optional(),
-  stopKind: z.enum(["budget", "stalled", "oscillating", "blocked", "environment", "permission", "question", "probe"]).nullable().default(null),
+  stopKind: z.enum(["budget", "stalled", "oscillating", "blocked", "environment", "permission", "question", "probe", "not-ready"]).nullable().default(null),
   questions: z.array(taskQuestionSchema).default([]),
   claims: z.array(z.string()).default([]),
   roundNote: z.string().nullable().default(null),

@@ -225,7 +225,7 @@ export interface TaskVerification {
 }
 
 // Phase 3: a task finishes, or stops early with a report (docs/design/phase-3-finish-or-stop.md).
-export type StopKind = "budget" | "stalled" | "oscillating" | "blocked" | "environment" | "permission" | "question" | "probe";
+export type StopKind = "budget" | "stalled" | "oscillating" | "blocked" | "environment" | "permission" | "question" | "probe" | "not-ready";
 
 export interface TaskSpent {
   rounds: number;
@@ -289,6 +289,11 @@ export interface AntiStuckSettings {
   // Ends a developer run that is stuck while it is still running; the task goes on with a new
   // session in its next round.
   watchdog: WatchdogSettings;
+  // Checks at intake that the task can run to its pull request with no person: it has criteria,
+  // the repository lands by pull request, the Task Rescue Worker acts, and the developer may run the
+  // acceptance commands. A task that fails one waits at intake. Off only for repositories that
+  // accept a task waiting for a person after the handover.
+  handoverGate: boolean;
 }
 
 export interface WatchdogSettings {
@@ -318,6 +323,7 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   resumeSessions: false,
   probeAcceptance: true,
   watchdog: { ...DEFAULT_WATCHDOG },
+  handoverGate: true,
 };
 
 export interface TaskDecision {

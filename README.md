@@ -128,7 +128,15 @@ Agent dev chỉ chạy được các lệnh trong `allowedCommands` của nó. *
 
 Thiết kế ở `docs/design/phase-3-finish-or-stop.md`. Mỗi vòng (làm + kiểm), daemon tự ghi lại từ bên ngoài: code có đổi không, tiêu chí nào đạt, lỗi nào lặp lại. Developer vẫn được chạy mọi lệnh trong worktree của nó.
 
-**Nguyên tắc: chỉ dừng trước khi giao, đã chạy thì không dừng chờ người.** Task bị dừng chờ bạn chỉ ở bước nhận: service chưa sẵn sàng (`readyChecks`), lệnh nghiệm thu không chạy được. Khi đã chạy:
+**Nguyên tắc: chỉ dừng trước khi giao, đã chạy thì không dừng chờ người.** Task bị dừng chờ bạn chỉ ở bước nhận (cổng giao việc). Task chỉ qua cổng khi:
+
+- có ít nhất một tiêu chí dưới "Done when:" (hoặc có goal);
+- lệnh nghiệm thu chạy được trên nhánh đích, service sẵn sàng (`readyChecks`);
+- repo merge bằng PR, để khi hết ngân sách phần đã làm thành PR nháp thay vì chờ bạn;
+- Task Rescue Worker đang bật ở chế độ merge;
+- developer của repo được phép chạy các lệnh nghiệm thu.
+
+Thiếu điều nào thì task dừng ở cổng, `stop.md` ghi rõ thiếu gì; sửa xong bấm Start là task qua cổng lại. Repo chấp nhận việc task chờ người sau khi giao (ví dụ repo merge thẳng không qua PR) thì đặt `antiStuck.handoverGate: false`. Khi đã chạy:
 
 - **Ngân sách cả task**: mặc định 8 vòng, 6 giờ. Retry, chẩn đoán hay rescue đều không reset bộ đếm. Hết ngân sách thì phần đã làm được mở thành **PR nháp**, kèm ô "Task chưa xong" ghi rõ còn thiếu gì. Repo không dùng PR thì task dừng chờ bạn; bấm Start là được thêm 4 vòng.
 - **Phát hiện kẹt**: vòng chỉ tính là tiến triển khi có tiêu chí mới đạt hoặc gặp lỗi mới. Vòng đầu không tiến triển: vòng sau chỉ làm một tiêu chí. Vòng thứ hai: đổi model (nếu đặt `escalationModel`). Rồi chẩn đoán một lần, rồi mở PR nháp. Code quay về trạng thái cũ cũng vậy.

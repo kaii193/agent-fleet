@@ -13,6 +13,7 @@ import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
 import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
 import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
 import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 
 const statusComments = new Map<number, string[]>();
 const WORK = join(tmpdir(), "agent-fleet-pr-review-check");
@@ -142,7 +143,7 @@ const events = new Map<string, RunEvent[]>();
 let idCounter = 0;
 const orchestrator = await RunOrchestrator.create({
   store: {
-    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "app", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null, repositorySettings: [] }),
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "app", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false } }] }),
     save: async () => undefined,
   },
   runLog: {

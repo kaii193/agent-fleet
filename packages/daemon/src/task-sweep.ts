@@ -62,7 +62,7 @@ export function renderSweepReport(report: Omit<SweepReport, "reportPath">): stri
     "",
     ...section(
       "Stopped runs",
-      report.stoppedRuns.map((run) => `- ${run.title} · run ${run.runId.slice(0, 8)} · no activity for ${run.idleMinutes} min`),
+      report.stoppedRuns.map((run) => `- ${run.title} · run ${run.runId.slice(0, 8)} · ${run.reason ?? `no activity for ${run.idleMinutes} min`}`),
     ),
     ...section("Retried tasks", report.retriedTasks.map((task) => `- ${task.title} · ${task.note}`)),
     ...section("Blocked tasks", report.blockedTasks.map((task) => `- ${task.title} · ${task.note}`)),

@@ -33,6 +33,22 @@ A task is stopped for a person only **at intake**, while the person who handed i
 | `Goal: blocked`, a dead service, a refused command | the task **waits and is tried again on its own** every 15 minutes, up to 8 times; only after that does it wait for a person |
 | A question, even a high-impact one | never stops the work: the developer goes on with its assumption, and the pull request lists it; a high-impact one is a box the person ticks before merging |
 
+### Criteria: a task that runs is not stopped (N1–N7)
+
+"Handed over" means a developer has started on the task; for a high-risk task, that is after its plan was approved, so plan approval belongs to intake. "Stopped" means waiting for a person after the handover. The judge between rounds (sections 3–5) only sees a developer run once it ends, so the criteria also cover a developer stuck inside a run that has not ended.
+
+| # | Criterion | Measured as | Where |
+|---|---|---|---|
+| N1 | After the handover a task ends Done, or as a draft pull request with `stop.md`. It waits for a person only for an allowed reason | `node scripts/handover-report.ts` counts tasks waiting for a person by reason; any reason not allowed fails it | `shared/src/handover.ts` `personWaitOf` |
+| N2 | No step waits for a person's answer while the task runs | questions become assumptions on the pull request | 5.12 |
+| N3 | A blocked task (blocked, dead service, refused command) is tried again on its own, at most 16 minutes later | `Task.nextAttemptAt`; the guard tries it whether or not the sweep is on | `orchestrator.ts` `guard`, `task-coordinator.ts` `retryFailedTasks` |
+| N4 | A developer stuck inside a run is ended and the task goes on with a new session | the watchdog (5.14); the run ends as a round, not as a failure | `run-watchdog.ts`, `orchestrator.ts` `tripWatchdog`, `guard` |
+| N5 | Everything ends: each run within its caps, each task within its budget | no run past its caps, no task past its budget without a draft | 5.1, 5.14 |
+| N6 | A daemon restart or a usage limit does not leave a task orphaned or two developers on one worktree | agents a crashed daemon left running are ended before their tasks go on; only one daemon listens on the pipe | `orchestrator.ts` `endOrphanedAgents`, `process-tree.ts` `processStartedAt`, `ipc-server.ts` |
+| N7 | A draft pull request is not merged unfinished | GitHub refuses to merge a draft; a required check fails while a box under "Cần người làm" is unticked | `templates/github/agent-fleet-person-todos.yml` |
+
+Allowed reasons to wait for a person after the handover, each with its code in `personWaitOf`: `stopped-by-person` (Stop pressed, pull request closed), `no-draft` (out of budget or stalled where the work cannot land as a draft pull request: local landing, sub-task, pull request fix), `wait-exhausted` (still blocked after 8 automatic tries). Any other reason is counted as a broken promise: `rescue-off` (stopped for the Task Rescue Worker while it is off or only watching), `approval-after-handover` (a workflow step after the developer waits for approval), `unknown`.
+
 ## 2. Why tasks get stuck
 
 | | Cause | Typical sign |
@@ -273,9 +289,29 @@ Worktrees separate edits but not everything:
 | Ports | already handled: each worktree starts services on a free port (`af-setup`) |
 
 
+### 5.14 Watchdog inside a run
+
+The judge (5.3) acts between rounds. A developer that keeps busy on the same failing step never ends its run, and the sweep only ends a run that is silent. The watchdog watches each developer run of a task while it runs, from the run's own events and its worktree:
+
+| Trip | When (defaults) | Not counted |
+|---|---|---|
+| `repeating` | the same call (tool and target) fails with the same error fingerprint 5 times with no progress in between | calls that succeed (polling a server), different commands failing differently (the agent trying things) |
+| `no-progress` | 30 minutes of work with no change in the worktree and no failing call turning into a passing one | time waiting for a background command or a wake-up (up to 60 minutes, as before) |
+| `run-cap` | 90 minutes of work in one run, or the run used its `maxTurns` | waiting time, as above |
+| `task-hours` | the task's hours run out during the run | a background command still running: the watchdog waits for it first |
+| `silent` | no event for 20 minutes (the old sweep rule, now also on the guard's timer) | waiting time, as above |
+
+Progress is only what can be checked: the worktree's diff against the run's base changed, or a call that failed now passes. Notes the agent writes for itself and what it says do not count.
+
+When it trips: the agent's process tree is ended, the run ends as `succeeded` with `Run.watchdog` set (not as a failure, so no retry and no rescue), and the task goes on as after any developer run: snapshot, verification, review, the ledger (with `stuckRun`), the judge and the ladder. The next round starts a new session (never resumed) and `rounds.md` says what the stuck run was doing. A half-written file is in that round's snapshot; if it breaks a gate, 5.10 puts the best state back. Budget and the ladder bound how many such rounds there are.
+
+The guard (`orchestrator.ts` `guard`) runs every minute on its own timer, whether or not the sweep is on: it ends silent runs, ticks every watchdog, reads each running developer's worktree, and tries the tasks whose `nextAttemptAt` has come. In `policy: "shadow"` the watchdog only writes `would end run …` to `anti-stuck-shadow.md`.
+
+Settings, per repository under `antiStuck.watchdog`: `repeatLimit` (5), `noProgressMinutes` (30, 0 = off), `activeMinutes` (90, 0 = off), `maxTurns` (null).
+
 ## 6. Data and settings changes
 
-- `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Run`: `model`, `resumeSessionId`.
+- `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Task.nextAttemptAt`, `LedgerRound.stuckRun`. `Run`: `model`, `resumeSessionId`, `watchdog`, `pid`, `spawnedAt`.
 - `RepositorySettings` and `team.json`: one optional `antiStuck` object per repository; `reviewRounds` stays:
 
 ```json
@@ -287,7 +323,8 @@ Worktrees separate edits but not everything:
   "exclusivePaths": ["**/openapi.yaml", "**/ERD.md", "**/migrations/**"],
   "installCommand": "pnpm install",
   "resumeSessions": false,
-  "probeAcceptance": true
+  "probeAcceptance": true,
+  "watchdog": { "repeatLimit": 5, "noProgressMinutes": 30, "activeMinutes": 90, "maxTurns": null }
 }
 ```
 
@@ -312,6 +349,9 @@ Worktrees separate edits but not everything:
 | Ladder (5.11) | `task-coordinator.ts` `decideNextRound`, `ladderOf`; `Run.model` in `orchestrator.ts` `executeRun` |
 | Questions (5.12) | `goal-verdict.ts` `readQuestions`; `task-coordinator.ts` `recordQuestions`, the gate in `complete`, `## Assumptions to confirm` in the pull request; app `TaskDetail.tsx` |
 | Collisions (5.13) | `task-coordinator.ts` `waitForClaimHolder`, `installWhereDependenciesChanged`; `orchestrator.ts` `installInWorktree` |
+| Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
+| Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
+| Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
 | Settings | `shared/src/domain.ts` (`AntiStuckSettings`, `DEFAULT_ANTI_STUCK`), `state-store.ts` (`antiStuckSchema`), `team-file.ts` |
 
 ## 8. Rollout
@@ -339,6 +379,7 @@ New e2e scripts with fake agents, in the style of `scripts/e2e/acceptance-check.
 | T10 | Two rounds without progress, then progress after narrowing | ladder steps 1 → progress → back to bottom; task finishes | no ladder |
 | T11 | `Question … impact: low` | task continues; assumption listed in the pull request | agent guesses silently |
 | T12 | Fake developer meets one more criterion each round (must not break) | finishes with no stop within budget | passes |
+| W1–W9 | `scripts/e2e/watchdog-check.ts`: same error 5 times; 30 minutes without change; silent with the sweep off; waiting for its own background command (not ended); out of turns; shadow; a blocked task tried again by the guard; a crashed daemon's agent ended on restart, a reused process number left alone | the run is ended as a round and the task finishes in a new session; nothing is ended that was only waiting | not covered |
 | T13 | `pnpm typecheck`, `pnpm lint`, `pnpm test`, existing `scripts/e2e/*` (must not break) | green | green |
 
 ## 10. Out of scope
@@ -359,4 +400,5 @@ Sandboxing what agents can reach (network, `.env`), uninstall clean-up, cost das
 - A running task never stops for a person: stalls and budget open a draft pull request, blockers wait and retry, questions become boxes on the pull request (decision of 2026-12-22, section 1). Intake is the only place a task stops for a person, and it now also checks the repository's `readyChecks`.
 - Collisions are detected from the diff after each round, not from the plan (5.13); a separate database per task is not built.
 - Acceptance commands are run by the verifier agent, not by the daemon, so only gates count as stable checks for snapshots (5.10).
-- `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks.
+- `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks. `scripts/e2e/watchdog-check.ts` covers the watchdog, the guard and restart safety (W1–W9), 10 checks.
+- The watchdog (5.14), the guard's own timer and restart safety were added after the first implementation, once it was clear that the judge never sees a run that does not end.

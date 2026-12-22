@@ -91,6 +91,22 @@ C14:
 
 The failures on `master` predate this change (the acceptance loop moved to the verifier agent; the scripts still expect the daemon to run acceptance commands). They are left as they are.
 
+## Addendum: a task that runs is not stopped (N1–N7)
+
+Asked: how is it guaranteed that a stuck agent does not leave its task stuck? It was not: the judge only sees a run once it ends, the sweep only ends silent runs, and a busy agent repeating the same failure could run for hours. Added (design doc, "Criteria: a task that runs is not stopped" and 5.14):
+
+- Watchdog inside a developer run (`run-watchdog.ts`): same failing call 5 times, 30 minutes without a change, 90 minutes of work, out of turns, out of the task's hours, silent 20 minutes. The run ends as a round without progress (`Run.watchdog`, `LedgerRound.stuckRun`), the task goes on in a new session that is told what the stuck run did. Waiting for a background command does not count.
+- Guard on its own one-minute timer (`orchestrator.ts` `guard`): runs the watchdog, ends silent runs and tries tasks whose `nextAttemptAt` has come, whether or not the sweep is on.
+- Restart safety: each run records its agent's `pid` and `spawnedAt`; a restarted daemon ends an agent the old one left running, checking the process's start time so a reused number is left alone (`process-tree.ts` `processStartedAt`).
+- Measuring N1: `shared/src/handover.ts` `personWaitOf` gives every wait for a person a code; `node scripts/handover-report.ts` counts them and fails on a code not allowed.
+- N7: `templates/github/agent-fleet-person-todos.yml`, a check that fails while a box under "Cần người làm" is unticked.
+
+Checks:
+- `pnpm typecheck`, `pnpm lint`: clean. `pnpm test`: 172 passed, 1 failed (the same `run-executor` test as on master). New: `run-watchdog.test.ts` (8), `handover.test.ts` (3).
+- `scripts/e2e/watchdog-check.ts`: 10/10 (W1 repeating, W1b snapshot of the half-written file, W2 no progress, W3 silent with the sweep off, W4 and W4b waiting for its own background command is not ended, W6 retry by the guard, W7 orphaned agent ended and a reused number left alone, W8 shadow, W9 out of turns).
+- `stuck-check.ts` 18/18, `rescue-check.ts` 21/21, `restart-resume-check.ts` and `sweep-check.ts` pass, `acceptance-check.ts` 33/41 and `recovery-check.ts` 20/25 as on master.
+- Not run on Windows: `processStartedAt` uses PowerShell `Get-Process` there.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

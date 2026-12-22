@@ -1,0 +1,399 @@
+// A developer stuck while its run is still going is ended and the task goes on with a new session;
+// a task waiting to be tried again is tried without the sweep; an agent a crashed daemon left
+// running is ended before its task goes on (docs/design/phase-3-finish-or-stop.md, N3 N4 N6).
+// Real git, fake agents and a clock the check moves forward. Run: node scripts/e2e/watchdog-check.ts
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import type { AgentProfile, AntiStuckSettings, Run, RunEvent, Task, Workflow } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
+import { RunOrchestrator, type OrchestratorDependencies } from "../../packages/daemon/src/orchestrator.ts";
+import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
+import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
+import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
+import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
+import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
+import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
+import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const WORK = join(tmpdir(), "agent-fleet-watchdog-check");
+const DEADLINE_MS = 120_000;
+const MINUTE = 60_000;
+process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const log = (...parts: unknown[]) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
+const results: boolean[] = [];
+const check = (name: string, passed: boolean, detail = "") => {
+  results.push(passed);
+  log(`${passed ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+rmSync(WORK, { recursive: true, force: true });
+mkdirSync(WORK, { recursive: true });
+
+function makeRepo(name: string): string {
+  const seed = join(WORK, `${name}-seed`);
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\n");
+  writeFileSync(join(seed, "gate.mjs"), `console.log("All checks passed");\n`);
+  git(seed, "add", "-A");
+  git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
+  return seed;
+}
+
+const repos = { app: makeRepo("app"), quiet: makeRepo("quiet") };
+const projects = Object.entries(repos).map(([name, repoPath], index) => ({ id: `p${index + 1}`, name, repoPath }));
+const agents: AgentProfile[] = [
+  { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: projects.map((project) => project.id), commandAllowlist: ["*"] },
+  { id: "reviewer", name: "Reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "supervisor", name: "Supervisor", role: "supervise", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+];
+const workflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] }];
+const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {}) => ({
+  projectId,
+  linkPaths: [],
+  setupCommands: [],
+  gates: ["node gate.mjs"],
+  reviewRounds: 20,
+  landing: "local" as const,
+  targetBranch: "main",
+  allowedTargetBranches: [],
+  mergeMethod: "squash" as const,
+  testAccounts: [],
+  antiStuck: { ...DEFAULT_ANTI_STUCK, ...antiStuck },
+});
+
+// The fake developers. Each title's first round gets stuck in its own way; later rounds finish.
+type Emit = (event: RunEvent) => void;
+interface Live {
+  emit: Emit;
+  finish: (text: string) => void;
+}
+const live = new Map<string, Live>();
+const devRounds = new Map<string, number>();
+const devTexts = new Map<string, string[]>();
+const failingCall = (emit: Emit, index: number) => {
+  emit({ kind: "tool-call", toolUseId: `c${index}`, toolName: "Bash", inputSummary: JSON.stringify({ command: "npm test" }) });
+  emit({ kind: "tool-result", toolUseId: `c${index}`, isError: true, summary: "Error: Cannot find module './feature'\n    at Module._resolveFilename" });
+};
+const stuckFirstRound: Record<string, (emit: Emit, worktree: string, finish: (text: string) => void, exit: (exit: ClaudeRunExit, result: RunEvent | null) => void) => void> = {
+  "Loops on one error": (emit, worktree) => {
+    writeFileSync(join(worktree, "feature.txt"), "half writ");
+    for (let index = 0; index < 6; index += 1) failingCall(emit, index);
+  },
+  "Busy doing nothing": (emit) => emit({ kind: "assistant-text", text: "Let me read the code again." }),
+  "Goes silent": () => undefined,
+  "Waits for its eval": (emit) => {
+    emit({ kind: "tool-call", toolUseId: "e1", toolName: "Bash", inputSummary: JSON.stringify({ command: "node eval.mjs", run_in_background: true }) });
+    emit({ kind: "tool-result", toolUseId: "e1", isError: false, summary: "Command running in background with ID: b1" });
+  },
+  "Runs out of turns": (_emit, _worktree, _finish, exit) => exit({ outcome: "exited", exitCode: 1, stderrTail: "" }, { kind: "result", subtype: "error_max_turns", isError: true, sessionId: "s", numTurns: 50, totalCostUsd: 0.5, resultText: "" }),
+  "Shadow loops": (emit, worktree, finish) => {
+    for (let index = 0; index < 6; index += 1) failingCall(emit, index);
+    writeFileSync(join(worktree, "feature.txt"), "done\n");
+    finish("Goal: met — done");
+  },
+};
+
+function instructionsOf(input: StartClaudeRunInput): string {
+  const index = input.args.indexOf("--append-system-prompt-file");
+  const file = index >= 0 ? input.args[index + 1] : undefined;
+  return `${input.prompt}\n${file && existsSync(file) ? readFileSync(file, "utf8") : ""}`;
+}
+
+function review(text: string, worktreeOf: (title: string) => string | null, title: string): void {
+  const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
+  const worktree = worktreeOf(title);
+  const isMet = Boolean(worktree && existsSync(join(worktree, "feature.txt")) && readFileSync(join(worktree, "feature.txt"), "utf8") === "done\n");
+  if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n### 1. c1\n\n**Kết quả:** ${isMet ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\nc1: ${isMet ? "ok" : "missing"}\n\`\`\`\n\n## Cần người làm\n- None\n\nSummary: ${isMet ? "Ổn" : "Chưa xong"}.\nVerdict: ${isMet ? "clear" : "blocking"}\n`);
+}
+
+let orchestrator: RunOrchestrator;
+const worktreeOfTitle = (title: string): string | null => {
+  const task = orchestrator.listTasks().find((candidate) => candidate.title === title);
+  const runId = task?.devRunIds.at(-1);
+  return runId ? (orchestrator.listRuns().find((run) => run.id === runId)?.worktreePath ?? null) : null;
+};
+
+function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
+  let resolveFinished: (exit: ClaudeRunExit) => void = () => undefined;
+  const finished = new Promise<ClaudeRunExit>((done) => {
+    resolveFinished = done;
+  });
+  let isDone = false;
+  const worktree = input.cwd;
+  const role = basename(worktree).split("-")[0] ?? "";
+  const exit = (result: ClaudeRunExit, event: RunEvent | null) => {
+    if (isDone) return;
+    isDone = true;
+    if (event) input.onEvent(event);
+    resolveFinished(result);
+  };
+  const finish = (text: string) => exit({ outcome: "exited", exitCode: 0, stderrTail: "" }, { kind: "result", subtype: "success", isError: false, sessionId: `s${basename(worktree)}`, numTurns: 1, totalCostUsd: 0.01, resultText: text });
+  setTimeout(() => {
+    mkdirSync(worktree, { recursive: true });
+    const text = instructionsOf(input);
+    const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
+    input.onEvent({ kind: "session-started", sessionId: `s${basename(worktree)}`, cwd: worktree, model: "fake" });
+    if (role === "supervise") return finish("Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear");
+    if (role === "review") {
+      review(text, worktreeOfTitle, title);
+      return finish("done");
+    }
+    if (role !== "dev") return finish("done");
+    if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: the criteria" });
+    const round = (devRounds.get(title) ?? 0) + 1;
+    devRounds.set(title, round);
+    const roundsPath = /What earlier rounds of this task did is in (\S+?rounds\.md)\./.exec(text)?.[1];
+    devTexts.set(title, [...(devTexts.get(title) ?? []), `${text}\n${roundsPath && existsSync(roundsPath) ? readFileSync(roundsPath, "utf8") : ""}`]);
+    if (title === "Blocked database") return finish("Tried.\nGoal: blocked — environment: `psql: could not connect to server: Connection refused` on port 5439");
+    const stuck = stuckFirstRound[title];
+    if (round === 1 && stuck) {
+      live.set(title, { emit: input.onEvent, finish });
+      stuck(input.onEvent, worktree, finish, exit);
+      return;
+    }
+    writeFileSync(join(worktree, "feature.txt"), "done\n");
+    finish("Goal: met — done");
+  }, 30);
+  return { pid: undefined, finished, stop: async () => exit({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }, null) };
+}
+
+let clockOffset = 0;
+const events = new Map<string, RunEvent[]>();
+const baseDeps = (load: OrchestratorDependencies["store"]["load"], extra: Partial<OrchestratorDependencies> = {}): OrchestratorDependencies => ({
+  store: { load, save: async () => undefined },
+  runLog: { append: (runId: string, event: RunEvent) => void events.set(runId, [...(events.get(runId) ?? []), event]), close: async () => undefined, read: async (runId: string) => events.get(runId) ?? [] },
+  git: { resolveRepoRoot: async (path: string) => path, readHeadCommit: async (path: string) => git(path, "rev-parse", "HEAD") },
+  startRun: fakeClaude,
+  computeWorktreeDiff,
+  deleteWorktree: deleteRunWorktree,
+  gather: systemGatherGit,
+  autoGather: false,
+  issueReader: { listLabeledIssues: async () => [] },
+  issuePollMinutes: 0,
+  prepareWorktree: prepareRunWorktree,
+  schedulerIntervalMs: 0,
+  // The sweep is off: the guard alone must end stuck runs and try waiting tasks again.
+  sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: join(WORK, "sweeps") },
+  guardIntervalMs: 0,
+  storage: {
+    sizes: async () => ({ dataDir: WORK, runLogBytes: 0, taskFileBytes: 0, sweepReportBytes: 0, sweepReportCount: 0, daemonLogBytes: 0 }),
+    removeRunFiles: async () => undefined,
+    removeTaskFiles: async () => undefined,
+    clearSweepReports: async () => 0,
+    clearDaemonLog: async () => undefined,
+  },
+  landingGit: systemLandingGit,
+  contextFiles: new RunContextWriter(join(WORK, "run-contexts")),
+  skills: { listSkills: async () => [] },
+  tasksRoot: join(WORK, "tasks"),
+  agent: { executable: "claude", allowedTools: ["Read"], maxTurns: null, maxBudgetUsd: null, model: null },
+  maxConcurrentRuns: 16,
+  notify: () => undefined,
+  reportError: (message, error) => log("reportError:", message, error instanceof Error ? error.message.slice(0, 200) : error),
+  now: () => new Date(Date.now() + clockOffset),
+  createId: (() => {
+    let counter = 0;
+    return () => `w${String(++counter).padStart(3, "0")}-0000-0000-0000-000000000000`;
+  })(),
+  summarizePlainly: async (failure) => `Tóm tắt: ${failure.title}`,
+  checkRetryDelaysMs: [100],
+  readyPollMs: 100,
+  ...extra,
+});
+
+orchestrator = await RunOrchestrator.create(
+  baseDeps(async () => ({
+    workspaces: [],
+    projects,
+    runs: [],
+    tasks: [],
+    agents,
+    workflows,
+    issueSources: [],
+    teamFile: null,
+    repositorySettings: [settings("p1"), settings("p2", { policy: "shadow" })],
+  })),
+);
+
+const byTitle = (title: string): Task => {
+  const task = orchestrator.listTasks().find((candidate) => candidate.title === title);
+  if (!task) throw new Error(`no task ${title}`);
+  return task;
+};
+const devRunsOf = (title: string): Run[] => byTitle(title).devRunIds.length === 0 ? [] : orchestrator.listRuns().filter((run) => run.taskId === byTitle(title).id && run.role === "dev");
+const isSettled = (task: Task) => ["done", "failed", "on-hold"].includes(task.stage) && !task.recovery;
+async function until(condition: () => boolean, label: string): Promise<boolean> {
+  const deadline = Date.now() + DEADLINE_MS;
+  while (Date.now() < deadline) {
+    orchestrator.pumpTasks();
+    if (condition()) return true;
+    await sleep(100);
+  }
+  log("deadline reached waiting for", label);
+  return false;
+}
+const base = { mode: { kind: "workflow" as const, workflowId: "dev-review" }, targetBranch: null, priority: "P2" as const, integrationBranch: null, parentId: null, hold: true, dependsOn: [], risk: "low" as const, goal: null, acceptance: [] };
+const create = (title: string, projectId = "p1") => orchestrator.createTask({ ...base, homeProjectId: projectId, title, description: `${title}.\n\nDone when:\n- c1\n\nManual checks when merging:\n- none` });
+const settle = (titles: string[]) => until(() => titles.map(byTitle).every(isSettled), titles.join(", "));
+
+// Phase A: stuck in ways that need no clock.
+const loops = await create("Loops on one error");
+const turns = await create("Runs out of turns");
+const shadow = await create("Shadow loops", "p2");
+await orchestrator.startTasks([loops.id, turns.id, shadow.id]);
+await settle(["Loops on one error", "Runs out of turns", "Shadow loops"]);
+
+const loopsTask = byTitle("Loops on one error");
+const loopsRuns = devRunsOf("Loops on one error");
+check(
+  "W1 a developer failing the same command the same way 5 times is ended while running; the round counts as one without progress and the task goes on with a new session that is told why",
+  loopsTask.stage === "done" && loopsRuns[0]?.watchdog?.kind === "repeating" && loopsRuns[0]?.status === "succeeded" && devRounds.get("Loops on one error") === 2 && (loopsTask.ledger[0]?.stuckRun ?? "").includes("npm test") && (devTexts.get("Loops on one error")?.[1] ?? "").includes("ended the last developer run while it was still running"),
+  `stage=${loopsTask.stage} watchdog=${JSON.stringify(loopsRuns[0]?.watchdog)} rounds=${devRounds.get("Loops on one error")} ledger=${loopsTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
+);
+check(
+  "W1b the half-written file the stuck run left is kept in that round's snapshot, and the next round finishes it",
+  Object.keys(loopsTask.ledger[0]?.snapshots ?? {}).length > 0 && loopsTask.stopKind === null,
+  `snapshots=${JSON.stringify(loopsTask.ledger[0]?.snapshots)}`,
+);
+const turnsTask = byTitle("Runs out of turns");
+check(
+  "W9 a run that uses all its turns is ended as stuck, not failed, and the task goes on",
+  turnsTask.stage === "done" && devRunsOf("Runs out of turns")[0]?.watchdog?.kind === "run-cap" && turnsTask.retryCount === 0,
+  `stage=${turnsTask.stage} watchdog=${JSON.stringify(devRunsOf("Runs out of turns")[0]?.watchdog)} retries=${turnsTask.retryCount}`,
+);
+const shadowNotes = existsSync(join(WORK, "tasks", shadow.id, "anti-stuck-shadow.md")) ? readFileSync(join(WORK, "tasks", shadow.id, "anti-stuck-shadow.md"), "utf8") : "";
+check(
+  "W8 in shadow mode the watchdog only writes what it would have done; the run is not ended",
+  byTitle("Shadow loops").stage === "done" && shadowNotes.includes("would end run") && !devRunsOf("Shadow loops")[0]?.watchdog,
+  `stage=${byTitle("Shadow loops").stage} notes=${shadowNotes.trim().split("\n").at(-1)}`,
+);
+
+// Phase B: stuck in ways only time shows. The clock jumps 31 minutes; the busy developer is still
+// talking, the silent one is not, and the one waiting for its eval is waiting for a background command.
+const busy = await create("Busy doing nothing");
+const silent = await create("Goes silent");
+const waits = await create("Waits for its eval");
+await orchestrator.startTasks([busy.id, silent.id, waits.id]);
+await until(() => ["Busy doing nothing", "Goes silent", "Waits for its eval"].every((title) => live.has(title)), "three stuck developers");
+await sleep(300);
+await orchestrator.runGuard();
+clockOffset += 31 * MINUTE;
+live.get("Busy doing nothing")?.emit({ kind: "assistant-text", text: "Reading the code once more." });
+await orchestrator.runGuard();
+const waitsRun = devRunsOf("Waits for its eval")[0];
+check(
+  "W4 a developer waiting for its own background command is not ended, however long the clock says",
+  waitsRun?.status === "running" && !waitsRun.watchdog,
+  `status=${waitsRun?.status} watchdog=${JSON.stringify(waitsRun?.watchdog)}`,
+);
+const evalWorktree = waitsRun?.worktreePath ?? "";
+writeFileSync(join(evalWorktree, "feature.txt"), "done\n");
+live.get("Waits for its eval")?.finish("Goal: met — done");
+await settle(["Busy doing nothing", "Goes silent", "Waits for its eval"]);
+const busyRun = devRunsOf("Busy doing nothing")[0];
+check(
+  "W2 a developer that keeps working 30 minutes without changing anything is ended, and the task finishes in a new session",
+  byTitle("Busy doing nothing").stage === "done" && busyRun?.watchdog?.kind === "no-progress" && devRounds.get("Busy doing nothing") === 2,
+  `stage=${byTitle("Busy doing nothing").stage} watchdog=${JSON.stringify(busyRun?.watchdog)}`,
+);
+const silentRun = devRunsOf("Goes silent")[0];
+check(
+  "W3 a silent developer is ended with the sweep turned off, and its task goes on instead of failing",
+  byTitle("Goes silent").stage === "done" && silentRun?.watchdog?.kind === "silent" && byTitle("Goes silent").retryCount === 0,
+  `stage=${byTitle("Goes silent").stage} watchdog=${JSON.stringify(silentRun?.watchdog)}`,
+);
+check("W4b the developer that waited finishes in its first round", byTitle("Waits for its eval").stage === "done" && devRounds.get("Waits for its eval") === 1, `stage=${byTitle("Waits for its eval").stage}`);
+
+// Phase C: a task waiting to be tried again is tried by the guard, with the sweep off.
+const blocked = await create("Blocked database");
+await orchestrator.startTasks([blocked.id]);
+await settle(["Blocked database"]);
+const waiting = byTitle("Blocked database");
+const nextAttempt = waiting.nextAttemptAt ? Date.parse(waiting.nextAttemptAt) : 0;
+await orchestrator.runGuard();
+const tooEarly = byTitle("Blocked database").stage === "failed";
+clockOffset += 16 * MINUTE;
+await orchestrator.runGuard();
+const retried = byTitle("Blocked database");
+check(
+  "W6 a blocked task records when it is tried next and the guard tries it then, with the sweep off",
+  waiting.stopKind === "blocked" && waiting.isRetryable && nextAttempt - (Date.now() + clockOffset - 16 * MINUTE) <= 16 * MINUTE && tooEarly && retried.retryCount === 1 && retried.stage !== "failed",
+  `stop=${waiting.stopKind} next=${waiting.nextAttemptAt} tooEarly=${tooEarly} after=${retried.stage} retries=${retried.retryCount}`,
+);
+
+// Phase D: a daemon crashed with an agent still running. The new daemon ends that agent before its
+// task goes on, and leaves alone a process that only has a recorded number.
+const orphan = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "ignore" });
+const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "ignore" });
+await sleep(500);
+const isAlive = (pid: number | undefined) => {
+  try {
+    process.kill(pid ?? -1, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const crashedRun = (id: string, pid: number | undefined, spawnedAt: string): Run => ({
+  id,
+  projectId: "p1",
+  prompt: "left running",
+  worktreeName: `dev-${id}`,
+  status: "running",
+  createdAt: spawnedAt,
+  startedAt: spawnedAt,
+  finishedAt: null,
+  sessionId: null,
+  worktreePath: null,
+  baseCommit: null,
+  totalCostUsd: null,
+  permissionDenialCount: 0,
+  failureReason: null,
+  lastActivity: null,
+  mergedInto: null,
+  mergeState: null,
+  mergeNote: null,
+  resolvesRunId: null,
+  taskId: null,
+  role: "dev",
+  agentId: "dev",
+  extraDirs: [],
+  instructions: null,
+  goalRounds: null,
+  goalOutcome: null,
+  goalFeedbackCount: 0,
+  goalFeedback: null,
+  pid: pid ?? null,
+  spawnedAt,
+});
+const restarted = await RunOrchestrator.create(
+  baseDeps(async () => ({
+    workspaces: [],
+    projects,
+    runs: [crashedRun("orphan", orphan.pid, new Date().toISOString()), crashedRun("reused", bystander.pid, new Date(Date.now() - 3 * 60 * MINUTE).toISOString())],
+    tasks: [],
+    agents,
+    workflows,
+    issueSources: [],
+    teamFile: null,
+    repositorySettings: [settings("p1")],
+  })),
+);
+await sleep(500);
+check(
+  "W7 after a crash the new daemon ends the agent the old one left running and marks its run interrupted, but not a process that only reuses a recorded number",
+  !isAlive(orphan.pid) && isAlive(bystander.pid) && restarted.listRuns().every((run) => run.status === "interrupted"),
+  `orphanAlive=${isAlive(orphan.pid)} bystanderAlive=${isAlive(bystander.pid)} runs=${restarted.listRuns().map((run) => run.status).join(",")}`,
+);
+bystander.kill();
+
+const failed = results.filter((passed) => !passed).length;
+log(`${results.length - failed}/${results.length} checks passed`);
+process.exit(failed > 0 ? 1 : 0);

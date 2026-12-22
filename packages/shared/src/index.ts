@@ -27,6 +27,8 @@ export type {
   SweepTaskNote,
   Task,
   AntiStuckSettings,
+  WatchdogSettings,
+  RunWatchdogKind,
   LedgerRound,
   ReadyCheck,
   StopKind,
@@ -50,7 +52,7 @@ export type {
   Workspace,
   WorkspaceRepo,
 } from "./domain.ts";
-export { DEFAULT_ANTI_STUCK, DEFAULT_EXCLUSIVE_PATHS } from "./domain.ts";
+export { DEFAULT_ANTI_STUCK, DEFAULT_EXCLUSIVE_PATHS, DEFAULT_WATCHDOG } from "./domain.ts";
 export type {
   AgentSetup,
   CreateTaskParams,
@@ -78,3 +80,4 @@ export type {
 export { buildDaemonPipePath, DAEMON_METHOD_NAMES, isDaemonMethodName } from "./protocol.ts";
 export type { RunEvent } from "./run-event.ts";
 export { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, sectionOf, PERSON_TODO_HEADING, proofGapOf, PROOF_SECTION_HEADING, USER_TEST_HEADING, userTestOf, withoutLocalImages, type CriterionProof, type CriterionResult } from "./acceptance-proof.ts";
+export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";

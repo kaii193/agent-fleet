@@ -49,6 +49,7 @@ function describeRound(round: LedgerRound): string[] {
     `- Not met: ${round.notMet.length > 0 ? round.notMet.join("; ") : "none"}`,
     `- Failing checks: ${round.failures.length > 0 ? round.failures.join(" ; ") : "none"}`,
     `- Files changed so far: ${files.join(" · ") || "none"}`,
+    ...(round.stuckRun ? [`- The watchdog ended the developer's run because it was stuck: ${round.stuckRun}. Do not repeat what it was doing.`] : []),
     ...(round.hasHandoff ? [] : ["- The developers left no hand-over note for this round."]),
   ];
 }

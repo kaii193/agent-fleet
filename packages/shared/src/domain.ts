@@ -138,6 +138,8 @@ export interface Task {
   ledger: LedgerRound[];
   diagnosesUsed: number;
   ladderStep: number;
+  // When a task waiting to be tried again on its own is tried; the guard checks it every minute.
+  nextAttemptAt?: string | null | undefined;
   stopKind: StopKind | null;
   questions: TaskQuestion[];
   claims: string[];
@@ -253,6 +255,8 @@ export interface LedgerRound {
   snapshots: Record<string, string>;
   hasHandoff: boolean;
   judgement: string;
+  // What the watchdog ended in this round's developer runs, if anything.
+  stuckRun?: string | null | undefined;
 }
 
 export interface TaskQuestion {
@@ -282,7 +286,25 @@ export interface AntiStuckSettings {
   // Run the acceptance commands on the target branch at intake. Off for repositories whose
   // acceptance commands are slow or costly (real model evals).
   probeAcceptance: boolean;
+  // Ends a developer run that is stuck while it is still running; the task goes on with a new
+  // session in its next round.
+  watchdog: WatchdogSettings;
 }
+
+export interface WatchdogSettings {
+  // The same call failing the same way this many times, with no progress in between.
+  repeatLimit: number;
+  // Minutes of work, not counting waits for background commands, with no change in the worktree.
+  noProgressMinutes: number;
+  // Minutes of work one run may use, not counting waits for background commands.
+  activeMinutes: number;
+  // Agent turns one run may take; null for no limit.
+  maxTurns: number | null;
+}
+
+export type RunWatchdogKind = "repeating" | "no-progress" | "run-cap" | "task-hours" | "silent";
+
+export const DEFAULT_WATCHDOG: WatchdogSettings = { repeatLimit: 5, noProgressMinutes: 30, activeMinutes: 90, maxTurns: null };
 
 export const DEFAULT_EXCLUSIVE_PATHS: readonly string[] = ["**/openapi.yaml", "**/openapi.yml", "**/ERD.md", "**/migrations/**", "**/prisma/schema.prisma", "**/alembic/versions/**"];
 
@@ -295,6 +317,7 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   installCommand: null,
   resumeSessions: false,
   probeAcceptance: true,
+  watchdog: { ...DEFAULT_WATCHDOG },
 };
 
 export interface TaskDecision {
@@ -382,6 +405,7 @@ export interface SweepStoppedRun {
   taskId: string | null;
   title: string;
   idleMinutes: number;
+  reason?: string;
 }
 
 export interface SweepPullRequest {
@@ -441,4 +465,9 @@ export interface Run {
   goalFeedback: string | null;
   model?: string | null | undefined;
   resumeSessionId?: string | null | undefined;
+  // Set when the watchdog ended the run because it was stuck while running.
+  watchdog?: { kind: RunWatchdogKind; detail: string } | null | undefined;
+  // The agent's process, so a restarted daemon can end one the old daemon left running.
+  pid?: number | null | undefined;
+  spawnedAt?: string | null | undefined;
 }

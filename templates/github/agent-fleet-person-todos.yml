@@ -1,0 +1,30 @@
+# Copy to .github/workflows/ in a repository Agent Fleet opens pull requests in, then make
+# "Agent Fleet: việc cần người" a required check in the branch protection of the target branch.
+# The check fails while the "## Cần người làm" section of a pull request Agent Fleet opened still
+# has an unticked box, such as "Task chưa xong" on a draft. Tick a box once it is done, or remove the
+# line if it no longer applies; the check runs again when the description changes.
+name: Agent Fleet
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+permissions: {}
+jobs:
+  person-todos:
+    name: "Agent Fleet: việc cần người"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every box under "Cần người làm" is ticked
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if ! printf '%s\n' "$BODY" | grep -q 'Opened by Agent Fleet'; then
+            echo "Not opened by Agent Fleet; nothing to check."
+            exit 0
+          fi
+          open=$(printf '%s\n' "$BODY" | tr -d '\r' | awk '/^## Cần người làm/{inside=1; next} /^## |^---$/{inside=0} inside && /^- \[ \]/' )
+          if [ -n "$open" ]; then
+            echo "Still to do by a person before merging:"
+            printf '%s\n' "$open"
+            exit 1
+          fi
+          echo "Every box under \"Cần người làm\" is ticked."

@@ -103,7 +103,7 @@ For each repository under `repositories`:
 | `landing`, `targetBranch`, `allowedTargetBranches`, `mergeMethod` | how work reaches the repository (`pr` for pull requests) |
 | `testAccounts` | `{ "who", "login", "password" }` with `.env` variable names, never values |
 | `pullRequestRules` | `title`, `branch`, `body` (patterns, `/…/i` for flags), `protectedPaths`, `changeRequestFile`, copied from the repository's CI |
-| `antiStuck` | `readyChecks` from the "Ready when" column of step 4 (`command`, `start`, `waitSeconds`), so a dead service stops a task before a developer runs; `installCommand` (for example `pnpm install`) for tasks that change dependencies; `budget` and `escalationModel` when the defaults (8 rounds, 6 hours, no other model) do not fit. See `docs/design/phase-3-finish-or-stop.md` |
+| `antiStuck` | `readyChecks` from the "Ready when" column of step 4 (`command`, `start`, `waitSeconds`), so a dead service stops a task before a developer runs; `installCommand` (for example `pnpm install`) for tasks that change dependencies; `budget` and `escalationModel` when the defaults (8 rounds, 6 hours, no other model) do not fit; `watchdog.noProgressMinutes` above 30 when a single step in this repository (a long build or eval run in the foreground) can take longer. See `docs/design/phase-3-finish-or-stop.md` |
 
 Agents: one `dev` agent per repository with `allowedCommands: ["*"]` and the repository's own skills; a supervisor with `af-write-requirement`; a planner with `af-planning`; a reviewer with `af-review-diff`. Give the reviewer (and the deep reviewer) a different `model` from the developers when more than one is available: a reviewer on the same model tends to share the developer's blind spots. Workspace: `sharedSkills: ["af-start-coding"]` and `context` pointing at the `AGENTS.md` from step 4.
 
@@ -118,7 +118,8 @@ Setup is done when an agent in a fresh worktree can do what a task will ask of i
 3. **Shared services are up.** Run each "Ready when" command from step 4.
 4. **Each service starts from a worktree.** For each repository, start it from a fresh worktree on a free port and hit its "Ready when" check.
 5. **The smoke flow works**, including signing in with each test account.
-6. **One real task per repository.** Create a small Quick task whose criteria need the app running (for example: "the health endpoint returns the version") with `af-fleet-task`. Follow it with `get_task` until it lands, then read the verifier's report: every criterion must have its own evidence.
+6. **Unfinished drafts cannot be merged.** For each repository that lands by pull request, offer to copy `templates/github/agent-fleet-person-todos.yml` from the agent-fleet repository into its `.github/workflows/`, and tell the person to make the check "Agent Fleet: việc cần người" required in the target branch's protection. Copy it only if they say yes; the branch protection is theirs to set.
+7. **One real task per repository.** Create a small Quick task whose criteria need the app running (for example: "the health endpoint returns the version") with `af-fleet-task`. Follow it with `get_task` until it lands, then read the verifier's report: every criterion must have its own evidence.
 
 ## 7. Report
 

@@ -56,6 +56,8 @@ import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktr
 import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
 import { fingerprintFailure } from "./progress.ts";
 import { restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
+import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
+import { killProcessTree, processStartedAt } from "./process-tree.ts";
 import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
@@ -120,6 +122,13 @@ export interface OrchestratorDependencies {
   // poll a service a "Ready when" start command is bringing up (phase 3).
   checkRetryDelaysMs?: readonly number[];
   readyPollMs?: number;
+  // How often the guard looks at running developers (watchdog, silent runs) and at tasks waiting to
+  // be tried again. It runs whether or not the sweep is on. 0 turns it off (tests drive it).
+  guardIntervalMs?: number;
+  // Restart safety: when the agent process a run recorded was started, to tell it from a process
+  // that only reuses its number; and how to end it.
+  processStartedAt?: (pid: number) => Promise<Date | null>;
+  killProcessTree?: (pid: number) => Promise<void>;
   writeFixTask?: FixTaskWriter;
   rescueTask?: RescueWriter;
   pullRequests?: PullRequestReviewSettings;
@@ -146,6 +155,9 @@ interface ActiveRun {
   stopReason: string | null;
   usageLimitResetAt: Date | null;
   isGoalRepeated?: boolean;
+  watchdog?: RunWatchdog | null;
+  watchdogTrip?: WatchdogTrip | null;
+  watchdogNoted?: Set<string>;
 }
 
 const MAX_QUIET_WAIT_MS = 60 * 60_000;
@@ -169,6 +181,9 @@ const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
+const DEFAULT_GUARD_INTERVAL_MS = 60_000;
+// A process started this close to when the run spawned its agent is that agent.
+const ORPHAN_START_TOLERANCE_MS = 2 * MS_PER_MINUTE;
 const STOP_SETTLE_ATTEMPTS = 20;
 const STOP_SETTLE_INTERVAL_MS = 250;
 
@@ -291,6 +306,9 @@ export class RunOrchestrator {
   private readonly projects: Project[];
   private readonly runs: Map<string, Run>;
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly guardStops: SweepStoppedRun[] = [];
+  private readonly guardRetries: SweepTaskNote[] = [];
+  private guardInFlight: Promise<void> | null = null;
   private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
@@ -611,6 +629,7 @@ export class RunOrchestrator {
         : {}),
     };
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
+    await orchestrator.endOrphanedAgents();
     await orchestrator.markActiveRunsInterrupted();
     orchestrator.taskCoordinator.markInterruptedTasks();
     await orchestrator.persist();
@@ -621,6 +640,8 @@ export class RunOrchestrator {
     if (deps.sweep.intervalMinutes > 0) {
       setInterval(() => orchestrator.runSweep().catch((error: unknown) => deps.reportError("The sweep failed", error)), deps.sweep.intervalMinutes * MS_PER_MINUTE).unref();
     }
+    const guardIntervalMs = deps.guardIntervalMs ?? DEFAULT_GUARD_INTERVAL_MS;
+    if (guardIntervalMs > 0) setInterval(() => orchestrator.runGuard().catch((error: unknown) => deps.reportError("The guard failed", error)), guardIntervalMs).unref();
     orchestrator.pumpTasks();
     if (orchestrator.pullRequestReviewer) {
       await orchestrator.pullRequestReviewer.load();
@@ -1439,9 +1460,9 @@ export class RunOrchestrator {
 
   private async sweep(): Promise<SweepReport> {
     const errors: string[] = [];
-    const stoppedRuns = await this.stopStuckRuns(errors);
+    const stoppedRuns = [...this.guardStops.splice(0), ...(await this.stopStuckRuns(errors))];
     const closedTasks = await this.closeFixTasksOfSettledPullRequests(errors);
-    const retriedTasks = [...closedTasks, ...(await this.taskCoordinator.retryFailedTasks())];
+    const retriedTasks = [...closedTasks, ...this.guardRetries.splice(0), ...(await this.taskCoordinator.retryFailedTasks())];
     const stalePullRequests = await this.findStalePullRequests(errors);
     const now = this.deps.now();
     const tasks = this.taskCoordinator.listTasks();
@@ -1469,7 +1490,8 @@ export class RunOrchestrator {
       const idleMinutes = Math.floor((now - active.lastEventAt) / MS_PER_MINUTE);
       const run = this.requireRun(runId);
       active.isStopRequested = true;
-      active.stopReason = `No activity for ${idleMinutes} minutes; stopped by the sweep`;
+      if (this.isWatchedRun(run) && this.antiStuckOf(run.projectId).policy === "enforce") active.watchdogTrip = { kind: "silent", detail: `the agent showed no activity for ${idleMinutes} minutes` };
+      else active.stopReason = `No activity for ${idleMinutes} minutes; stopped by the sweep`;
       try {
         await active.handle?.stop();
       } catch (error) {
@@ -1480,6 +1502,91 @@ export class RunOrchestrator {
       stopped.push({ runId, taskId: run.taskId, title, idleMinutes });
     }
     return stopped;
+  }
+
+  // Developer runs of a task are watched while they run; other runs (plan, review, diagnosis,
+  // workers) are short and judged by their own steps.
+  private isWatchedRun(run: Run): boolean {
+    return run.role === "dev" && Boolean(run.taskId) && !run.resolvesRunId;
+  }
+
+  private watchdogFor(run: Run): RunWatchdog | null {
+    if (!this.isWatchedRun(run)) return null;
+    const settings = this.antiStuckOf(run.projectId);
+    const task = run.taskId ? this.findTask(run.taskId) : undefined;
+    const hours = (task?.budget ?? settings.budget).hours;
+    const wallMinutes = task ? Math.max(5, Math.floor(hours * 60 - task.spent.activeMs / MS_PER_MINUTE)) : null;
+    return new RunWatchdog({ ...settings.watchdog, wallMinutes }, this.deps.now().getTime());
+  }
+
+  private tripWatchdog(runId: string, trip: WatchdogTrip): void {
+    const active = this.activeRuns.get(runId);
+    if (!active?.handle || active.isStopRequested) return;
+    const run = this.requireRun(runId);
+    if (this.antiStuckOf(run.projectId).policy !== "enforce") {
+      active.watchdogNoted ??= new Set();
+      if (active.watchdogNoted.has(trip.kind) || !run.taskId) return;
+      active.watchdogNoted.add(trip.kind);
+      this.taskCoordinator.noteWatchdog(run.taskId, `would end run ${shortId(runId)} (${trip.kind}): ${trip.detail}`).catch((error: unknown) => this.deps.reportError(`Noting the watchdog of run ${runId}`, error));
+      return;
+    }
+    active.isStopRequested = true;
+    active.watchdogTrip = trip;
+    const title = this.taskCoordinator.listTasks().find((task) => task.id === run.taskId)?.title ?? summarizeForCommit(run.prompt);
+    this.guardStops.push({ runId, taskId: run.taskId, title, idleMinutes: 0, reason: `ended by the watchdog (${trip.kind}): ${trip.detail}` });
+    this.updateRun(runId, { lastActivity: `Ending: ${trip.detail}` });
+    active.handle.stop().catch((error: unknown) => this.deps.reportError(`Stopping run ${runId} for the watchdog`, error));
+  }
+
+  // The guard runs on its own timer, whether or not the sweep is on: a stuck developer is ended and
+  // a task waiting to be tried again is tried, without anyone pressing anything.
+  runGuard(): Promise<void> {
+    this.guardInFlight ??= this.guard().finally(() => {
+      this.guardInFlight = null;
+    });
+    return this.guardInFlight;
+  }
+
+  private async guard(): Promise<void> {
+    const errors: string[] = [];
+    this.guardStops.push(...(await this.stopStuckRuns(errors)));
+    for (const error of errors) this.deps.reportError(error, new Error("guard"));
+    const now = this.deps.now().getTime();
+    for (const [runId, active] of this.activeRuns) {
+      if (!active.watchdog || !active.handle || active.isStopRequested) continue;
+      const run = this.runs.get(runId);
+      if (!run?.baseCommit) continue;
+      const worktree = run.worktreePath ?? runWorktreePath(this.requireProject(run.projectId).repoPath, run.worktreeName);
+      try {
+        active.watchdog.observeWorktree(hashText(await this.deps.computeWorktreeDiff(worktree, run.baseCommit)));
+      } catch {
+        // A worktree being written to may fail to read; the next tick reads it again.
+      }
+      const trip = active.watchdog.tick(now, now < active.quietUntil);
+      if (trip) this.tripWatchdog(runId, trip);
+    }
+    this.guardRetries.push(...(await this.taskCoordinator.retryFailedTasks()));
+    this.pumpTasks();
+  }
+
+  // A daemon that crashed may leave its agents running. Each one is ended before its task is put
+  // back in the queue, so a task never has two developers writing to the same worktree. A process
+  // that only reuses the number (started at another time) is left alone.
+  private async endOrphanedAgents(): Promise<void> {
+    const startedAtOf = this.deps.processStartedAt ?? processStartedAt;
+    const kill = this.deps.killProcessTree ?? killProcessTree;
+    for (const run of this.listRuns()) {
+      if (run.status !== "running" || !run.pid || !run.spawnedAt) continue;
+      const startedAt = await startedAtOf(run.pid).catch(() => null);
+      if (!startedAt || Math.abs(startedAt.getTime() - Date.parse(run.spawnedAt)) > ORPHAN_START_TOLERANCE_MS) continue;
+      try {
+        await kill(run.pid);
+        this.updateRun(run.id, { lastActivity: `Ended the agent (process ${run.pid}) the previous daemon left running` });
+        this.guardStops.push({ runId: run.id, taskId: run.taskId, title: this.findTask(run.taskId)?.title ?? summarizeForCommit(run.prompt), idleMinutes: 0, reason: `the previous daemon left its agent (process ${run.pid}) running; ended it before the task went on` });
+      } catch (error) {
+        this.deps.reportError(`Could not end process ${run.pid} the previous daemon left running for run ${run.id}`, error);
+      }
+    }
   }
 
   private async findStalePullRequests(errors: string[]): Promise<SweepPullRequest[]> {
@@ -1963,7 +2070,7 @@ export class RunOrchestrator {
       deniedTools: bashRules.denied,
       addDirs: run.extraDirs,
       claudeMdExcludes: [...(workspace?.claudeMdExcludes ?? []), join(project.repoPath, "CLAUDE.md"), join(project.repoPath, ".claude", "CLAUDE.md")],
-      maxTurns: agent.maxTurns,
+      maxTurns: this.isWatchedRun(run) ? (this.antiStuckOf(project.id).watchdog.maxTurns ?? agent.maxTurns) : agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
       ...(model ? { model } : {}),
       ...(run.resumeSessionId ? { resumeSessionId: run.resumeSessionId } : {}),
@@ -1977,6 +2084,11 @@ export class RunOrchestrator {
       env: run.goalRounds === null ? { ...UTF8_ENV } : { ...UTF8_ENV, [GOAL_ROUND_CAP_ENV]: String(run.goalRounds) },
       onEvent: (event) => this.recordEvent(runId, event),
     });
+    active.watchdog = this.watchdogFor(this.requireRun(runId));
+    if (active.handle.pid !== undefined) {
+      this.updateRun(runId, { pid: active.handle.pid, spawnedAt: this.deps.now().toISOString() });
+      await this.persist();
+    }
 
     await this.finishRun(runId, await active.handle.finished);
   }
@@ -1998,6 +2110,8 @@ export class RunOrchestrator {
       activeRun.lastEventAt = now;
       const quietWaitMs = quietWaitMsOf(event);
       if (quietWaitMs > 0) activeRun.quietUntil = Math.max(activeRun.quietUntil, now + quietWaitMs);
+      const trip = activeRun.watchdog?.observe(event);
+      if (trip) this.tripWatchdog(runId, trip);
     }
     this.deps.notify({ notification: "run-event", runId, event });
 
@@ -2055,6 +2169,20 @@ export class RunOrchestrator {
 
     const limitResetAt = active.usageLimitResetAt;
     if (limitResetAt) this.pauseForUsageLimit(limitResetAt);
+    const run = this.requireRun(runId);
+    if (!limitResetAt && !active.watchdogTrip && active.reportedResult?.subtype === "error_max_turns" && this.isWatchedRun(run) && this.antiStuckOf(run.projectId).policy === "enforce") {
+      active.watchdogTrip = { kind: "run-cap", detail: `the run used all ${this.antiStuckOf(run.projectId).watchdog.maxTurns ?? this.deps.agent.maxTurns ?? "its"} turns one run may take` };
+    }
+    const trip = limitResetAt ? null : (active.watchdogTrip ?? null);
+    if (trip) {
+      // A stuck developer is not a failed task: the run ends as a round without progress and the
+      // task goes on, judged and laddered like any other round, with a new session.
+      this.updateRun(runId, { status: "succeeded", failureReason: null, watchdog: trip, lastActivity: `Ended by the watchdog: ${trip.detail}`, finishedAt: this.deps.now().toISOString() });
+      await this.persist();
+      this.startQueuedRuns();
+      this.continueGathering(runId);
+      return;
+    }
     const outcome = limitResetAt
       ? { status: "failed" as const, failureReason: `Claude usage limit reached; agents wait until ${limitResetAt.toLocaleTimeString()}` }
       : active.stopReason

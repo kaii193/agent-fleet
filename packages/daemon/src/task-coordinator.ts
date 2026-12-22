@@ -1880,6 +1880,15 @@ export class TaskCoordinator {
     return null;
   }
 
+  private retryTime(): string {
+    return new Date(this.host.now().getTime() + RETRY_DELAY_MS).toISOString();
+  }
+
+  // The watchdog of a repository in shadow mode only writes down what it would have done.
+  async noteWatchdog(taskId: string, line: string): Promise<void> {
+    await this.noteShadow(taskId, line);
+  }
+
   private async noteShadow(taskId: string, line: string): Promise<void> {
     await appendFile(join(this.taskDirectory(taskId), SHADOW_FILE), `- ${this.host.now().toISOString()} ${line}\n`, "utf8").catch((error: unknown) => this.host.reportError(`Could not write the shadow note of task ${taskId}`, error));
   }
@@ -1956,7 +1965,7 @@ export class TaskCoordinator {
   // Resuming the developer's own session keeps its reasoning, but only while it makes progress: a
   // stuck session would keep its wrong idea, so those rounds start fresh from rounds.md.
   private resumableSession(task: Task, previous: Run): string | null {
-    if (!this.antiStuckOf(task).resumeSessions || task.ladderStep !== 0 || !previous.sessionId) return null;
+    if (!this.antiStuckOf(task).resumeSessions || task.ladderStep !== 0 || !previous.sessionId || previous.watchdog) return null;
     return task.ledger.at(-1)?.judgement.startsWith("progress") ? previous.sessionId : null;
   }
 
@@ -2001,12 +2010,21 @@ export class TaskCoordinator {
       snapshots: task.pendingSnapshots,
       hasHandoff: hasHandoffFor(handoff, task.spent.rounds),
       judgement: "",
+      stuckRun: this.stuckRunOf(task),
     };
     const earlier = task.ledger.at(-1)?.round === entry.round ? task.ledger.slice(0, -1) : task.ledger;
     const judgement = judgeProgress([...earlier, entry]);
     const judged = { ...entry, judgement: `${judgement.kind}${judgement.streak > 0 ? ` (${judgement.streak} round(s) without progress)` : ""}: ${judgement.reason}` };
     this.update(taskId, { ledger: [...earlier, judged], pendingSnapshots: {} });
     return judgement;
+  }
+
+  private stuckRunOf(task: Task): string | null {
+    const lines = task.devRunIds.flatMap((runId) => {
+      const run = this.host.requireRun(runId);
+      return run.watchdog ? [`${this.host.requireProject(run.projectId).name}: ${run.watchdog.detail}`] : [];
+    });
+    return lines.length > 0 ? lines.join("; ") : null;
   }
 
   private longestFailing(task: Task): string | null {
@@ -2021,6 +2039,8 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const isEnforcing = this.isEnforcing(task);
     const notes: string[] = [];
+    const stuck = task.ledger.at(-1)?.stuckRun;
+    if (stuck) notes.push(`Agent Fleet ended the last developer run while it was still running, because it was stuck: ${stuck}. This round starts a new session: read ${ROUNDS_FILE} and do something different.`);
     const regressed = regressedChecks(task.ledger);
     const best = regressed.length > 0 ? bestRoundOf(task.ledger.slice(0, -1)) : null;
     if (best && isEnforcing) {
@@ -2088,7 +2108,7 @@ export class TaskCoordinator {
     const canWait = task.retryCount < WAIT_RETRIES;
     await this.stopEarly(taskId, kind, reason, failureKind, !canWait);
     if (!canWait) return;
-    this.update(taskId, { isRetryable: true, failureSummary: `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} Agent Fleet tự thử lại sau 15 phút (lần ${task.retryCount + 1}/${WAIT_RETRIES}).` });
+    this.update(taskId, { isRetryable: true, nextAttemptAt: this.retryTime(), failureSummary: `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} Agent Fleet tự thử lại sau 15 phút (lần ${task.retryCount + 1}/${WAIT_RETRIES}).` });
   }
 
   // A dead service is found before any agent runs, while the person who handed the task over is
@@ -2236,7 +2256,7 @@ export class TaskCoordinator {
         ? "\nRetried once more in 15 minutes in case the diagnosis was wrong."
         : ""
       : `\nStopped after ${retryLimit} automatic ${retryLimit === 1 ? "retry" : "retries"}; the Task Rescue Worker decides what happens next.`;
-    this.update(taskId, { stage: "failed", checkRunId: null, failureReason: `${reason}${ending}`, isRetryable: canRetry, recovery: null, failureKind: kind, needsPerson: null });
+    this.update(taskId, { stage: "failed", checkRunId: null, failureReason: `${reason}${ending}`, isRetryable: canRetry, recovery: null, failureKind: kind, needsPerson: null, nextAttemptAt: canRetry ? this.retryTime() : null });
   }
 
   private async resumeCurrentStep(taskId: string): Promise<void> {
@@ -2313,12 +2333,12 @@ export class TaskCoordinator {
   async retryFailedTasks(): Promise<SweepTaskNote[]> {
     const retried = this.listTasks()
       .filter((task) => task.isRetryable && task.retryCount < (task.stopKind && WAIT_KINDS.has(task.stopKind) ? WAIT_RETRIES : MAX_AUTOMATIC_RETRIES) && task.stage === "failed")
-      .filter((task) => this.host.now().getTime() - Date.parse(task.updatedAt) >= RETRY_DELAY_MS)
+      .filter((task) => this.host.now().getTime() >= (task.nextAttemptAt ? Date.parse(task.nextAttemptAt) : Date.parse(task.updatedAt) + RETRY_DELAY_MS))
       .map((task) => {
         const attempt = task.retryCount + 1;
         const restingStage = task.isHeld ? "on-hold" : "backlog";
-        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null, needsPerson: null, stopKind: null });
-        else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt });
+        if (task.steps.length > 0) this.update(task.id, { stage: restingStage, retryCount: attempt, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, diagnosisCount: 0, recovery: null, failureKind: null, needsPerson: null, stopKind: null, nextAttemptAt: null });
+        else this.update(task.id, { ...FRESH_PROGRESS, stage: restingStage, retryCount: attempt, nextAttemptAt: null });
         return { taskId: task.id, title: task.title, note: `Retry ${attempt} of ${MAX_AUTOMATIC_RETRIES} after: ${task.failureReason ?? task.readinessNote ?? "a transient failure"}` };
       });
     if (retried.length > 0) await this.host.persist();

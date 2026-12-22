@@ -379,6 +379,16 @@ Waiting for the supervisor after creating a task, then reading a `stop.md`, puts
 
 Acceptance is QC's, on its own output, and needs proof: for each criterion QC runs its Proof, saves the raw output it got (`qc/<n>-<name>.json`, `.txt` or `.png`), names it on a `**Tệp:**` line and quotes only that file. A criterion QC passes with no such file counts as not met (`antiStuck.requireProofFiles`, on by default). Agent Fleet does not judge the content itself: it reruns QC's command (5.16) and checks the file is there. The pull request lists each criterion with how it was checked and its files (`## Agent Fleet tự kiểm lại`).
 
+### 5.19 Less waste per round, and a code review before the pull request
+
+- **QC is skipped when Agent Fleet's own checks failed.** A round whose gates or acceptance commands fail is not done whatever QC finds, so QC does not run; the developer gets a short report pointing at the failing output (`skipQc`), and the round keeps the criteria met so far in the ledger.
+- **QC tests again only what may have changed.** A criterion met last round with a proof command Agent Fleet reran is rerun now; if it still passes, QC does not test it again and its last section is kept in the report (`carriedCriteria`, `mergeCarried`). When every criterion is met and some were kept, QC tests everything once more, in full, before the task is done (`qcFinalPass`).
+- **A command runs once per round.** A proof command that is also a gate or an acceptance command Agent Fleet already ran this round is not run again (`checkProofs`).
+- **A code review runs once QC passed**, before the pull request (`startCodeReview`, `finishCodeReview`; `antiStuck.codeReview`, `codeReviewModel` for a model other than the developer's). It blocks only on bugs, security, contracts between repositories and quotable repository rules. A blocking review sends the work back for a round; after two, the work lands with the findings as a box for the person.
+- **One page per task**: the app's first tab, `summary.md`, written from the task's state: where it stands, what it used, each criterion and how it was checked, what is left for the person, and where the details are.
+
+Settings to review after the shadow week, and drop if nobody needs to change them: `watchdog.repeatLimit`, `watchdog.activeMinutes`, `watchdog.maxTurns`, `resumeSessions`, `rerunAcceptance`, `requireProofFiles`, `codeReviewModel`, `probeAcceptance`, `exclusivePaths`, `installCommand`.
+
 ## 6. Data and settings changes
 
 - `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Task.nextAttemptAt`, `LedgerRound.stuckRun`. `Run`: `model`, `resumeSessionId`, `watchdog`, `pid`, `spawnedAt`.
@@ -423,6 +433,7 @@ Acceptance is QC's, on its own output, and needs proof: for each criterion QC ru
 | Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
 | Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
 | Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
+| Less waste, code review, summary (5.19) | `task-coordinator.ts` `skipQc`, `carriedCriteria`, `mergeCarried`, `checkProofs`, `startCodeReview`, `finishCodeReview`, `summaryOf`; app `TaskDocumentTabs.tsx` |
 | Intake in the chat, proof files (5.18) | `mcp/src/tools.ts` `check_task`, `create_task` `checked`; `orchestrator.ts` `checkTask`, `probeOnTarget`, `requiresIssue`; `task-coordinator.ts` `checkDraft`, `finishPreCheckedIntake`, `checkProofs`; `handover-gate.ts` `planProofs`, `criteriaWithoutProof`; `acceptance-proof.ts` (files) |
 | Task problems at intake (5.17) | `task-scheduler.ts` `readReadinessVerdict` (`Spec:`, `Proof n:`); `task-coordinator.ts` `startReadinessCheck`, `judgeProofPlan`, `describeProofPlan`, `updateTask`; `orchestrator.ts` `probeAcceptance`; `task-sweep.ts` `taskOutcomesOf` |
 | What done means (5.16) | `task-coordinator.ts` `checkProofs`, `suspectChangesIn`, `isProven`, `changedByPerson`; `orchestrator.ts` `verifyTask`, `restoreYardsticks`, `runInHomeWorktree`; `suspect-changes.ts`; `task-sweep.ts` `taskOutcomesOf`; `task-landing.ts` `pullRequestHead` |

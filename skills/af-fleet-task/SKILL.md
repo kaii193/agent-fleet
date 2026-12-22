@@ -77,6 +77,20 @@ Name the task's type first. The type sets which "Done when" lines are required a
 | docs, skill, BRD | required content present; format valid | the repository's validator plus a content check | fail / pass |
 | spike (requirement still unclear) | the questions answered; a recommendation | a report; no code is merged | — |
 
+#### Proof templates
+
+Write each "Done when" line as `<behaviour> — Proof: <how> → <what it must show>`, and plan its command (for `check_task`) from the same template. Fill the angle brackets; keep the rest.
+
+| Type | Line template | Planned command |
+|---|---|---|
+| feature-api | `<who> calls <METHOD /path> with <case> and gets <status> with <field = value> — Proof: curl <METHOD /path> as <account> → status <n>, body has <field = value>` | a script under the task's folder that starts nothing by hand, calls the endpoint and exits 1 unless status and field match |
+| feature-ui | `<who> on <screen>, <state>, sees <text or element> — Proof: screenshot of <screen> in <state>, plus a Playwright check → the page shows <text>` | the repository's Playwright test for that screen, asserting the text; `(kiểm tay)` only for how it looks |
+| llm-behavior | `asking <input> gives <expected answer or block> — Proof: eval <file or cases> on the real model, <n> runs → at least <threshold>` | the eval command with its threshold, exiting 1 below it |
+| bugfix | `<the steps of the report> no longer <wrong result>; it <right result> — Proof: script reproducing the report → prints <right result>` | that script, exiting 1 while the bug is there |
+| feature-cli | `running <command> <args> <does what> — Proof: run it with <flags> in a temp folder → prints <line>, leaves <file>` | a script that runs it non-interactively and checks the output and the files |
+| data | `<migration> applies and running it again changes nothing — Proof: run it twice on the test database → <query> returns <n>` | a script that runs it twice and checks the query |
+| refactor, maintenance | `<structural goal or CI step> — Proof: <command> → <its summary line>` | that command |
+
 "On today's code" is what each line's proof must show before the change. A proof of new behaviour that already passes on today's code measures nothing. A proof that errors (unknown flag, missing service, import error) is broken, not failing. Use a **spike** when the end state cannot yet be written as behaviour: its report becomes the next, real task, instead of a developer guessing the requirement while coding.
 
 ## 4. Write the task

@@ -12,6 +12,8 @@ export interface TaskDocument {
 }
 
 export interface TaskDocuments {
+  // One page with where the task stands, written by Agent Fleet from its state.
+  summary?: TaskDocument | null;
   plan: TaskDocument | null;
   review: TaskDocument | null;
   diagnosis: TaskDocument | null;

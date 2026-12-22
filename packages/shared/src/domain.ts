@@ -133,6 +133,14 @@ export interface Task {
   proofPlan?: PlannedProof[] | undefined;
   // Settled in the chat where the task was written (check_task); intake then skips the supervisor.
   preChecked?: { commitTitle: string | null; proofs: (string | null)[]; checkedAt: string } | null | undefined;
+  // Criteria QC did not test again this round, because Agent Fleet reran their last proof and it
+  // still passed; a last full QC pass runs before the task is done.
+  qcCarried?: string[] | undefined;
+  qcFinalPass?: boolean | undefined;
+  // The code review that runs once QC passed, before the pull request.
+  codeReviewRunId?: string | null | undefined;
+  codeReviewed?: boolean | undefined;
+  codeReviewBlocks?: number | undefined;
   // A problem with the task itself found only after it was handed over: intake should have caught it.
   specEscape?: { at: string; reason: string } | null | undefined;
   isChecking?: boolean;
@@ -311,6 +319,10 @@ export interface AntiStuckSettings {
   // Each criterion QC passes must name a file of its own output (a response, a screenshot, a
   // script's output) in the task's qc folder, or it counts as not met.
   requireProofFiles: boolean;
+  // Once QC passed every criterion, one code review of the diff before the pull request, on
+  // codeReviewModel when set (a model other than the developer's).
+  codeReview: boolean;
+  codeReviewModel: string | null;
   // Agent Fleet runs the task's acceptance commands itself after each round, as it does the gates,
   // instead of trusting the verifier's report of them. Off for acceptance commands too slow or
   // costly to run twice (a long eval).
@@ -350,6 +362,8 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   handoverGate: true,
   rerunAcceptance: true,
   requireProofFiles: true,
+  codeReview: true,
+  codeReviewModel: null,
 };
 
 export interface TaskDecision {

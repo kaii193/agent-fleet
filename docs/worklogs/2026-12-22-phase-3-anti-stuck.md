@@ -137,6 +137,12 @@ The person had to wait for the supervisor after creating a task, then come back 
 
 Checks: unit 192 passed, 1 failed (the same); `watchdog-check` 29/29 (G13 check_task, G14 created with `checked` skips the supervisor); `stuck-check` 27/27 (O7 Đạt without a file is not met); acceptance 36/41 and recovery 20/25 as before; rescue, restart-resume, sweep, pr-review pass.
 
+## Addendum: less waste per round, code review, one page per task
+
+From the review of the whole flow (design 5.19): QC is skipped in a round whose own checks failed; QC tests again only criteria whose proof no longer reruns cleanly, with a full last pass; a proof that is a gate or acceptance command already run is not run again; a code review (another model when set) runs once QC passed, before the pull request, and blocks only on real bugs, security, contracts and quotable rules; the app opens each task on a summary page. Proof templates per task type are in `af-fleet-task`. Dropping settings waits for the shadow week; the candidates are listed in 5.19. The flow picture shows the code review and QC alone in acceptance.
+
+Checks: unit 192 passed, 1 failed (the same); `stuck-check` 31/31 (P1 carry and final pass, P2 QC skipped on a failing gate, P3 code review sends back once, P4 summary page); `watchdog-check` 29/29; the other e2e scripts as before.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

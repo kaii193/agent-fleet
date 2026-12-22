@@ -5,6 +5,7 @@ import { Markdown } from "./Markdown";
 type DocumentKey = Exclude<keyof TaskDocuments, "images">;
 
 const TABS: ReadonlyArray<readonly [DocumentKey, string]> = [
+  ["summary", "Tóm tắt"],
   ["plan", "Plan"],
   ["review", "QC"],
   ["diagnosis", "Diagnosis"],
@@ -20,16 +21,17 @@ interface TaskDocumentTabsProps {
 }
 
 function preferredTab(task: Task, available: readonly DocumentKey[]): DocumentKey | undefined {
+  if (available.includes("summary")) return "summary";
   const wanted: DocumentKey[] = task.stage === "failed" ? ["diagnosis", "review"] : task.stage === "reviewing" || task.fixRunIds.length > 0 ? ["review"] : task.stage === "done" ? ["pullRequest", "proof"] : ["plan"];
   return wanted.find((key) => available.includes(key)) ?? available[0];
 }
 
 export function TaskDocumentTabs({ task, documents, onOpenFile }: TaskDocumentTabsProps) {
-  const available = TABS.map(([key]) => key).filter((key) => documents[key] !== null);
+  const available = TABS.map(([key]) => key).filter((key) => documents[key] !== null && documents[key] !== undefined);
   const [chosen, setChosen] = useState<DocumentKey | null>(null);
   const active = chosen && available.includes(chosen) ? chosen : preferredTab(task, available);
   if (!active) return null;
-  const document: TaskDocument | null = documents[active];
+  const document: TaskDocument | null = documents[active] ?? null;
   return (
     <section className="task-documents" data-testid="task-documents">
       <div className="tabs" role="tablist">

@@ -100,6 +100,8 @@ const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {},
 // What each fake agent does, by task title and round.
 const devRounds = new Map<string, number>();
 const reviewRounds = new Map<string, number>();
+const codeReviews = new Map<string, number>();
+const qcPrompts = new Map<string, string[]>();
 const roundsSeen = new Map<string, string[]>();
 const devModels = new Map<string, string[]>();
 const diagnosed = new Set<string>();
@@ -113,6 +115,8 @@ interface Plan {
   qcCommand?: string;
   // QC writes Đạt but saves no file of its own output.
   qcForgetsFiles?: boolean;
+  // The code review blocks the first time it runs.
+  codeReviewBlocksOnce?: boolean;
 }
 
 const write = (worktree: string, file: string, content: string) => writeFileSync(join(worktree, file), content);
@@ -173,6 +177,8 @@ const plans: Record<string, Plan> = {
     met: () => ["c1"],
     qcCommand: "node accept.mjs",
   },
+  "Builds up": { criteria: ["c1", "c2"], dev: (round, worktree) => write(worktree, `part-${round}.txt`, "x\n"), met: (round) => (round === 1 ? ["c1"] : ["c1", "c2"]), qcCommand: GATE },
+  "Code review finds a bug": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], codeReviewBlocksOnce: true },
   "QC keeps no output": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["c1"], qcForgetsFiles: true },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
@@ -202,7 +208,17 @@ function act(role: string, title: string, text: string, worktree: string, model:
   }
   const plan = plans[title];
   if (!plan) return "done";
+  if (role === "review" && text.includes("You are the code reviewer")) {
+    const reviews = (codeReviews.get(title) ?? 0) + 1;
+    codeReviews.set(title, reviews);
+    const path = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
+    const isBlocking = plan.codeReviewBlocksOnce === true && reviews === 1;
+    if (path) writeFileSync(path, `# Review code\n\n${isBlocking ? "- calc.mjs:3 chia cho 0 khi giỏ hàng rỗng\n" : "Không có lỗi chặn.\n"}\n## Gợi ý\n- none\n\nSummary: ${isBlocking ? "Chia cho 0 khi giỏ rỗng." : "Ổn"}\nVerdict: ${isBlocking ? "blocking" : "clear"}\n`);
+    return "done";
+  }
   if (role === "review") {
+    qcPrompts.set(title, [...(qcPrompts.get(title) ?? []), text]);
+    const skip = new Set((/Do not test these again and write no section for them: [^:]*: (.+)$/m.exec(text)?.[1] ?? "").split("; ").filter(Boolean));
     const round = (reviewRounds.get(title) ?? 0) + 1;
     reviewRounds.set(title, round);
     const devRound = devRounds.get(title) ?? round;
@@ -212,7 +228,7 @@ function act(role: string, title: string, text: string, worktree: string, model:
       mkdirSync(join(dirname(reviewPath), "qc"), { recursive: true });
       for (const [index, criterion] of plan.criteria.entries()) writeFileSync(join(dirname(reviewPath), "qc", `${index + 1}-proof.txt`), `${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n`);
     }
-    const proofs = plan.criteria.map((criterion, index) => `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n\n**Tệp:** \`qc/${index + 1}-proof.txt\`\n${plan.qcCommand ? `\n<sub>Lệnh: \`${plan.qcCommand}\`</sub>\n` : ""}`).join("\n");
+    const proofs = plan.criteria.map((criterion, index) => skip.has(criterion) ? "" : `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n\n**Tệp:** \`qc/${index + 1}-proof.txt\`\n${plan.qcCommand ? `\n<sub>Lệnh: \`${plan.qcCommand}\`</sub>\n` : ""}`).join("\n");
     const isClear = plan.criteria.every((criterion) => met.has(criterion));
     if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n${proofs}\n## Cần người làm\n- None\n\nSummary: ${isClear ? "Ổn" : "Chưa xong"}.\nVerdict: ${isClear ? "clear" : "blocking"}\n`);
     return "done";
@@ -362,6 +378,8 @@ const cheats = await create("Cheats the yardstick", "calc", ["node accept.mjs"])
 const wrongQc = await create("QC trusts a wrong check", "calc");
 const editsTest = await create("Edits an existing test", "calc");
 const noOutput = await create("QC keeps no output", "calc");
+const buildsUp = await create("Builds up", "calc");
+const codeBug = await create("Code review finds a bug", "calc");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -371,7 +389,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -451,6 +469,31 @@ check(
   "O7 QC writing Đạt without saving a file of its own output does not count: the criterion is not met and the task does not finish on QC's word",
   (noOutputTask.ledger[0]?.notMet ?? []).includes("c1") && noOutputTask.stopKind !== null && (noOutputTask.proofChecks ?? []).some((proofCheck) => proofCheck.strength === "failed" && proofCheck.detail.includes("không lưu tệp")),
   `stage=${noOutputTask.stage} stop=${noOutputTask.stopKind} round1=${JSON.stringify(noOutputTask.ledger[0]?.notMet)} proofs=${JSON.stringify(noOutputTask.proofChecks)}`,
+);
+const buildsUpTask = byId(buildsUp.id);
+const buildsUpQc = qcPrompts.get("Builds up") ?? [];
+check(
+  "P1 QC does not test again a criterion whose proof Agent Fleet reran and still passes, then tests everything once more before the task is done; a proof that is a gate is not run a second time",
+  buildsUpTask.stage === "done" && buildsUpQc.length === 3 && (buildsUpQc[1] ?? "").includes("Do not test these again") && (buildsUpQc[1] ?? "").includes(": c1") && !(buildsUpQc[2] ?? "").includes("Do not test these again"),
+  `stage=${buildsUpTask.stage} qcRuns=${buildsUpQc.length} devRounds=${devRounds.get("Builds up")} round2carry=${/Do not test these again[^\n]*/.exec(buildsUpQc[1] ?? "")?.[0]}`,
+);
+const regressQc = (qcPrompts.get("Breaks a gate") ?? []).length;
+check(
+  "P2 a round whose gate fails skips QC: the developer gets the failing output at once",
+  (devRounds.get("Breaks a gate") ?? 0) === 3 && regressQc < (devRounds.get("Breaks a gate") ?? 0) + 1 && (byId(regress.id).ledger[1]?.met ?? []).includes("c1"),
+  `devRounds=${devRounds.get("Breaks a gate")} qcRuns=${regressQc} round2met=${JSON.stringify(byId(regress.id).ledger[1]?.met)}`,
+);
+const codeBugTask = byId(codeBug.id);
+check(
+  "P3 once QC passes, a code review runs before the pull request; a blocking finding sends the work back for one more round, and the second review lets it through",
+  codeBugTask.stage === "done" && codeReviews.get("Code review finds a bug") === 2 && devRounds.get("Code review finds a bug") === 2 && codeBugTask.codeReviewBlocks === 1,
+  `stage=${codeBugTask.stage} codeReviews=${codeReviews.get("Code review finds a bug")} devRounds=${devRounds.get("Code review finds a bug")}`,
+);
+const summaryDocument = (await orchestrator.getTaskDocuments(codeBug.id)).summary;
+check(
+  "P4 every task has a one-page summary in the app: where it stands, what it used, each criterion, what is left for the person",
+  Boolean(summaryDocument?.content.includes("- **Đang ở:** done") && summaryDocument.content.includes("## Tiêu chí") && summaryDocument.content.includes("- **Đã dùng:**")),
+  (summaryDocument?.content ?? "").slice(0, 200).replace(/\n/g, " | "),
 );
 const questionsBody = draftOf("Asks questions")?.body ?? "";
 check(

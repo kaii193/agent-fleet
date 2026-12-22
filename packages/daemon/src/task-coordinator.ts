@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
@@ -13,7 +13,7 @@ import { triedFrom } from "./tried.ts";
 import { classifyCheckFailure, isFailure, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
-import { plainStopLine, renderStopReport } from "./stop-report.ts";
+import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
@@ -184,6 +184,11 @@ const PLAN_CRITERIA_PATTERN = /^##\s*Tiêu chí\s*$([\s\S]*?)(?=^##\s|(?![\s\S])
 const PERSON_TODO_HEADING_PATTERN = /^##\s*Cần người làm\s*$/i;
 const PROOF_DIRECTORY = "proof";
 const QC_DIRECTORY = "qc";
+const PREVIOUS_REVIEW_FILE = "review-previous.md";
+const CODE_REVIEW_FILE = "code-review.md";
+const SUMMARY_FILE = "summary.md";
+const QC_SKIPPED_MARKER = "<!-- agent-fleet: qc skipped -->";
+const MAX_CODE_REVIEW_BLOCKS = 2;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGES = 24;
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
@@ -1009,7 +1014,11 @@ export class TaskCoordinator {
   async getDocuments(taskId: string): Promise<TaskDocuments> {
     const task = this.requireTask(taskId);
     const directory = this.taskDirectory(taskId);
+    const summaryPath = join(directory, SUMMARY_FILE);
+    const summary = this.summaryOf(task);
+    await writeFile(summaryPath, this.host.maskSecrets(summary), "utf8").catch(() => undefined);
     return {
+      summary: { path: summaryPath, content: this.host.maskSecrets(summary) },
       plan: await this.readDocument(task.planPath),
       review: await this.readDocument(task.reviewPath),
       diagnosis: await this.readDocument(join(directory, DIAGNOSIS_FILE)),
@@ -1093,6 +1102,11 @@ export class TaskCoordinator {
       return;
     }
     if (run.role === "dev") await this.continueDevelopment(task.id);
+    if (run.role === "review" && run.id === task.codeReviewRunId) {
+      await this.finishCodeReview(task.id);
+      await this.host.persist();
+      return;
+    }
     if (run.role === "review") await this.finishReview(task.id);
   }
 
@@ -1434,6 +1448,15 @@ export class TaskCoordinator {
     const proofDirectory = join(directory, PROOF_DIRECTORY);
     const qcDirectory = join(directory, QC_DIRECTORY);
     await mkdir(qcDirectory, { recursive: true });
+    // Agent Fleet's own checks already failed: the work is not done whatever QC would find, so QC
+    // waits for the next round and the developer gets the failing output straight away.
+    if (this.isEnforcing(task) && task.verification && !task.verification.passed) {
+      await this.skipQc(taskId, reviewPath);
+      return;
+    }
+    const carried = this.isEnforcing(task) && !task.qcFinalPass ? await this.carriedCriteria(taskId) : [];
+    this.update(taskId, { qcCarried: carried });
+    if (existsSync(reviewPath)) await copyFile(reviewPath, join(directory, PREVIOUS_REVIEW_FILE));
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
     // With completion criteria the step is a verification by an agent with no context of the work;
     // a task without criteria falls back to a review of the diff, and is never counted as proven.
@@ -1476,7 +1499,8 @@ export class TaskCoordinator {
             "Last, a small line: <sub>Lệnh: `<command>`</sub>: one command Agent Fleet runs again itself, from the worktree, to check your proof. It must need nothing you started by hand (it starts and stops any server it needs itself) and exit non-zero when the criterion does not work. For a screen, the repository's own Playwright test or script that opens it and asserts what the criterion shows. When no such command can exist, write <sub>Lệnh: không có</sub>: the person then checks your evidence before merging. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
             ...(task.proofPlan && task.proofPlan.some((proof) => proof.command) ? [`At intake, Agent Fleet planned these commands, which failed on the target branch before the change; use each as your Lệnh when it checks its criterion, or give a better one: ${task.proofPlan.filter((proof) => proof.command).map((proof) => `${proof.criterion} → \`${proof.command}\``).join("; ")}`] : []),
             "Any `Chưa đạt` makes the verdict blocking; say right under it what the developer must make work. The criteria:",
-            ...criteria.map((criterion, index) => `${index + 1}. ${criterion}`),
+            ...criteria.map((criterion, index) => `${index + 1}. ${criterion}`).filter((_line, index) => !carried.includes(criteria[index] ?? "")),
+            ...(carried.length > 0 ? [`Do not test these again and write no section for them: Agent Fleet ran their proof from the last round again and it still passes, so their earlier sections are kept: ${carried.join("; ")}`] : []),
           ].join("\n")
         : "",
       criteria.length > 0
@@ -1507,8 +1531,136 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  private async skipQc(taskId: string, reviewPath: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const failures = task.verification?.failures ?? [];
+    await writeFile(reviewPath, [
+      QC_SKIPPED_MARKER,
+      "# Agent Fleet: kiểm thật fail, QC chưa chạy vòng này",
+      "",
+      `Agent Fleet tự chạy gate và lệnh nghiệm thu, và chúng fail, nên việc chưa xong dù QC có thấy gì; QC sẽ kiểm khi chúng pass. Lỗi: ${failures.join("; ")}`,
+      `Output đầy đủ: ${task.verification?.path ?? ""}`,
+      "",
+      `Summary: Kiểm thật của Agent Fleet fail: ${failures.join("; ")}.`,
+      "Verdict: blocking",
+      "",
+    ].join("\n"), "utf8");
+    this.update(taskId, { qcCarried: [] });
+    await this.finishReview(taskId);
+  }
+
+  // Criteria met last round whose proof command Agent Fleet can run again and still passes: QC does
+  // not test them again this round.
+  private async carriedCriteria(taskId: string): Promise<string[]> {
+    const task = this.requireTask(taskId);
+    const last = task.ledger.at(-1);
+    const strong = (task.proofChecks ?? []).filter((check) => check.strength === "rerun" && check.command && last?.met.includes(check.criterion));
+    if (strong.length === 0) return [];
+    const ranThisRound = new Set(task.verification?.passing ?? []);
+    const toRun = [...new Set(strong.map((check) => check.command ?? "").filter((command) => !ranThisRound.has(command)))];
+    const results = new Map((await this.host.runInHomeWorktree(taskId, toRun).catch(() => [])).map((result) => [result.command, result]));
+    return strong.filter((check) => ranThisRound.has(check.command ?? "") || (results.has(check.command ?? "") && !isFailure(results.get(check.command ?? "") as CheckResult))).map((check) => check.criterion);
+  }
+
+  // QC wrote sections only for the criteria it tested; the kept ones come back from its last report.
+  private async mergeCarried(taskId: string, reviewPath: string): Promise<void> {
+    const carried = this.requireTask(taskId).qcCarried ?? [];
+    if (carried.length === 0) return;
+    const current = await readOptional(reviewPath);
+    const previous = await readOptional(join(this.taskDirectory(taskId), PREVIOUS_REVIEW_FILE));
+    if (!current || !previous || current.includes(QC_SKIPPED_MARKER)) return;
+    const blocks = (acceptanceProofOf(previous) ?? "").split(/^(?=###\s)/m).filter((block) => carried.some((criterion) => block.split("\n")[0]?.includes(criterion)));
+    if (blocks.length === 0) return;
+    const kept = blocks.map((block) => `${block.trimEnd()}\n\n_(giữ từ vòng trước: Agent Fleet chạy lại lệnh của QC và vẫn pass)_\n`).join("\n");
+    const heading = current.indexOf(PROOF_SECTION_HEADING);
+    if (heading < 0) return;
+    const next = current.slice(heading + PROOF_SECTION_HEADING.length).search(/^## /m);
+    const at = next < 0 ? current.length : heading + PROOF_SECTION_HEADING.length + next;
+    await writeFile(reviewPath, `${current.slice(0, at).trimEnd()}\n\n${kept}\n${current.slice(at)}`, "utf8");
+  }
+
+  // QC proved the behaviour; one code review of the diff, on another model when set, looks at what
+  // QC does not: bugs outside the criteria, security, contracts between repositories.
+  private async startCodeReview(taskId: string): Promise<boolean> {
+    const task = this.requireTask(taskId);
+    const settings = this.antiStuckOf(task);
+    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    if (!settings.codeReview || !this.isEnforcing(task) || criteria.length === 0 || task.codeReviewed) return false;
+    if ((task.codeReviewBlocks ?? 0) >= MAX_CODE_REVIEW_BLOCKS) return false;
+    const reviewStep = task.steps.find((step) => step.role === "review");
+    if (!reviewStep) return false;
+    const directory = this.taskDirectory(taskId);
+    const path = join(directory, CODE_REVIEW_FILE);
+    const diffs = task.devRunIds.map((runId) => join(directory, DIFF_DIRECTORY, `${this.host.requireProject(this.host.requireRun(runId).projectId).name}.diff`));
+    const worktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((worktree): worktree is string => worktree !== null);
+    const prompt = [
+      `You are the code reviewer for agent-fleet task "${task.title}". QC already proved every acceptance criterion works; you do not test the feature.`,
+      `Read the change, one diff per repository: ${diffs.join(", ")}, and the code around it in the worktrees: ${worktrees.join(", ")}.`,
+      "Block only on: a real bug the change adds (name the file, the line and the input that breaks it); a security problem (a secret in code, injection, a missing permission check); a contract the repositories no longer agree on (an API, a shared type, an env key); a rule of this repository you can quote with its file and line. Style, naming and taste never block; list them under `## Gợi ý` if they help.",
+      `Write your report to exactly ${path} in Vietnamese for the task's owner: each blocking finding with its file and line, then \`## Gợi ý\`. End with \`Summary: <one or two plain sentences>\` and \`Verdict: clear|blocking\`.`,
+      "Do not change any code. You run unattended: never ask questions.",
+    ].join("\n");
+    const run = await this.startRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: reviewStep.agentId, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...worktrees], model: settings.codeReviewModel });
+    this.update(taskId, { stage: "reviewing", codeReviewRunId: run.id });
+    await this.host.persist();
+    return true;
+  }
+
+  private async finishCodeReview(taskId: string): Promise<void> {
+    const path = join(this.taskDirectory(taskId), CODE_REVIEW_FILE);
+    const report = (await this.readMasked(path)) ?? "";
+    const verdict = readReviewVerdict(report);
+    const task = this.requireTask(taskId);
+    this.update(taskId, { codeReviewRunId: null });
+    if (verdict !== "blocking") {
+      this.update(taskId, { codeReviewed: true });
+      await this.finishStep(taskId);
+      return;
+    }
+    const blocks = (task.codeReviewBlocks ?? 0) + 1;
+    const summary = SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? "Review code thấy lỗi phải sửa.";
+    this.update(taskId, { codeReviewBlocks: blocks, reviewVerdict: "blocking", reviewSummary: `Review code: ${summary}` });
+    if (blocks >= MAX_CODE_REVIEW_BLOCKS) {
+      // Two rounds of code review findings: the work lands, with the findings for the person.
+      this.update(taskId, { codeReviewed: true, personTodos: withTodos(task.personTodos, [`Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
+      await this.finishStep(taskId);
+      return;
+    }
+    await this.startFixRound(taskId, path);
+  }
+
+  // One page with where the task stands, for the app's first tab; rebuilt from the task each time.
+  private summaryOf(task: Task): string {
+    const budget = this.budgetOf(task);
+    const directory = this.taskDirectory(task.id);
+    const last = task.ledger.at(-1);
+    const lines = [
+      `# ${task.title}`,
+      "",
+      `- **Đang ở:** ${task.stage}${task.stopKind ? ` (dừng: ${task.stopKind})` : ""}${task.isRetryable && task.nextAttemptAt ? `, tự thử lại lúc ${task.nextAttemptAt}` : ""}`,
+      `- **Đã dùng:** ${budgetLine(task, budget)}`,
+      last ? `- **Vòng gần nhất:** ${last.round}: ${last.judgement || "chưa chấm"}` : "- **Vòng gần nhất:** chưa có",
+      task.failureSummary ? `- **Vì sao dừng:** ${task.failureSummary}` : "",
+      task.needsPerson ? `- **Cần bạn:** ${task.needsPerson}` : "",
+      "",
+      "## Tiêu chí",
+      "",
+      ...(task.proofChecks && task.proofChecks.length > 0
+        ? task.proofChecks.map((check) => `- ${check.strength === "rerun" ? "Đạt (Agent Fleet chạy lại, pass)" : check.strength === "weak" ? "Cần bạn kiểm" : "Chưa đạt"}: ${check.criterion}`)
+        : (last ? [...last.met.map((criterion) => `- Đạt: ${criterion}`), ...last.notMet.map((criterion) => `- Chưa đạt: ${criterion}`)] : ["- Chưa kiểm."])),
+      ...(task.personTodos.length > 0 ? ["", "## Việc cần bạn", "", ...task.personTodos.map((todo) => `- [ ] ${todo}`)] : []),
+      ...(task.questions.length > 0 ? ["", "## Giả định developer đã chọn", "", ...task.questions.map((question) => `- ${question.question} → ${question.assumed} (${question.impact})`)] : []),
+      "",
+      "## Chi tiết",
+      "",
+      ...[["Các vòng", ROUNDS_FILE], ["Báo cáo dừng", STOP_FILE], ["QC", REVIEW_FILE], ["Review code", CODE_REVIEW_FILE], ["Chẩn đoán", DIAGNOSIS_FILE]].filter(([, file]) => existsSync(join(directory, file ?? ""))).map(([name, file]) => `- ${name}: \`${join(directory, file ?? "")}\``),
+    ];
+    return `${lines.filter((line, index, all) => line !== "" || all[index - 1] !== "").join("\n")}\n`;
+  }
+
   private async finishReview(taskId: string): Promise<void> {
     const reviewPath = join(this.taskDirectory(taskId), REVIEW_FILE);
+    await this.mergeCarried(taskId, reviewPath);
     const review = await this.readMasked(reviewPath);
     const reviewVerdict = review ? readReviewVerdict(review) : null;
     const reviewSummary = review ? (SUMMARY_PATTERN.exec(review)?.[1]?.trim() ?? null) : null;
@@ -1516,7 +1668,8 @@ export class TaskCoordinator {
     const isCheckFailing = verification !== null && !verification.passed;
     const task0 = this.requireTask(taskId);
     const proofGap = review ? proofGapOf(review, task0.criteria.length > 0 ? task0.criteria : criteriaOf(task0.description)) : null;
-    const proofChecks = review ? await this.checkProofs(taskId, review) : [];
+    const isQcSkipped = review?.includes(QC_SKIPPED_MARKER) === true;
+    const proofChecks = isQcSkipped ? (task0.proofChecks ?? []) : review ? await this.checkProofs(taskId, review) : [];
     const rerunFailed = proofChecks.filter((check) => check.strength === "failed");
     if (rerunFailed.length > 0 && review) await appendFile(reviewPath, `\n\n## Agent Fleet chạy lại\n\nQC ghi Đạt, nhưng Agent Fleet chạy lại lệnh của QC thì fail, nên các tiêu chí này chưa đạt:\n\n${rerunFailed.map((check) => `- ${check.criterion}: \`${check.command ?? ""}\` — ${check.detail}`).join("\n")}\n`, "utf8");
     const verdict = isCheckFailing || proofGap || rerunFailed.length > 0 ? "blocking" : reviewVerdict;
@@ -1536,9 +1689,19 @@ export class TaskCoordinator {
       if (weak.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
       const suspects = this.requireTask(taskId).suspectChanges ?? [];
       if (suspects.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
+      // Some criteria were kept from earlier rounds: QC tests everything once more, in full, before
+      // the task is done.
+      if ((this.requireTask(taskId).qcCarried ?? []).length > 0) {
+        this.update(taskId, { qcFinalPass: true, qcCarried: [] });
+        await this.startReview(taskId);
+        return;
+      }
+      this.update(taskId, { qcFinalPass: false });
+      if (await this.startCodeReview(taskId)) return;
       await this.finishStep(taskId);
       return;
     }
+    this.update(taskId, { qcFinalPass: false });
     if (await this.waitForClaimHolder(taskId)) {
       await this.host.persist();
       return;
@@ -2140,7 +2303,8 @@ export class TaskCoordinator {
       diffHash[project.name] = hashText(diff);
       files[project.name] = changedFilesOf(diff);
     }
-    const proofs = criterionProofsOf(acceptanceProofOf(review) ?? "");
+    const isQcSkipped = review.includes(QC_SKIPPED_MARKER);
+    const proofs = isQcSkipped ? [] : criterionProofsOf(acceptanceProofOf(review) ?? "");
     const handoff = (await readOptional(join(directory, HANDOFF_FILE))) ?? "";
     const verification = task.verification;
     const entry: LedgerRound = {
@@ -2150,8 +2314,8 @@ export class TaskCoordinator {
       files,
       failures: verification && !verification.passed ? (verification.fingerprints && verification.fingerprints.length > 0 ? verification.fingerprints : verification.failures) : [],
       passing: verification?.passing ?? [],
-      met: proofs.filter((proof) => proof.result === "met" && !rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
-      notMet: proofs.filter((proof) => proof.result === "not-met" || rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
+      met: isQcSkipped ? (task.ledger.at(-1)?.met ?? []) : proofs.filter((proof) => proof.result === "met" && !rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
+      notMet: isQcSkipped ? (task.ledger.at(-1)?.notMet ?? []) : proofs.filter((proof) => proof.result === "not-met" || rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
       verdict,
       snapshots: task.pendingSnapshots,
       hasHandoff: hasHandoffFor(handoff, task.spent.rounds),
@@ -2203,11 +2367,18 @@ export class TaskCoordinator {
     const proofs = criterionProofsOf(acceptanceProofOf(review) ?? "").filter((proof) => proof.result === "met");
     if (proofs.length === 0) return [];
     const allowed = this.developerOf(task)?.commandAllowlist ?? [];
-    const runnable = [...new Set(proofs.map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed)))];
+    // A command Agent Fleet already ran this round (a gate or an acceptance command) is not run again.
+    const ranThisRound = new Set(task.verification?.passing ?? []);
+    const carried = new Set(task.qcCarried ?? []);
+    const earlier = new Map((task.proofChecks ?? []).map((check) => [check.criterion, check]));
+    const runnable = [...new Set(proofs.filter((proof) => !carried.has(proof.criterion)).map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed) && !ranThisRound.has(command ?? "")))];
     const results = new Map((await this.host.runInHomeWorktree(taskId, runnable).catch(() => [])).map((result) => [result.command, result]));
+    for (const command of ranThisRound) if (!results.has(command)) results.set(command, { command, exitCode: 0, tail: "", isTimedOut: false });
     const requireFiles = this.antiStuckOf(task).requireProofFiles;
     const directory = this.taskDirectory(taskId);
     return proofs.map((proof): ProofCheck => {
+      const kept = carried.has(proof.criterion) ? earlier.get(proof.criterion) : undefined;
+      if (kept) return kept;
       const command = proof.command ?? null;
       const files = (proof.files ?? []).filter((file) => existsSync(join(directory, file)));
       if (requireFiles && files.length === 0) return { criterion: proof.criterion, strength: "failed", command, detail: "QC ghi Đạt nhưng không lưu tệp đầu ra nào cho tiêu chí này, nên chưa có bằng chứng" };

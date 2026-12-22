@@ -40,6 +40,7 @@ export type {
   TaskGoal,
   TaskLanding,
   ProofCheck,
+  PlannedProof,
   TaskOutcomes,
   TaskRecovery,
   FailureKind,

@@ -125,6 +125,12 @@ Done meant "the verifier said Đạt". Now (design 5.16): Agent Fleet reruns the
 
 Checks: unit 188 passed, 1 failed (the same); `stuck-check` 25/25 (O1 yardstick put back, O2 QC command fails on rerun, O3 existing test changed, O4 weak proof box, O5 merged as is vs changed by a person); `watchdog-check` 21/21 (G6 uncovered request); `acceptance-check` 36/41, three of master's failing checks now pass (the daemon runs the acceptance commands again), the five left are among master's; `recovery-check` 20/25 as before; rescue, restart-resume, sweep, pr-review pass.
 
+## Addendum: problems with the task itself, at intake
+
+A spec problem found mid-run could only end as a draft with a question, after the person was gone. Now (design 5.17) the supervisor reviews the task at intake (`Spec:` problems as questions) and plans one proof command per criterion (`Proof n:`); the commands run on the target branch with the acceptance probe and must fail there. Problems, criteria with no proof (unless marked `(kiểm tay)`), proofs that already pass or cannot run stop the task at intake in one `stop.md`. The plan goes to the developer and to QC. Editing a task stopped at intake sends it through intake again. Spec problems found after handover are recorded and counted in the sweep. Step 3 of the proposal (planner at intake) is left for later. Also put back the design doc's "6. Data and settings changes" heading, lost in the 5.16 edit.
+
+Checks: unit 190 passed, 1 failed (the same); `watchdog-check` 27/27 (G7 spec problem, G8 proof already passes, G9 no proof unless kiểm tay, G10 proof fails as it should, G11 edit re-runs intake, G12 developer gets the plan); `stuck-check` 26/26 (O6 escape counted); acceptance 36/41 and recovery 20/25 as before; rescue, restart-resume, sweep, pr-review pass.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

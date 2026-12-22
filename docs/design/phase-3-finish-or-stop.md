@@ -358,6 +358,19 @@ After the fact, success is measured, not assumed: when a pull request merges, Ag
 
 
 
+### 5.17 Problems with the task itself are fixed at intake
+
+A person is there only until the handover, so a problem with the task itself must be found before it, not by a diagnosis at the end. At intake, after the readiness check and with the handover gate on:
+
+1. **The supervisor reviews the task**, reading the repository, the acceptance commands and the person's earlier answers, and lists each problem as one question for the author (`Spec:`): a criterion that cannot be checked; criteria that contradict each other or an acceptance command; something the task assumes that the repository shows is false; work this machine cannot do; an open decision that changes what the user gets. Small choices are left to the planner. Each problem is a gap of the handover gate; all of them are in one `stop.md`, so the author answers once.
+2. **Each criterion gets its proof planned** (`Proof n:` from the supervisor) and the command runs on the target branch with the acceptance commands, in one probe worktree. It must run and fail there. A criterion with no command, a command that already passes, cannot run here or that the developer may not run, stops the task at intake (`judgeProofPlan`), unless its author ended the line with `(kiểm tay)`, accepting a check by hand on the pull request. The plan is kept on the task (`proofPlan`), given to the developer as what to make pass, and to QC as its default `Lệnh`.
+3. **An answer or an edit sends the task through intake again on its own**: `answer_task` and Start already did; an edit of a task stopped at intake now does too.
+4. **A problem with the task found after the handover never stops it** (a spec diagnosis opens a draft with the question, 5.15), but it is recorded (`specEscape`) and listed in the sweep report, so the intake checks can be tightened.
+
+Planning the whole task before the handover (moving the planner to intake for medium and high risk) is left for when the escape count shows it is needed.
+
+## 6. Data and settings changes
+
 - `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Task.nextAttemptAt`, `LedgerRound.stuckRun`. `Run`: `model`, `resumeSessionId`, `watchdog`, `pid`, `spawnedAt`.
 - `RepositorySettings` and `team.json`: one optional `antiStuck` object per repository; `reviewRounds` stays:
 
@@ -400,6 +413,7 @@ After the fact, success is measured, not assumed: when a pull request merges, Ag
 | Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
 | Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
 | Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
+| Task problems at intake (5.17) | `task-scheduler.ts` `readReadinessVerdict` (`Spec:`, `Proof n:`); `task-coordinator.ts` `startReadinessCheck`, `judgeProofPlan`, `describeProofPlan`, `updateTask`; `orchestrator.ts` `probeAcceptance`; `task-sweep.ts` `taskOutcomesOf` |
 | What done means (5.16) | `task-coordinator.ts` `checkProofs`, `suspectChangesIn`, `isProven`, `changedByPerson`; `orchestrator.ts` `verifyTask`, `restoreYardsticks`, `runInHomeWorktree`; `suspect-changes.ts`; `task-sweep.ts` `taskOutcomesOf`; `task-landing.ts` `pullRequestHead` |
 | Handover gate (R1–R9) | `handover-gate.ts`; `task-coordinator.ts` `runIntakeChecks`, `checkReadyForHandover`, re-check on Start in `startTogether`; `orchestrator.ts` `rescuerActsOn` |
 | Settings | `shared/src/domain.ts` (`AntiStuckSettings`, `DEFAULT_ANTI_STUCK`), `state-store.ts` (`antiStuckSchema`), `team-file.ts` |

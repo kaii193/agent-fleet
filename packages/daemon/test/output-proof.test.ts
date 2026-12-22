@@ -49,6 +49,21 @@ describe("taskOutcomesOf", () => {
       { landings: [landing(false, "2026-12-21T00:00:00Z"), landing(true, "2026-12-20T00:00:00Z"), landing(null, "2026-12-01T00:00:00Z")], reopenedAt: "2026-12-21T00:00:00Z" },
       { landings: [], reopenedAt: null },
     ] as unknown as Task[];
-    expect(taskOutcomesOf(tasks, now)).toEqual({ days: 7, merged: 2, mergedAsIs: 1, changedByPerson: 1, reopened: 1 });
+    expect(taskOutcomesOf(tasks, now)).toEqual({ days: 7, merged: 2, mergedAsIs: 1, changedByPerson: 1, reopened: 1, specEscapes: [] });
+  });
+});
+
+describe("readReadinessVerdict: the task itself, checked at intake", () => {
+  it("reads each spec problem as a question and the command planned for each criterion", () => {
+    const verdict = readReadinessVerdict("Risk: low\nCommit: feat(x): y\nIssue: not-required\nReasons: small\nUncovered: none\nSpec: which price is right, with VAT or without? ; the screen /admin/report does not exist\nProof 1: `pnpm test cart`\nProof 2: none   (for: the page looks right)\nProof 3: `node -e \"process.exit(1)\"`");
+    expect(verdict?.specProblems).toEqual(["which price is right, with VAT or without?", "the screen /admin/report does not exist"]);
+    expect(verdict?.proofPlan).toEqual(["pnpm test cart", null, 'node -e "process.exit(1)"']);
+    expect(readReadinessVerdict("Risk: low\nSpec: none")?.specProblems).toEqual([]);
+    expect(readReadinessVerdict("Risk: low")?.proofPlan).toBeNull();
+  });
+
+  it("turns each spec problem into a gap at the handover gate", () => {
+    const task = { criteria: ["c1"], description: "", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null } as unknown as Task;
+    expect(handoverGaps(task, { landsByPullRequest: true, rescuerActs: true, developerCommands: ["*"], specProblems: ["which price is right?"] })).toEqual(["The task itself needs its author: which price is right?"]);
   });
 });

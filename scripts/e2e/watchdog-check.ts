@@ -76,6 +76,15 @@ interface Live {
   finish: (text: string) => void;
 }
 const live = new Map<string, Live>();
+// What the fake supervisor finds at intake, by task title.
+const FEATURE_CHECK = `node -e "process.exit(require('fs').existsSync('feature.txt') ? 0 : 1)"`;
+const specOf: Record<string, string> = { "Contradicts its acceptance": "c1 asks for the price with VAT, but the acceptance command checks it without VAT: which one is right?" };
+const proofsOf: Record<string, string> = {
+  "Proof already passes": "Proof 1: `node gate.mjs`",
+  "Proof fails as it should": `Proof 1: \`${FEATURE_CHECK}\``,
+  "No way to prove": "Proof 1: none",
+  "Checked by hand": "Proof 1: none",
+};
 const diagnosed = new Set<string>();
 const devRounds = new Map<string, number>();
 const devTexts = new Map<string, string[]>();
@@ -156,7 +165,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const text = instructionsOf(input);
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     input.onEvent({ kind: "session-started", sessionId: `s${basename(worktree)}`, cwd: worktree, model: "fake" });
-    if (role === "supervise") return finish(`Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear\nUncovered: ${title === "Asks for more than it says" ? "the invoice must show the price with VAT too" : "none"}`);
+    if (role === "supervise") return finish(`Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear\nUncovered: ${title === "Asks for more than it says" ? "the invoice must show the price with VAT too" : "none"}\nSpec: ${specOf[title] ?? "none"}${proofsOf[title] ? `\n${proofsOf[title]}` : ""}`);
     if (role === "review") {
       review(text, worktreeOfTitle, title);
       return finish("done");
@@ -482,7 +491,7 @@ const gateProjects = [
   { id: "g1", name: "gated", repoPath: gateRepos.gated },
   { id: "g2", name: "localgate", repoPath: gateRepos.localgate },
 ];
-const gateAgents: AgentProfile[] = [{ ...agents[0], id: "gdev", projectIds: ["g1", "g2"], commandAllowlist: ["pnpm test"] } as AgentProfile, agents[1] as AgentProfile, agents[2] as AgentProfile];
+const gateAgents: AgentProfile[] = [{ ...agents[0], id: "gdev", projectIds: ["g1", "g2"], commandAllowlist: ["pnpm test", "node"] } as AgentProfile, agents[1] as AgentProfile, agents[2] as AgentProfile];
 const gateWorkflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "gdev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] }];
 const gate = await RunOrchestrator.create(
   baseDeps(
@@ -495,29 +504,50 @@ const gate = await RunOrchestrator.create(
       workflows: gateWorkflows,
       issueSources: [],
       teamFile: null,
-      repositorySettings: [{ ...settings("g1"), landing: "pr" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, probeAcceptance: false } }, { ...settings("g2"), antiStuck: { ...DEFAULT_ANTI_STUCK, probeAcceptance: false } }],
+      repositorySettings: [{ ...settings("g1"), landing: "pr" as const, antiStuck: { ...DEFAULT_ANTI_STUCK } }, { ...settings("g2"), antiStuck: { ...DEFAULT_ANTI_STUCK, probeAcceptance: false } }],
     }),
     { rescueTask: async () => ({ verdict: "leave", reason: "test", goal: null, decision: null }) },
   ),
 );
 const gateCreate = (title: string, projectId: string, description: string, acceptance: string[] = []) => gate.createTask({ ...base, homeProjectId: projectId, title, description, acceptance });
 const gateTasks = [
-  await gateCreate("Ready to hand over", "g1", "Ready.\n\nDone when:\n- c1", ["pnpm test --run"]),
+  await gateCreate("Ready to hand over", "g1", "Ready.\n\nDone when:\n- c1", ["node gate.mjs"]),
   await gateCreate("No criteria", "g1", "Just make it better."),
   await gateCreate("Lands locally", "g2", "Local.\n\nDone when:\n- c1"),
   await gateCreate("Developer may not run it", "g1", "Eval.\n\nDone when:\n- c1", ["python eval.py"]),
   await gateCreate("Asks for more than it says", "g1", "Show the price with VAT in the cart and on the invoice.\n\nDone when:\n- the cart shows the price with VAT"),
+  await gateCreate("Contradicts its acceptance", "g1", "Prices.\n\nDone when:\n- c1"),
+  await gateCreate("Proof already passes", "g1", "Gate.\n\nDone when:\n- the gate prints its line"),
+  await gateCreate("Proof fails as it should", "g1", "Feature.\n\nDone when:\n- feature.txt exists"),
+  await gateCreate("No way to prove", "g1", "Look.\n\nDone when:\n- the page looks right"),
+  await gateCreate("Checked by hand", "g1", "Look.\n\nDone when:\n- the page looks right (kiểm tay)"),
 ];
 const gateById = (id: string) => gate.listTasks().find((task) => task.id === id) as Task;
 const gateDeadline = Date.now() + DEADLINE_MS;
 while (Date.now() < gateDeadline && !gateTasks.every((task) => gateById(task.id).isChecked || gateById(task.id).stage === "failed")) await sleep(100);
-const [readyTask, noCriteria, localTask, refusedTask, uncoveredTask] = gateTasks.map((task) => gateById(task.id));
+const [readyTask, noCriteria, localTask, refusedTask, uncoveredTask, contradicts, alreadyPasses, failsAsItShould, noWay, byHand] = gateTasks.map((task) => gateById(task.id));
 const isGateStop = (task: Task | undefined, words: string) => task?.stage === "failed" && task.stopKind === "not-ready" && task.needsPerson !== null && task.spent.rounds === 0 && task.devRunIds.length === 0 && (task.failureReason ?? "").includes(words) && existsSync(join(WORK, "tasks", task.id, "stop.md"));
 check("G1 a task with criteria, landing by pull request, the rescuer on and acceptance commands the developer may run passes the handover gate", readyTask?.stopKind === null && readyTask.isChecked && readyTask.stage !== "failed", `stage=${readyTask?.stage} stop=${readyTask?.stopKind} reason=${(readyTask?.failureReason ?? "").slice(0, 160)}`);
 check("G2 a task with no criterion and no goal waits at intake, before any agent writes code", isGateStop(noCriteria, "Done when"), `stage=${noCriteria?.stage} stop=${noCriteria?.stopKind}`);
 check("G3 a task in a repository that lands locally waits at intake, because running out of budget there would wait for a person", isGateStop(localTask, "lands locally"), `stage=${localTask?.stage} stop=${localTask?.stopKind}`);
 check("G4 a task whose acceptance command the developer may not run waits at intake, naming the command", isGateStop(refusedTask, "`python eval.py`"), `stage=${refusedTask?.stage} stop=${refusedTask?.stopKind} reason=${(refusedTask?.failureReason ?? "").slice(0, 160)}`);
 check("G6 a request that asks for more than its criteria cover waits at intake, naming what no criterion covers", isGateStop(uncoveredTask, "the invoice must show the price with VAT too"), `stage=${uncoveredTask?.stage} stop=${uncoveredTask?.stopKind} reason=${(uncoveredTask?.failureReason ?? "").slice(0, 200)}`);
+check("G7 a problem with the task itself, found at intake, stops it there as a question for its author", isGateStop(contradicts, "which one is right?"), `stage=${contradicts?.stage} stop=${contradicts?.stopKind}`);
+check("G8 a planned proof that already passes on the target branch proves nothing, so the task waits at intake", isGateStop(alreadyPasses, "đã pass trên nhánh đích") && alreadyPasses?.proofPlan?.[0]?.status === "passes", `stage=${alreadyPasses?.stage} plan=${JSON.stringify(alreadyPasses?.proofPlan)}`);
+check("G9 a criterion with no command to prove it waits at intake, unless its author marks it (kiểm tay)", isGateStop(noWay, "chưa có cách nào") && byHand?.stopKind === null && byHand.isChecked && byHand.proofPlan?.[0]?.status === "manual", `noWay=${noWay?.stopKind} byHand=${byHand?.stopKind}/${byHand?.proofPlan?.[0]?.status}`);
+check("G10 a planned proof that fails on the target branch, as it should before the change, passes intake and is kept for the developer and QC", failsAsItShould?.stopKind === null && failsAsItShould.isChecked && failsAsItShould.proofPlan?.[0]?.status === "fails" && failsAsItShould.proofPlan[0].command === FEATURE_CHECK, `stop=${failsAsItShould?.stopKind} plan=${JSON.stringify(failsAsItShould?.proofPlan)}`);
+const fixed = await gate.updateTask(noWay?.id ?? "", { title: "No way to prove", description: "Look.\n\nDone when:\n- the page looks right (kiểm tay)", goal: null, acceptance: [], mode: base.mode, priority: base.priority, risk: base.risk, dependsOn: [], targetBranch: null, parentId: null, integrationBranch: null });
+const fixDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < fixDeadline && !(gateById(fixed.id).isChecked || (gateById(fixed.id).stage === "failed" && gateById(fixed.id).stopKind !== null && gateById(fixed.id).updatedAt !== fixed.updatedAt))) await sleep(100);
+const refixed = gateById(fixed.id);
+check("G11 once its author edits a task stopped at intake, it goes through intake again on its own", refixed.stopKind === null && refixed.isChecked && refixed.stage !== "failed", `stage=${refixed.stage} stop=${refixed.stopKind} checked=${refixed.isChecked}`);
+await gate.startTasks([failsAsItShould?.id ?? ""]);
+const planDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < planDeadline && !(devTexts.get("Proof fails as it should") ?? []).length) {
+  gate.pumpTasks();
+  await sleep(100);
+}
+check("G12 the developer is told the command planned at intake to prove each criterion", (devTexts.get("Proof fails as it should")?.[0] ?? "").includes(FEATURE_CHECK), `devRuns=${(devTexts.get("Proof fails as it should") ?? []).length}`);
 await gate.startTasks([noCriteria?.id ?? ""]);
 const regateDeadline = Date.now() + DEADLINE_MS;
 while (Date.now() < regateDeadline && !(gateById(noCriteria?.id ?? "").stage === "failed" && gateById(noCriteria?.id ?? "").stopKind === "not-ready")) await sleep(100);

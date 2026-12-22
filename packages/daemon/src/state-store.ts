@@ -214,6 +214,8 @@ const taskSchema = z.object({
   proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string() })).optional(),
   suspectChanges: z.array(z.string()).optional(),
   reopenedAt: z.string().nullable().optional(),
+  proofPlan: z.array(z.object({ criterion: z.string(), command: z.string().nullable(), status: z.enum(["fails", "passes", "cannot-run", "none", "manual"]), detail: z.string() })).optional(),
+  specEscape: z.object({ at: z.string(), reason: z.string() }).nullable().optional(),
   isChecking: z.boolean().default(false),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),

@@ -1263,7 +1263,7 @@ export class RunOrchestrator {
         return path && existsSync(path) ? restoreSnapshot(path, commit) : [];
       },
       installInWorktree: (runId, command) => this.installInWorktree(runId, command),
-      probeAcceptance: (taskId) => this.probeAcceptance(taskId),
+      probeAcceptance: (taskId, extraCommands) => this.probeAcceptance(taskId, extraCommands ?? []),
       now: () => this.deps.now(),
       createId: () => this.deps.createId(),
     };
@@ -1325,9 +1325,10 @@ export class RunOrchestrator {
 
   // Runs the task's acceptance commands on the target branch before any agent works on it: one that
   // cannot run here would make every round fail, and one that already passes proves nothing (5.7).
-  private async probeAcceptance(taskId: string): Promise<AcceptanceProbe> {
+  private async probeAcceptance(taskId: string, extraCommands: readonly string[] = []): Promise<AcceptanceProbe> {
     const task = this.findTask(taskId);
-    if (!task || task.acceptance.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
+    const commands = [...new Set([...(task?.acceptance ?? []), ...extraCommands])];
+    if (!task || commands.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
     const project = this.requireProject(task.homeProjectId);
     const settings = this.repositorySettings.get(project.id);
     const branch = task.targetBranch ?? settings?.targetBranch ?? null;
@@ -1340,13 +1341,16 @@ export class RunOrchestrator {
     const path = runWorktreePath(project.repoPath, name);
     try {
       await this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []);
-      const results = await this.rerunPassingFailures(await runChecks(task.acceptance, path), path);
-      const blocked = results.find((result) => isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result))));
+      const results = await this.rerunPassingFailures(await runChecks(commands, path), path);
+      const cannotRun = (result: CheckResult) => isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result)));
+      const acceptance = new Set(task.acceptance);
+      const blocked = results.find((result) => acceptance.has(result.command) && cannotRun(result));
       return {
         ran: true,
         report: results.map(describeResult).join("\n"),
         cannotRun: blocked ? `The acceptance command \`${blocked.command}\` cannot run here (${classifyCheckFailure(blocked)}): ${firstMatchingLine(blocked)}` : null,
-        alreadyPasses: results.filter((result) => !isFailure(result)).map((result) => result.command),
+        alreadyPasses: results.filter((result) => acceptance.has(result.command) && !isFailure(result)).map((result) => result.command),
+        results: results.map((result) => ({ command: result.command, outcome: !isFailure(result) ? "passes" : cannotRun(result) ? "cannot-run" : "fails", detail: firstMatchingLine(result) })),
       };
     } finally {
       await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: path, worktreeName: name }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the probe worktree ${name}`, error));

@@ -128,6 +128,11 @@ export interface Task {
   // mock or fake service added. Set, they keep the task from merging on its own.
   suspectChanges?: string[] | undefined;
   reopenedAt?: string | null | undefined;
+  // At intake, how each criterion will be proven: the command planned for it and what it did on the
+  // target branch, before any change (it should fail there).
+  proofPlan?: PlannedProof[] | undefined;
+  // A problem with the task itself found only after it was handed over: intake should have caught it.
+  specEscape?: { at: string; reason: string } | null | undefined;
   isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
@@ -365,6 +370,16 @@ export interface TaskLanding {
 // How Agent Fleet checked one criterion the verifier passed: it ran the verifier's command again
 // and it passed ("rerun"); there was no command it could run again ("weak": a person checks it); or
 // it ran it and it failed ("failed": the criterion is not met).
+export interface PlannedProof {
+  criterion: string;
+  command: string | null;
+  // fails: fails on the target branch, as it should before the change; passes: already passes, so it
+  // proves nothing; cannot-run: it cannot run here; none: no command; manual: the person accepted
+  // checking it by hand ("(kiểm tay)" on the criterion).
+  status: "fails" | "passes" | "cannot-run" | "none" | "manual";
+  detail: string;
+}
+
 export interface ProofCheck {
   criterion: string;
   strength: "rerun" | "weak" | "failed";
@@ -470,6 +485,8 @@ export interface TaskOutcomes {
   mergedAsIs: number;
   changedByPerson: number;
   reopened: number;
+  // Tasks whose own problem was found only after they were handed over.
+  specEscapes: { title: string; reason: string }[];
 }
 
 export interface TeamFileStatus {

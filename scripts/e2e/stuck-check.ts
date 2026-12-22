@@ -474,6 +474,11 @@ check(
   mergedLanding("Asks questions")?.changedByPerson === false && mergedLanding("Edits an existing test")?.changedByPerson === true && (sweep.outcomes?.merged ?? 0) >= 2 && (sweep.outcomes?.changedByPerson ?? 0) >= 1 && (sweep.outcomes?.mergedAsIs ?? 0) >= 1,
   `asIs=${mergedLanding("Asks questions")?.changedByPerson} person=${mergedLanding("Edits an existing test")?.changedByPerson} outcomes=${JSON.stringify(sweep.outcomes)}`,
 );
+check(
+  "O6 a problem with the task itself found only after handover is recorded and counted in the sweep report, to tighten intake",
+  byId(contradict.id).specEscape?.reason !== undefined && (sweep.outcomes?.specEscapes ?? []).some((escape) => escape.title === "Criteria contradict"),
+  `escape=${JSON.stringify(byId(contradict.id).specEscape)} outcomes=${JSON.stringify(sweep.outcomes?.specEscapes)}`,
+);
 const deadTask = byId(dead.id);
 check(
   "T8b a service that is not ready when the task is handed over stops it at intake, before any round, for a person",

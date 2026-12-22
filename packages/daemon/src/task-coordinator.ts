@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { PlannedProof, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
@@ -13,7 +13,7 @@ import { classifyCheckFailure, isFailure, type CheckResult } from "./check-compa
 import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { plainStopLine, renderStopReport } from "./stop-report.ts";
-import { readReadinessVerdict } from "./task-scheduler.ts";
+import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
@@ -61,6 +61,8 @@ export interface AcceptanceProbe {
   report: string;
   cannotRun: string | null;
   alreadyPasses: string[];
+  // Every command run on the target branch, acceptance commands and planned proofs alike.
+  results?: { command: string; outcome: "fails" | "passes" | "cannot-run"; detail: string }[];
 }
 
 export interface LandingRequest {
@@ -147,7 +149,7 @@ export interface TaskHost {
   snapshotRun(runId: string, ref: string, message: string): Promise<string | null>;
   restoreRun(runId: string, commit: string): Promise<string[]>;
   installInWorktree(runId: string, command: string): Promise<string>;
-  probeAcceptance(taskId: string): Promise<AcceptanceProbe>;
+  probeAcceptance(taskId: string, extraCommands?: readonly string[]): Promise<AcceptanceProbe>;
   // The Task Rescue Worker is on and allowed to act on this repository's tasks.
   rescuerActsOn(projectId: string): boolean;
   now(): Date;
@@ -210,6 +212,7 @@ const WAIT_RETRIES = 8;
 const WAIT_KINDS: ReadonlySet<StopKind> = new Set(["blocked", "environment", "permission"]);
 const CHURN_KINDS: ReadonlySet<string> = new Set(["repeating", "no-result", "oscillating"]);
 const RANDOM_WALK_REASON = "a second round in a row that only found new failures";
+const MANUAL_CHECK_PATTERN = /\(kiểm tay\)\s*$/iu;
 const INTAKE_STOP_KINDS: ReadonlySet<StopKind> = new Set(["not-ready", "probe", "environment"]);
 const BUDGET_WARNING_SHARE = 0.8;
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing", "landing"]);
@@ -553,9 +556,12 @@ export class TaskCoordinator {
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId).map((child) => child.id);
     const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
     const isWaitingForInput = task.stage === "needs-input";
+    const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
     const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
+    // The author fixed a task stopped at intake: it goes through intake again on its own.
+    if (isStoppedAtIntake) return (await this.startTogether([taskId]))[0] ?? this.requireTask(taskId);
     if (!isWaitingForInput && next.stage !== "backlog" && next.stage !== "on-hold") return next;
     await this.check(taskId);
     return this.requireTask(taskId);
@@ -832,15 +838,22 @@ export class TaskCoordinator {
       `You are the supervisor of agent-fleet task "${task.title}". Do not change anything. The task is never sent back to its author and nobody answers questions while it runs: a planner clarifies it and decides every open point right after you. Your job is only to judge its risk and name its commit.`,
       `Main repository: ${home.name} (you are in a copy of it).`,
       `Task description:\n${task.description || "(empty)"}`,
+      task.acceptance.length > 0 ? `Acceptance commands Agent Fleet will run itself after the change: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}` : "",
+      describeDecisions(task),
       describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
       "Read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING): write the commit and PR title in the format they require, and say whether they require the pull request to link a GitHub issue.",
-      "End your reply with exactly these five lines:",
+      "You are also the last check before the task is handed over: after this, nobody can fix the task itself. Read the repository (you are in a copy) and find what would make the task impossible to finish as written.",
+      "End your reply with exactly these lines:",
       "Risk: low | medium | high",
       "Commit: <type>(<scope>): <imperative description, lowercase, under 72 characters>",
       "Issue: required | not-required",
       "Reasons: <one line: why this risk>",
       "Uncovered: none | <each thing the request asks for that no line under \"Done when:\" covers, separated by \" ; \">",
+      "Spec: none | <each problem with the task itself, written as one question its author can answer, separated by \" ; \">",
+      ...(task.criteria.length > 0 ? task.criteria : criteriaOf(task.description)).map((criterion, index) => `Proof ${index + 1}: \`<command>\` | none   (for: ${criterion})`),
+      "For Spec, name only these problems: a criterion that cannot be checked (no who, case or expected result, such as 'faster' or 'nicer'); criteria that contradict each other or an acceptance command; something the task assumes that the repository shows is false (a field, screen, endpoint, file or command it names does not exist); work this machine cannot do (a production key or service missing from .env and the workspace context); an open decision that changes what the user gets (a format, an audience, which screen) that neither the task nor a decision above answers. Small choices are not problems: the planner makes them. When in doubt, none.",
+      "For each Proof line, give one command, run from the repository root, that checks that criterion and exits non-zero while the feature is missing: an existing test, a test command for a test the developer will write (name the file), a curl against the app the repository's own scripts start, or a short node or python script under the task's folder. It must need nothing started by hand. Write none when no command can check it (a look, a feeling, a production-only effect).",
       "For Uncovered, read the request (the description above its \"Done when:\" list) and name only a concrete outcome it asks for (a screen, a field, an answer, a case, a number) that no \"Done when:\" line would check. Background, motivation and how to build it are not outcomes. When in doubt, write none: this is the one thing that sends a task back to its author.",
     ].join("\n");
     const run = await this.startRun({
@@ -860,12 +873,12 @@ export class TaskCoordinator {
 
   // Intake: the handover gate, the services, the acceptance commands on the target branch. A task
   // that fails one waits here for the person who handed it over.
-  private async runIntakeChecks(taskId: string, uncovered: string | null = null): Promise<void> {
+  private async runIntakeChecks(taskId: string, verdict: ReadinessVerdict | null = null): Promise<void> {
     this.probing.add(taskId);
     try {
-      await this.checkReadyForHandover(taskId, uncovered);
+      await this.checkReadyForHandover(taskId, verdict);
       if (this.requireTask(taskId).stopKind === null) await this.checkEnvironmentAtIntake(taskId);
-      if (this.requireTask(taskId).stopKind === null) await this.probeAcceptance(taskId);
+      if (this.requireTask(taskId).stopKind === null) await this.probeAcceptance(taskId, verdict?.proofPlan ?? null);
     } finally {
       this.probing.delete(taskId);
     }
@@ -876,7 +889,7 @@ export class TaskCoordinator {
     await this.host.removeRunWorktree(runId);
     // The probe runs while the task still counts as being checked, so neither the scheduler nor a
     // Start can take it before the probe has decided.
-    await this.runIntakeChecks(taskId, verdict?.uncovered ?? null);
+    await this.runIntakeChecks(taskId, verdict);
     if (this.requireTask(taskId).stopKind !== null) {
       await this.host.persist();
       return;
@@ -1415,6 +1428,7 @@ export class TaskCoordinator {
             "`**Đã thử:**` one plain sentence: what you did, for which case (who, signed in or not, which screen or request), without commands.",
             "`**Bằng chứng:**` what you saw. For a screen: the screenshot as `![<what it shows>](qc/<file>.png)` and one sentence on what is visible in it. For an API: a ```http block with the request and the response you got (shorten a long body, keep what the criterion needs). For a script: a ``` block with the input and the output, three to fifteen lines copied word for word, never written by you.",
             "Last, a small line: <sub>Lệnh: `<command>`</sub>: one command Agent Fleet runs again itself, from the worktree, to check your proof. It must need nothing you started by hand (it starts and stops any server it needs itself) and exit non-zero when the criterion does not work. For a screen, the repository's own Playwright test or script that opens it and asserts what the criterion shows. When no such command can exist, write <sub>Lệnh: không có</sub>: the person then checks your evidence before merging. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
+            ...(task.proofPlan && task.proofPlan.some((proof) => proof.command) ? [`At intake, Agent Fleet planned these commands, which failed on the target branch before the change; use each as your Lệnh when it checks its criterion, or give a better one: ${task.proofPlan.filter((proof) => proof.command).map((proof) => `${proof.criterion} → \`${proof.command}\``).join("; ")}`] : []),
             "Any `Chưa đạt` makes the verdict blocking; say right under it what the developer must make work. The criteria:",
             ...criteria.map((criterion, index) => `${index + 1}. ${criterion}`),
           ].join("\n")
@@ -1642,6 +1656,7 @@ export class TaskCoordinator {
         return;
       }
       if (diagnosis === "spec") {
+        this.update(taskId, { specEscape: { at: this.host.now().toISOString(), reason: plainSummary || summary || recovery.reason } });
         if (neededText) this.update(taskId, { personTodos: withTodos(task.personTodos, [`Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
         await this.finishAsDraft(taskId, "stalled", `the diagnosis found the task's own criteria are the problem, which no code change fixes: ${summary || recovery.reason}`);
         return;
@@ -2037,6 +2052,8 @@ export class TaskCoordinator {
   private describeRounds(task: Task): string {
     const lines: string[] = [];
     if (task.ledger.length > 0 || task.roundNote) lines.push(`What earlier rounds of this task did is in ${join(this.taskDirectory(task.id), ROUNDS_FILE)}. ${ROUNDS_GUIDE}`);
+    const plan = this.describeProofPlan(task);
+    if (plan) lines.push(plan);
     if (task.todayCheck) lines.push(`Before this task, Agent Fleet ran the acceptance commands on the target branch: ${task.todayCheck} A command that already passes there does not prove this change; prove each criterion with evidence of the new behaviour.`);
     return lines.join("\n");
   }
@@ -2321,7 +2338,7 @@ export class TaskCoordinator {
 
   // The handover gate: everything that would make a running task wait for a person is found here,
   // while the person who handed it over is still the one to fix it (docs/design/phase-3-finish-or-stop.md).
-  private async checkReadyForHandover(taskId: string, uncovered: string | null): Promise<void> {
+  private async checkReadyForHandover(taskId: string, verdict: ReadinessVerdict | null): Promise<void> {
     const task = this.requireTask(taskId);
     const settings = this.antiStuckOf(task);
     if (!settings.handoverGate || !this.isEnforcing(task)) return;
@@ -2329,7 +2346,8 @@ export class TaskCoordinator {
       landsByPullRequest: this.host.landsByPullRequest(task.homeProjectId),
       rescuerActs: this.host.rescuerActsOn(task.homeProjectId),
       developerCommands: this.developerOf(task)?.commandAllowlist ?? null,
-      uncovered,
+      uncovered: verdict?.uncovered ?? null,
+      specProblems: verdict?.specProblems ?? [],
     });
     if (missing.length === 0) return;
     await this.stopEarly(taskId, "not-ready", `The task was not queued, because it could not run to its pull request without a person:\n${missing.map((line) => `- ${line}`).join("\n")}`, null, true);
@@ -2405,14 +2423,20 @@ export class TaskCoordinator {
     this.update(taskId, { questions: [...task.questions, ...added], personTodos: withTodos(task.personTodos, confirmations) });
   }
 
-  private async probeAcceptance(taskId: string): Promise<void> {
+  private async probeAcceptance(taskId: string, plan: readonly (string | null)[] | null): Promise<void> {
     const task = this.requireTask(taskId);
-    if (task.acceptance.length === 0 || !this.antiStuckOf(task).probeAcceptance) return;
-    const probe = await this.host.probeAcceptance(taskId).catch((error: unknown) => {
+    const isProbing = this.antiStuckOf(task).probeAcceptance;
+    const planned = (plan ?? []).filter((command): command is string => Boolean(command));
+    if (!isProbing || (task.acceptance.length === 0 && planned.length === 0)) {
+      if (plan) await this.judgeProofPlan(taskId, plan, null);
+      return;
+    }
+    const probe = await this.host.probeAcceptance(taskId, planned).catch((error: unknown) => {
       this.host.reportError(`Could not run the acceptance commands of task ${taskId} on the target branch`, error);
       return null;
     });
-    if (!probe?.ran) return;
+    if (plan && this.requireTask(taskId).stopKind === null) await this.judgeProofPlan(taskId, plan, probe);
+    if (!probe?.ran || this.requireTask(taskId).stopKind !== null) return;
     const path = join(this.taskDirectory(taskId), ACCEPTANCE_TODAY_FILE);
     await writeFile(path, `# The acceptance commands on the target branch, before the task\n\n${this.host.maskSecrets(probe.report)}\n`, "utf8");
     if (probe.cannotRun && this.isEnforcing(task)) {
@@ -2420,6 +2444,45 @@ export class TaskCoordinator {
       return;
     }
     if (probe.alreadyPasses.length > 0) this.update(taskId, { todayCheck: `${probe.alreadyPasses.map((command) => `\`${command}\``).join(", ")} already passed there (${path}).` });
+  }
+
+  // How each criterion will be proven is settled at intake, while the person is there: a criterion
+  // with no command to check it, or one that already passes or cannot run on the target branch, is a
+  // problem with the task, and the task waits for its author.
+  private async judgeProofPlan(taskId: string, plan: readonly (string | null)[], probe: AcceptanceProbe | null): Promise<void> {
+    const task = this.requireTask(taskId);
+    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    if (criteria.length === 0) return;
+    const results = new Map((probe?.results ?? []).map((result) => [result.command, result]));
+    const allowed = this.developerOf(task)?.commandAllowlist ?? [];
+    const proofPlan = criteria.map((criterion, index): PlannedProof => {
+      const command = plan[index] ?? null;
+      if (MANUAL_CHECK_PATTERN.test(criterion)) return { criterion, command, status: "manual", detail: "người giao việc chấp nhận tự kiểm trên PR" };
+      if (!command) return { criterion, command: null, status: "none", detail: "chưa có lệnh nào để Agent Fleet tự kiểm tiêu chí này" };
+      if (!isCommandAllowed(command, allowed)) return { criterion, command, status: "cannot-run", detail: "developer không được chạy lệnh này" };
+      const result = results.get(command);
+      if (!result) return { criterion, command, status: "fails", detail: "chưa chạy thử trên nhánh đích" };
+      if (result.outcome === "passes") return { criterion, command, status: "passes", detail: "đã pass trên nhánh đích, trước khi có thay đổi" };
+      if (result.outcome === "cannot-run") return { criterion, command, status: "cannot-run", detail: `không chạy được ở đây: ${result.detail}` };
+      return { criterion, command, status: "fails", detail: `fail trên nhánh đích như mong đợi: ${result.detail}` };
+    });
+    this.update(taskId, { proofPlan });
+    if (!this.antiStuckOf(task).handoverGate || !this.isEnforcing(task)) return;
+    const problems = proofPlan.flatMap((proof, index) => {
+      const name = `Tiêu chí ${index + 1} "${proof.criterion}"`;
+      if (proof.status === "none") return [`${name} chưa có cách nào để Agent Fleet tự kiểm. Viết lại cho kiểm được (ai, ở đâu, trường hợp nào, ra kết quả gì), hoặc thêm "(kiểm tay)" ở cuối dòng nếu bạn chấp nhận tự kiểm trên PR.`];
+      if (proof.status === "passes") return [`${name}: lệnh \`${proof.command}\` đã pass trên nhánh đích, nên không chứng minh được thay đổi. Hoặc tiêu chí đã đạt sẵn, hoặc tiêu chí chưa nói rõ điều gì phải khác đi.`];
+      if (proof.status === "cannot-run") return [`${name}: lệnh \`${proof.command}\` ${proof.detail}. Sửa môi trường hoặc quyền của developer, hoặc thêm "(kiểm tay)" ở cuối dòng.`];
+      return [];
+    });
+    if (problems.length === 0) return;
+    await this.stopEarly(taskId, "not-ready", `The task was not queued, because some criteria cannot be proven by Agent Fleet:\n${problems.map((line) => `- ${line}`).join("\n")}`, "spec", true);
+  }
+
+  private describeProofPlan(task: Task): string {
+    const plan = (task.proofPlan ?? []).filter((proof) => proof.command && proof.status === "fails");
+    if (plan.length === 0) return "";
+    return `At intake, Agent Fleet planned one command to prove each of these criteria, and ran it on the target branch, where it fails as it should before the change. Make each pass by making the criterion work (write the test it runs if it does not exist yet, testing the real behaviour); QC gives these as its Lệnh unless it finds a better check:\n${plan.map((proof) => `- ${proof.criterion}: \`${proof.command}\``).join("\n")}`;
   }
 
   // Two tasks may change the same contract or migration in separate worktrees; the later one waits

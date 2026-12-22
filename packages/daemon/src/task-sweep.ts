@@ -69,6 +69,7 @@ export function taskOutcomesOf(tasks: readonly Task[], now: Date, days = 7): Tas
     mergedAsIs: merged.filter((landing) => landing.changedByPerson === false).length,
     changedByPerson: merged.filter((landing) => landing.changedByPerson === true).length,
     reopened: tasks.filter((task) => recent(task.reopenedAt)).length,
+    specEscapes: tasks.filter((task) => recent(task.specEscape?.at)).map((task) => ({ title: task.title, reason: task.specEscape?.reason ?? "" })),
   };
 }
 
@@ -90,7 +91,7 @@ export function renderSweepReport(report: Omit<SweepReport, "reportPath">): stri
     ),
     ...section("Sweep errors", report.errors.map((error) => `- ${error}`)),
     ...(report.outcomes
-      ? [`## Finished tasks, last ${report.outcomes.days} days`, `- Pull requests merged: ${report.outcomes.merged} (as Agent Fleet left them: ${report.outcomes.mergedAsIs}; a person added commits first: ${report.outcomes.changedByPerson}; unknown: ${report.outcomes.merged - report.outcomes.mergedAsIs - report.outcomes.changedByPerson})`, `- Tasks reopened: ${report.outcomes.reopened}`, ""]
+      ? [`## Finished tasks, last ${report.outcomes.days} days`, `- Pull requests merged: ${report.outcomes.merged} (as Agent Fleet left them: ${report.outcomes.mergedAsIs}; a person added commits first: ${report.outcomes.changedByPerson}; unknown: ${report.outcomes.merged - report.outcomes.mergedAsIs - report.outcomes.changedByPerson})`, `- Tasks reopened: ${report.outcomes.reopened}`, `- Problems with the task itself found only after it was handed over: ${report.outcomes.specEscapes.length}`, ...report.outcomes.specEscapes.map((escape) => `  - ${escape.title}: ${escape.reason}`), ""]
       : []),
   ].join("\n");
 }

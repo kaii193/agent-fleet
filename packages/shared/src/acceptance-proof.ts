@@ -4,6 +4,8 @@ const PROOF_HEADING_PATTERN = /^##\s*(?:Tiêu chí hoàn thành|Acceptance crite
 const SECTION_END_PATTERN = /^(?:#{1,2}\s|Summary:|\**Verdict:)/i;
 const FENCE_PATTERN = /^\s*(?:```|~~~)/;
 const CRITERION_HEADING_PATTERN = /^###\s*(?:\d+\.\s*)?(.+?)\s*$/;
+// The command a verifier gives for a criterion: <sub>Lệnh: `<command>`</sub>.
+const COMMAND_PATTERN = /Lệnh\s*:\s*`([^`]+)`/u;
 const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Cần người làm|Kiểm tay)(?![\p{L}])/iu;
 const IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
 const LOCAL_IMAGE_PATH_PATTERN = /^(?:qc|proof)\/[\w./-]+\.(?:png|jpe?g|webp|gif)$/i;
@@ -18,6 +20,8 @@ export type CriterionResult = "met" | "not-met" | "manual";
 export interface CriterionProof {
   criterion: string;
   result: CriterionResult;
+  // The command the verifier says reproduces its proof, when it gave one.
+  command?: string | null;
 }
 
 export function criteriaOf(description: string): string[] {
@@ -88,9 +92,13 @@ export function criterionProofsOf(section: string): CriterionProof[] {
     }
     const word = RESULT_PATTERN.exec(line)?.[1];
     if (word && criterion) {
-      proofs.push({ criterion, result: resultOf(word) });
+      proofs.push({ criterion, result: resultOf(word), command: null });
       criterion = "";
+      continue;
     }
+    const command = COMMAND_PATTERN.exec(line)?.[1]?.trim();
+    const last = proofs.at(-1);
+    if (command && last && !last.command) last.command = command;
   }
   return proofs;
 }

@@ -119,6 +119,12 @@ The watchdog counted any change in the worktree as progress, so a developer gues
 
 `recovery-check.ts`: the missing-permission check now expects wait-and-retry, as decided on 2026-12-22. `acceptance-check.ts`: the repeated-goal check reads `diagnosesUsed`, since a draft resets `diagnosisCount`. Checks: unit 184 passed, 1 failed (the same); `watchdog-check` 20/20 (W10, W11, W13 new); `stuck-check` 20/20 (T6d split, T12 spec draft); acceptance 33/41 and recovery 20/25 with the same failing checks as before; rescue, restart-resume, sweep, pr-review pass.
 
+## Addendum: what "done" means
+
+Done meant "the verifier said Đạt". Now (design 5.16): Agent Fleet reruns the command the verifier gives for each passed criterion (pass = strong, fail = not met, none = a box for the person); runs the acceptance commands itself after each round, putting back an acceptance script the developer changed; lists changed existing tests, CI, fixtures and added fakes as boxes; stops at intake a request with outcomes no criterion covers (supervisor `Uncovered:`); merges on its own only with every proof rerun. After merging it records whether a person added commits (head vs the last commit Agent Fleet pushed) and reopenings; the sweep reports both for 7 days. Tool-output summaries and `fake-gh.mjs` (`headRefOid`, empty squash) changed for this.
+
+Checks: unit 188 passed, 1 failed (the same); `stuck-check` 25/25 (O1 yardstick put back, O2 QC command fails on rerun, O3 existing test changed, O4 weak proof box, O5 merged as is vs changed by a person); `watchdog-check` 21/21 (G6 uncovered request); `acceptance-check` 36/41, three of master's failing checks now pass (the daemon runs the acceptance commands again), the five left are among master's; `recovery-check` 20/25 as before; rescue, restart-resume, sweep, pr-review pass.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

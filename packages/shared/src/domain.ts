@@ -123,6 +123,11 @@ export interface Task {
   needsPerson: string | null;
   criteria: string[];
   personTodos: string[];
+  proofChecks?: ProofCheck[] | undefined;
+  // Changes a person must look at before merging: existing tests, CI or fixtures changed, or a
+  // mock or fake service added. Set, they keep the task from merging on its own.
+  suspectChanges?: string[] | undefined;
+  reopenedAt?: string | null | undefined;
   isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
@@ -296,6 +301,10 @@ export interface AntiStuckSettings {
   // acceptance commands. A task that fails one waits at intake. Off only for repositories that
   // accept a task waiting for a person after the handover.
   handoverGate: boolean;
+  // Agent Fleet runs the task's acceptance commands itself after each round, as it does the gates,
+  // instead of trusting the verifier's report of them. Off for acceptance commands too slow or
+  // costly to run twice (a long eval).
+  rerunAcceptance: boolean;
 }
 
 export interface WatchdogSettings {
@@ -329,6 +338,7 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   probeAcceptance: true,
   watchdog: { ...DEFAULT_WATCHDOG },
   handoverGate: true,
+  rerunAcceptance: true,
 };
 
 export interface TaskDecision {
@@ -347,6 +357,19 @@ export interface TaskLanding {
   note: string | null;
   openedAt?: string | null;
   settledAt?: string | null;
+  // The last commit Agent Fleet pushed, and, once merged, whether a person added commits first.
+  agentHead?: string | null | undefined;
+  changedByPerson?: boolean | null | undefined;
+}
+
+// How Agent Fleet checked one criterion the verifier passed: it ran the verifier's command again
+// and it passed ("rerun"); there was no command it could run again ("weak": a person checks it); or
+// it ran it and it failed ("failed": the criterion is not met).
+export interface ProofCheck {
+  criterion: string;
+  strength: "rerun" | "weak" | "failed";
+  command: string | null;
+  detail: string;
 }
 
 export interface StorageUsage {
@@ -436,6 +459,17 @@ export interface SweepReport {
   waitingTasks: SweepTaskNote[];
   stalePullRequests: SweepPullRequest[];
   errors: string[];
+  // Whether finished tasks really did what was asked, over the last days: merged as Agent Fleet
+  // left them, or a person added commits first, or reopened.
+  outcomes?: TaskOutcomes | undefined;
+}
+
+export interface TaskOutcomes {
+  days: number;
+  merged: number;
+  mergedAsIs: number;
+  changedByPerson: number;
+  reopened: number;
 }
 
 export interface TeamFileStatus {

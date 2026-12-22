@@ -152,6 +152,8 @@ Thiếu điều nào thì task dừng ở cổng, `stop.md` ghi rõ thiếu gì;
 - **Trước khi chạy**: lệnh nghiệm thu được chạy thử trên nhánh đích; không chạy được thì task dừng ngay, đã pass sẵn thì chỉ ghi chú cho developer và verifier.
 - **Tránh giẫm nhau**: hai task cùng sửa `openapi.yaml`, `ERD.md` hay migration thì task sau chờ task trước xong.
 
+**Thế nào là xong.** Task chỉ được báo xong khi: QC ghi Đạt cho từng tiêu chí kèm một lệnh, và Agent Fleet tự chạy lại lệnh đó thấy pass (không lệnh hoặc không chạy lại được thì PR có ô "Kiểm tay" cho bạn); lệnh nghiệm thu do chính Agent Fleet chạy (file script nghiệm thu mà developer sửa sẽ bị đặt lại như trên nhánh đích); gate không hỏng; test, CI hay fixture có sẵn bị sửa, hoặc thêm mock/fake, thì PR có ô để bạn xem; và ở cổng, yêu cầu có phần nào không tiêu chí nào phủ thì task dừng ở cổng. Chỉ task chứng minh đủ mới được tự merge. Sau khi merge, báo cáo sweep đếm trong 7 ngày: PR merge nguyên như Agent Fleet để lại, PR bạn phải thêm commit, task bị mở lại.
+
 Đo lời hứa "đã giao thì không dừng": `node scripts/handover-report.ts` liệt kê task đang chờ người sau khi giao, theo lý do; lý do ngoài danh sách cho phép làm lệnh trả về lỗi. Để PR nháp không bị merge khi còn việc dở, chép `templates/github/agent-fleet-person-todos.yml` vào `.github/workflows/` của repo và đặt check "Agent Fleet: việc cần người" là bắt buộc trong branch protection.
 
 Khi kết thúc sớm, task có `stop.md`: tiêu chí đạt/chưa, đã tiêu bao nhiêu, vì sao dừng, bạn làm gì tiếp. Cấu hình theo từng repo trong `team.json`, mục `antiStuck` (xem ví dụ trong design doc). `"policy": "shadow"` chỉ ghi lại "lẽ ra làm gì" vào `anti-stuck-shadow.md` mà không dừng thật.

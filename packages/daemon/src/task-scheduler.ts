@@ -8,6 +8,8 @@ export interface ReadinessVerdict {
   risk: TaskRisk | null;
   reasons: string;
   commitTitle: string | null;
+  // Parts of the request no "Done when:" line covers, or null when every part is covered.
+  uncovered: string | null;
 }
 
 const ISSUE_PATTERN = /^\s*\**issue:\**\s*(required|not-required)\b/im;
@@ -15,6 +17,7 @@ const RISK_PATTERN = /^\s*\**risk:\s*(low|medium|high)\b/im;
 const REASONS_PATTERN = /^\s*\**reasons:\**\s*(.+)$/im;
 const COMMIT_PATTERN = /^\s*\**commit:\**\s*`?([a-z]+(?:\([a-z0-9-]+\))?!?: .+?)`?\s*$/im;
 const MAX_COMMIT_TITLE_LENGTH = 100;
+const UNCOVERED_PATTERN = /^\s*\**uncovered:\**\s*(.+)$/im;
 const RISKS: Record<string, TaskRisk> = { low: "low", medium: "medium", high: "high" };
 
 export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | null {
@@ -22,7 +25,8 @@ export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | n
   if (!risk) return null;
   const reasons = REASONS_PATTERN.exec(finalMessage)?.[1]?.trim() ?? "";
   const commitTitle = COMMIT_PATTERN.exec(finalMessage)?.[1]?.trim().slice(0, MAX_COMMIT_TITLE_LENGTH) ?? null;
-  return { needsIssue: ISSUE_PATTERN.exec(finalMessage)?.[1]?.toLowerCase() === "required", risk, reasons, commitTitle };
+  const uncovered = UNCOVERED_PATTERN.exec(finalMessage)?.[1]?.trim() ?? "";
+  return { needsIssue: ISSUE_PATTERN.exec(finalMessage)?.[1]?.toLowerCase() === "required", risk, reasons, commitTitle, uncovered: uncovered && !/^(none|không|khong)\b/i.test(uncovered) ? uncovered : null };
 }
 
 export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {

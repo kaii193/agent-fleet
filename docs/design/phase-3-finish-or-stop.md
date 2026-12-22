@@ -342,7 +342,21 @@ Detecting a developer that guesses is half of it; the other half is making the n
 
 A task is still done only when the verifier proves every criterion and no gate that passed before fails.
 
-## 6. Data and settings changes
+### 5.16 What "done" means: the request was carried out
+
+A task is reported done only when:
+
+1. **Every criterion works, shown by a command Agent Fleet ran again itself.** The verifier gives, for each criterion it passes, one command that checks it (`<sub>Lệnh: \`…\`</sub>`). Agent Fleet runs that command again in the home worktree (`checkProofs`): it passes, the proof is `rerun`; it fails, the criterion is not met and the work goes back; there is no command, the command is not one the developer may run, or it cannot run here (a server, a key, a time-out), the proof is `weak` and the pull request gets a box "Kiểm tay tiêu chí …" for the person. The pull request lists each criterion with how it was checked (`## Agent Fleet tự kiểm lại`).
+2. **The task's acceptance commands pass when Agent Fleet runs them itself**, after each round, with the gates (`verifyTask`; `antiStuck.rerunAcceptance`, on by default, off for a command too costly to run twice). Before running them, a file they run that the developer changed is put back as it is on the target branch (`restoreYardsticks`): the acceptance commands are the task's yardstick.
+3. **No gate that passed on the target branch fails.**
+4. **Nothing that can make checks pass without the product working is left unseen**: an existing test, snapshot, fixture or CI file changed or deleted, or a mock, fake or stub added outside the tests (`suspect-changes.ts`), is a box on the pull request for the person.
+5. **The criteria cover the request.** At intake the supervisor names any concrete outcome the request asks for that no "Done when:" line checks (`Uncovered:`); the handover gate stops such a task at intake (R10), while its author can still add the criterion.
+
+Only a task with every proof `rerun` and nothing in 4 counts as proven (`isProven`) and may merge on its own; anything else waits for a person to merge.
+
+After the fact, success is measured, not assumed: when a pull request merges, Agent Fleet compares its head with the last commit Agent Fleet pushed to that branch (`changedByPerson`), and records when a done task is reopened. The sweep report counts, over the last 7 days, pull requests merged as Agent Fleet left them, merged after a person added commits, and tasks reopened (`taskOutcomesOf`).
+
+
 
 - `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Task.nextAttemptAt`, `LedgerRound.stuckRun`. `Run`: `model`, `resumeSessionId`, `watchdog`, `pid`, `spawnedAt`.
 - `RepositorySettings` and `team.json`: one optional `antiStuck` object per repository; `reviewRounds` stays:
@@ -386,6 +400,7 @@ A task is still done only when the verifier proves every criterion and no gate t
 | Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
 | Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
 | Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
+| What done means (5.16) | `task-coordinator.ts` `checkProofs`, `suspectChangesIn`, `isProven`, `changedByPerson`; `orchestrator.ts` `verifyTask`, `restoreYardsticks`, `runInHomeWorktree`; `suspect-changes.ts`; `task-sweep.ts` `taskOutcomesOf`; `task-landing.ts` `pullRequestHead` |
 | Handover gate (R1–R9) | `handover-gate.ts`; `task-coordinator.ts` `runIntakeChecks`, `checkReadyForHandover`, re-check on Start in `startTogether`; `orchestrator.ts` `rescuerActsOn` |
 | Settings | `shared/src/domain.ts` (`AntiStuckSettings`, `DEFAULT_ANTI_STUCK`), `state-store.ts` (`antiStuckSchema`), `team-file.ts` |
 

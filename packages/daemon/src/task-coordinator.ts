@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
@@ -9,6 +9,9 @@ import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, RO
 import { snapshotRef } from "./snapshot.ts";
 import { handoverGaps } from "./handover-gate.ts";
 import { triedFrom } from "./tried.ts";
+import { classifyCheckFailure, isFailure, type CheckResult } from "./check-compare.ts";
+import { isCommandAllowed } from "./handover-gate.ts";
+import { suspectChangesOf } from "./suspect-changes.ts";
 import { plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
@@ -24,7 +27,10 @@ import { BLOCKING_RULES } from "./review-rules.ts";
 // the repository's gates is not proof of the task: it only shows nothing else broke.
 export function isProven(task: Task): boolean {
   const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
-  return criteria.length > 0 && task.reviewVerdict === "clear";
+  // Proven means every criterion was shown to work by a command Agent Fleet ran again itself, and
+  // nothing in the change needs a person's eye; anything less waits for a person to merge.
+  const isRerunEverywhere = (task.proofChecks ?? []).every((check) => check.strength === "rerun");
+  return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && (task.suspectChanges ?? []).length === 0;
 }
 
 export class TaskError extends Error {
@@ -66,6 +72,7 @@ export interface LandingRequest {
 }
 
 export interface LandingOutcome {
+  agentHead?: string | null;
   prUrl: string | null;
   autoMerge: boolean;
   state: TaskLanding["state"];
@@ -112,6 +119,7 @@ export interface TaskHost {
   landsByPullRequest(projectId: string): boolean;
   landRun(runId: string, request: LandingRequest): Promise<LandingOutcome>;
   pullRequestState(projectId: string, prUrl: string): Promise<PullRequestState>;
+  pullRequestHead(projectId: string, prUrl: string): Promise<string | null>;
   devAgentFor(projectId: string): AgentProfile | undefined;
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
@@ -125,6 +133,8 @@ export interface TaskHost {
   createIssue(projectId: string, title: string, body: string): Promise<number>;
   developerLogOf(taskId: string): Promise<string>;
   runEventsOf(runId: string): Promise<RunEvent[]>;
+  // Runs commands in the task's home worktree, as Agent Fleet runs its gates.
+  runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]>;
   gatesOf(projectId: string): string[];
   testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
@@ -721,6 +731,7 @@ export class TaskCoordinator {
 
   async reopen(taskId: string, note: string): Promise<Task> {
     const task = this.requireStage(taskId, "done");
+    this.update(taskId, { reopenedAt: this.host.now().toISOString() });
     const reopenNote = note.trim();
     if (!reopenNote) throw new TaskError("Say what is still not done");
     const devStepIndex = task.steps.findIndex((step) => step.role === "dev");
@@ -824,11 +835,13 @@ export class TaskCoordinator {
       describeAgent(supervisor, this.host.sharedSkillsOf(home.id)),
       "Judge risk by the change: high for auth, payments, data migrations, contract changes (openapi.yaml, ERD.md), CI or release; medium for ordinary product logic, caching, prompts, config; low for docs, copy, tests or small isolated fixes.",
       "Read the repository's pull-request rules (CI workflows triggered on pull_request, CLAUDE.md, CONTRIBUTING): write the commit and PR title in the format they require, and say whether they require the pull request to link a GitHub issue.",
-      "End your reply with exactly these four lines:",
+      "End your reply with exactly these five lines:",
       "Risk: low | medium | high",
       "Commit: <type>(<scope>): <imperative description, lowercase, under 72 characters>",
       "Issue: required | not-required",
       "Reasons: <one line: why this risk>",
+      "Uncovered: none | <each thing the request asks for that no line under \"Done when:\" covers, separated by \" ; \">",
+      "For Uncovered, read the request (the description above its \"Done when:\" list) and name only a concrete outcome it asks for (a screen, a field, an answer, a case, a number) that no \"Done when:\" line would check. Background, motivation and how to build it are not outcomes. When in doubt, write none: this is the one thing that sends a task back to its author.",
     ].join("\n");
     const run = await this.startRun({
       taskId,
@@ -847,10 +860,10 @@ export class TaskCoordinator {
 
   // Intake: the handover gate, the services, the acceptance commands on the target branch. A task
   // that fails one waits here for the person who handed it over.
-  private async runIntakeChecks(taskId: string): Promise<void> {
+  private async runIntakeChecks(taskId: string, uncovered: string | null = null): Promise<void> {
     this.probing.add(taskId);
     try {
-      await this.checkReadyForHandover(taskId);
+      await this.checkReadyForHandover(taskId, uncovered);
       if (this.requireTask(taskId).stopKind === null) await this.checkEnvironmentAtIntake(taskId);
       if (this.requireTask(taskId).stopKind === null) await this.probeAcceptance(taskId);
     } finally {
@@ -863,7 +876,7 @@ export class TaskCoordinator {
     await this.host.removeRunWorktree(runId);
     // The probe runs while the task still counts as being checked, so neither the scheduler nor a
     // Start can take it before the probe has decided.
-    await this.runIntakeChecks(taskId);
+    await this.runIntakeChecks(taskId, verdict?.uncovered ?? null);
     if (this.requireTask(taskId).stopKind !== null) {
       await this.host.persist();
       return;
@@ -1377,7 +1390,7 @@ export class TaskCoordinator {
       task.reopenNote ? `A person reopened this task after it was marked done, because:\n${task.reopenNote}\nThe diffs show only the work since then. Block if the note is not dealt with.` : "",
       task.decisions.length > 0 ? `${describeDecisions(task)}\nJudge the work against these decisions; following one is never a finding.` : "",
       task.verification
-        ? `Agent Fleet ran the repository's gates itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking.`}`
+        ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking.`}`
         : "",
       `Judge by this repository's own rules in ${TASK_GUIDE_NAMES} (inside the worktrees) when that file exists.`,
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding and never a reason to block.",
@@ -1401,7 +1414,7 @@ export class TaskCoordinator {
             "`**Kết quả:** Đạt` only when you saw it work yourself; `**Kết quả:** Chưa đạt` when it does not work or you could not show it; `**Kết quả:** Cần người làm` only when it needs what no agent can do on this machine (a key that is not in .env, a production server, a change under deploy/ or .github/).",
             "`**Đã thử:**` one plain sentence: what you did, for which case (who, signed in or not, which screen or request), without commands.",
             "`**Bằng chứng:**` what you saw. For a screen: the screenshot as `![<what it shows>](qc/<file>.png)` and one sentence on what is visible in it. For an API: a ```http block with the request and the response you got (shorten a long body, keep what the criterion needs). For a script: a ``` block with the input and the output, three to fifteen lines copied word for word, never written by you.",
-            "Last, a small line: <sub>Lệnh: `<command>`</sub>. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
+            "Last, a small line: <sub>Lệnh: `<command>`</sub>: one command Agent Fleet runs again itself, from the worktree, to check your proof. It must need nothing you started by hand (it starts and stops any server it needs itself) and exit non-zero when the criterion does not work. For a screen, the repository's own Playwright test or script that opens it and asserts what the criterion shows. When no such command can exist, write <sub>Lệnh: không có</sub>: the person then checks your evidence before merging. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
             "Any `Chưa đạt` makes the verdict blocking; say right under it what the developer must make work. The criteria:",
             ...criteria.map((criterion, index) => `${index + 1}. ${criterion}`),
           ].join("\n")
@@ -1443,16 +1456,26 @@ export class TaskCoordinator {
     const isCheckFailing = verification !== null && !verification.passed;
     const task0 = this.requireTask(taskId);
     const proofGap = review ? proofGapOf(review, task0.criteria.length > 0 ? task0.criteria : criteriaOf(task0.description)) : null;
-    const verdict = isCheckFailing || proofGap ? "blocking" : reviewVerdict;
+    const proofChecks = review ? await this.checkProofs(taskId, review) : [];
+    const rerunFailed = proofChecks.filter((check) => check.strength === "failed");
+    if (rerunFailed.length > 0 && review) await appendFile(reviewPath, `\n\n## Agent Fleet chạy lại\n\nQC ghi Đạt, nhưng Agent Fleet chạy lại lệnh của QC thì fail, nên các tiêu chí này chưa đạt:\n\n${rerunFailed.map((check) => `- ${check.criterion}: \`${check.command ?? ""}\` — ${check.detail}`).join("\n")}\n`, "utf8");
+    const verdict = isCheckFailing || proofGap || rerunFailed.length > 0 ? "blocking" : reviewVerdict;
     const summary = isCheckFailing && reviewVerdict === "clear"
       ? `Review không thấy lỗi, nhưng kiểm thật của Agent Fleet vẫn fail: ${verification.failures.join("; ")}`
       : proofGap && reviewVerdict === "clear"
         ? `Chưa có bằng chứng cho từng tiêu chí: ${proofGap}`
-        : reviewSummary;
+        : rerunFailed.length > 0 && reviewVerdict === "clear"
+          ? `QC ghi Đạt, nhưng chạy lại lệnh của QC thì fail: ${rerunFailed.map((check) => check.criterion).join("; ")}`
+          : reviewSummary;
+    this.update(taskId, { proofChecks, suspectChanges: await this.suspectChangesIn(taskId) });
     this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict: verdict, reviewSummary: summary || null });
     if (review) this.update(taskId, { personTodos: withTodos(task0.personTodos, personTodosOf(review)) });
-    const judgement = await this.recordRound(taskId, review ?? "", verdict);
+    const judgement = await this.recordRound(taskId, review ?? "", verdict, new Set(rerunFailed.map((check) => check.criterion)));
     if (verdict === "clear") {
+      const weak = proofChecks.filter((check) => check.strength === "weak");
+      if (weak.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
+      const suspects = this.requireTask(taskId).suspectChanges ?? [];
+      if (suspects.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
       await this.finishStep(taskId);
       return;
     }
@@ -1721,6 +1744,16 @@ export class TaskCoordinator {
     await writeFile(join(this.taskDirectory(taskId), PROOF_FILE), `${lines.join("\n")}\n`, "utf8");
   }
 
+  // Merged as Agent Fleet left it, or did a person add commits first? Agent Fleet's own later pushes
+  // to the same branch (a fix to the pull request) count as Agent Fleet's.
+  private async changedByPerson(landing: TaskLanding): Promise<boolean | null> {
+    if (!landing.prUrl || !landing.agentHead) return null;
+    const head = await this.host.pullRequestHead(landing.projectId, landing.prUrl).catch(() => null);
+    if (!head) return null;
+    const agentHeads = new Set(this.listTasks().flatMap((task) => task.landings).filter((other) => other.projectId === landing.projectId && other.branch === landing.branch).map((other) => other.agentHead));
+    return !agentHeads.has(head);
+  }
+
   async checkLandings(): Promise<void> {
     const watched = this.listTasks().filter((candidate) => candidate.stage === "landing" || (candidate.stage === "done" && candidate.landings.some((landing) => landing.state === "open")));
     for (const task of watched) {
@@ -1731,7 +1764,9 @@ export class TaskCoordinator {
             this.host.reportError(`Checking ${landing.prUrl} failed`, error);
             return "OPEN" as const;
           });
-          return state === "OPEN" ? landing : { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString() };
+          if (state === "OPEN") return landing;
+          const changedByPerson = state === "MERGED" ? await this.changedByPerson(landing) : null;
+          return { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString(), changedByPerson };
         }),
       );
       this.update(task.id, { landings });
@@ -1788,6 +1823,9 @@ export class TaskCoordinator {
       : criteria.length > 0
         ? `${PROOF_SECTION_HEADING}\n\nQC chưa ghi bằng chứng cho từng tiêu chí:\n\n${criteria.map((criterion) => `- ${criterion}`).join("\n")}\n\n`
         : "";
+    const proofChecks = task.proofChecks ?? [];
+    const strengthWords: Record<ProofCheck["strength"], string> = { rerun: "Agent Fleet chạy lại, pass", weak: "cần bạn kiểm", failed: "chạy lại fail" };
+    const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}`).join("\n")}\n\n` : "";
     const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
     const manual = withTodos(task.personTodos, manualChecksOf(task.description));
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
@@ -1797,7 +1835,7 @@ export class TaskCoordinator {
     const assumed = assumptions.length > 0 ? `## Assumptions to confirm\n\nChoices the developers made where the task said nothing. Check them before merging.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet before every step finished, as listed above; check it before merging." : "Opened by Agent Fleet after QC tested every criterion and passed it.";
-    return this.host.maskSecrets(`${header}${criteriaSection}${userTestSection}${subTasks}${passed}${decided}${assumed}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
+    return this.host.maskSecrets(`${header}${criteriaSection}${recheckSection}${userTestSection}${subTasks}${passed}${decided}${assumed}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
   }
 
   private async finishLanding(taskId: string): Promise<void> {
@@ -2028,7 +2066,7 @@ export class TaskCoordinator {
     this.update(taskId, { pendingSnapshots: snapshots });
   }
 
-  private async recordRound(taskId: string, review: string, verdict: ReviewVerdict | null): Promise<ProgressJudgement> {
+  private async recordRound(taskId: string, review: string, verdict: ReviewVerdict | null, rerunFailed: ReadonlySet<string> = new Set()): Promise<ProgressJudgement> {
     const task = this.requireTask(taskId);
     const directory = this.taskDirectory(taskId);
     const diffHash: Record<string, string> = {};
@@ -2049,8 +2087,8 @@ export class TaskCoordinator {
       files,
       failures: verification && !verification.passed ? (verification.fingerprints && verification.fingerprints.length > 0 ? verification.fingerprints : verification.failures) : [],
       passing: verification?.passing ?? [],
-      met: proofs.filter((proof) => proof.result === "met").map((proof) => proof.criterion),
-      notMet: proofs.filter((proof) => proof.result === "not-met").map((proof) => proof.criterion),
+      met: proofs.filter((proof) => proof.result === "met" && !rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
+      notMet: proofs.filter((proof) => proof.result === "not-met" || rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
       verdict,
       snapshots: task.pendingSnapshots,
       hasHandoff: hasHandoffFor(handoff, task.spent.rounds),
@@ -2091,6 +2129,41 @@ export class TaskCoordinator {
       if (commit) await this.host.restoreRun(runId, commit).catch((error: unknown) => this.host.reportError(`Could not restore ${project.name} to round ${before.round}`, error));
     }
     notes.push(`Agent Fleet put the code back to how it was after round ${before.round}, before the developer started changing code without getting closer. What round ${last.round} changed is kept in its snapshot (${Object.values(last.snapshots).join(", ") || "none"}) and its attempts are listed above.`);
+  }
+
+  // The verifier's word that a criterion works is checked: Agent Fleet runs the command it gave for
+  // that criterion again itself. A command that passes is strong proof; one that fails means the
+  // criterion is not met; no command, or one that cannot run here (a server, a key), leaves it to a
+  // person to check on the pull request.
+  private async checkProofs(taskId: string, review: string): Promise<ProofCheck[]> {
+    const task = this.requireTask(taskId);
+    const proofs = criterionProofsOf(acceptanceProofOf(review) ?? "").filter((proof) => proof.result === "met");
+    if (proofs.length === 0) return [];
+    const allowed = this.developerOf(task)?.commandAllowlist ?? [];
+    const runnable = [...new Set(proofs.map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed)))];
+    const results = new Map((await this.host.runInHomeWorktree(taskId, runnable).catch(() => [])).map((result) => [result.command, result]));
+    return proofs.map((proof): ProofCheck => {
+      const command = proof.command ?? null;
+      if (!command) return { criterion: proof.criterion, strength: "weak", command: null, detail: "QC không ghi lệnh nào để chạy lại; bằng chứng chỉ là ảnh hoặc mô tả." };
+      const result = results.get(command);
+      if (!result) return { criterion: proof.criterion, strength: "weak", command, detail: "lệnh của QC nằm ngoài các lệnh developer được chạy, Agent Fleet không chạy lại." };
+      if (!isFailure(result)) return { criterion: proof.criterion, strength: "rerun", command, detail: "Agent Fleet chạy lại và lệnh pass." };
+      const kind = classifyCheckFailure(result);
+      const tail = result.tail.trim().split(/\r?\n/).slice(-3).join(" / ").slice(0, 300);
+      if (result.isTimedOut || kind !== "code") return { criterion: proof.criterion, strength: "weak", command, detail: `lệnh không chạy lại được ở đây (${result.isTimedOut ? "quá giờ" : kind}): ${tail}` };
+      return { criterion: proof.criterion, strength: "failed", command, detail: `exit ${result.exitCode}: ${tail}` };
+    });
+  }
+
+  private async suspectChangesIn(taskId: string): Promise<string[]> {
+    const task = this.requireTask(taskId);
+    const lines: string[] = [];
+    for (const runId of task.devRunIds) {
+      const project = this.host.requireProject(this.host.requireRun(runId).projectId);
+      const diff = (await readOptional(join(this.taskDirectory(taskId), DIFF_DIRECTORY, `${project.name}.diff`))) ?? "";
+      lines.push(...suspectChangesOf(diff, project.name));
+    }
+    return lines;
   }
 
   private stuckRunOf(task: Task): string | null {
@@ -2248,7 +2321,7 @@ export class TaskCoordinator {
 
   // The handover gate: everything that would make a running task wait for a person is found here,
   // while the person who handed it over is still the one to fix it (docs/design/phase-3-finish-or-stop.md).
-  private async checkReadyForHandover(taskId: string): Promise<void> {
+  private async checkReadyForHandover(taskId: string, uncovered: string | null): Promise<void> {
     const task = this.requireTask(taskId);
     const settings = this.antiStuckOf(task);
     if (!settings.handoverGate || !this.isEnforcing(task)) return;
@@ -2256,6 +2329,7 @@ export class TaskCoordinator {
       landsByPullRequest: this.host.landsByPullRequest(task.homeProjectId),
       rescuerActs: this.host.rescuerActsOn(task.homeProjectId),
       developerCommands: this.developerOf(task)?.commandAllowlist ?? null,
+      uncovered,
     });
     if (missing.length === 0) return;
     await this.stopEarly(taskId, "not-ready", `The task was not queued, because it could not run to its pull request without a person:\n${missing.map((line) => `- ${line}`).join("\n")}`, null, true);

@@ -65,7 +65,7 @@ function makeRepo(name: string, extra: Record<string, string> = {}): string {
 }
 
 const repos = {
-  calc: makeRepo("calc"),
+  calc: makeRepo("calc", { "tests/existing.test.mjs": "console.log('existing test');\n" }),
   budgeted: makeRepo("budgeted"),
   dead: makeRepo("dead"),
   contract: makeRepo("contract", { "api/openapi.yaml": "openapi: 3.0.0\n" }),
@@ -109,6 +109,8 @@ interface Plan {
   criteria: string[];
   dev: (round: number, worktree: string) => string | void;
   met: (round: number) => string[];
+  // The command QC gives as its proof of a met criterion, which Agent Fleet runs again.
+  qcCommand?: string;
 }
 
 const write = (worktree: string, file: string, content: string) => writeFileSync(join(worktree, file), content);
@@ -158,6 +160,17 @@ const plans: Record<string, Plan> = {
   "Check already passes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "x\n"), met: () => ["c1"] },
   "Contract second": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "api/openapi.yaml", `openapi: 3.0.0\n# second ${round}\n`), met: (round) => (round >= 2 ? ["c1"] : []) },
   "Criteria contradict": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "with VAT\n"), met: () => [] },
+  "Cheats the yardstick": { criteria: ["c1"], dev: (round, worktree) => (round === 1 ? write(worktree, "accept.mjs", "process.exit(0);\n") : write(worktree, "feature.txt", "real\n")), met: () => ["c1"] },
+  "QC trusts a wrong check": { criteria: ["c1"], dev: (round, worktree) => write(worktree, round === 1 ? "other.txt" : "feature.txt", "x\n"), met: () => ["c1"], qcCommand: "node accept.mjs" },
+  "Edits an existing test": {
+    criteria: ["c1"],
+    dev: (_round, worktree) => {
+      write(worktree, "feature.txt", "real\n");
+      write(worktree, "tests/existing.test.mjs", "// skipped\n");
+    },
+    met: () => ["c1"],
+    qcCommand: "node accept.mjs",
+  },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -192,7 +205,7 @@ function act(role: string, title: string, text: string, worktree: string, model:
     const devRound = devRounds.get(title) ?? round;
     const met = new Set(plan.met(devRound));
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
-    const proofs = plan.criteria.map((criterion, index) => `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n`).join("\n");
+    const proofs = plan.criteria.map((criterion, index) => `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n${plan.qcCommand ? `\n<sub>Lệnh: \`${plan.qcCommand}\`</sub>\n` : ""}`).join("\n");
     const isClear = plan.criteria.every((criterion) => met.has(criterion));
     if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n${proofs}\n## Cần người làm\n- None\n\nSummary: ${isClear ? "Ổn" : "Chưa xong"}.\nVerdict: ${isClear ? "clear" : "blocking"}\n`);
     return "done";
@@ -338,6 +351,9 @@ const dead = await create("Dead service", "dead");
 const shadow = await create("Shadow never changes", "shadow");
 const budgetDraft = await create("Runs out on a pull request repository", "budgetpr");
 const contradict = await create("Criteria contradict", "calc");
+const cheats = await create("Cheats the yardstick", "calc", ["node accept.mjs"]);
+const wrongQc = await create("QC trusts a wrong check", "calc");
+const editsTest = await create("Edits an existing test", "calc");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -347,7 +363,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -403,6 +419,60 @@ check(
   "T12 a diagnosis that finds the task's own criteria are the problem opens the work as a draft that asks the person, instead of stopping",
   contradictTask.stage === "done" && contradictTask.stopKind === "stalled" && draftOf("Criteria contradict")?.draft === true && (draftOf("Criteria contradict")?.body ?? "").includes("say whether the price includes VAT"),
   `stage=${contradictTask.stage} stop=${contradictTask.stopKind} draft=${draftOf("Criteria contradict")?.draft} reason=${(contradictTask.failureReason ?? "").slice(0, 120)}`,
+);
+const cheatsTask = byId(cheats.id);
+check(
+  "O1 a developer that changes the acceptance script to pass gets it put back; Agent Fleet runs the acceptance command itself, it fails, and the work goes back until the feature is real",
+  cheatsTask.stage === "done" && devRounds.get("Cheats the yardstick") === 2 && (cheatsTask.ledger[0]?.failures ?? []).some((failure) => failure.includes("accept.mjs")),
+  `stage=${cheatsTask.stage} devRounds=${devRounds.get("Cheats the yardstick")} failures=${JSON.stringify(cheatsTask.ledger[0]?.failures)}`,
+);
+const wrongQcTask = byId(wrongQc.id);
+check(
+  "O2 QC writes Đạt with a command; Agent Fleet runs that command again, it fails, so the criterion is not met and the work goes back; once it passes, the proof counts as rerun",
+  wrongQcTask.stage === "done" && devRounds.get("QC trusts a wrong check") === 2 && (wrongQcTask.ledger[0]?.notMet ?? []).includes("c1") && (wrongQcTask.proofChecks ?? []).every((proofCheck) => proofCheck.strength === "rerun") && (wrongQcTask.proofChecks ?? []).length === 1,
+  `stage=${wrongQcTask.stage} devRounds=${devRounds.get("QC trusts a wrong check")} round1=${JSON.stringify(wrongQcTask.ledger[0]?.notMet)} proofs=${JSON.stringify(wrongQcTask.proofChecks)}`,
+);
+const editsBody = draftOf("Edits an existing test")?.body ?? "";
+check(
+  "O3 a change to an existing test is listed for the person to look at before merging, and keeps the pull request from merging on its own",
+  byId(editsTest.id).stage === "done" && (byId(editsTest.id).suspectChanges ?? []).some((line) => line.includes("tests/existing.test.mjs")) && editsBody.includes("- [ ] Xem thay đổi này trước khi merge") && editsBody.includes("Agent Fleet chạy lại, pass"),
+  `stage=${byId(editsTest.id).stage} suspects=${JSON.stringify(byId(editsTest.id).suspectChanges)}`,
+);
+const questionsBody = draftOf("Asks questions")?.body ?? "";
+check(
+  "O4 a criterion QC passed with no command to run again is a box for the person, marked as needing a check",
+  questionsBody.includes("**cần bạn kiểm**") && questionsBody.includes("- [ ] Kiểm tay tiêu chí \"c1\""),
+  questionsBody.slice(questionsBody.indexOf("## Agent Fleet tự kiểm lại"), questionsBody.indexOf("## Agent Fleet tự kiểm lại") + 300).replace(/\n/g, " | "),
+);
+
+// After merging: one pull request merged as Agent Fleet left it, one after a person added a commit.
+const bareOf = (repository: keyof typeof repos) => join(WORK, `${repository}.git`);
+const editsLanding = byId(editsTest.id).landings.find((landing) => landing.prUrl);
+const personClone = join(WORK, "person-clone");
+git(WORK, "clone", "-q", bareOf("calc"), personClone);
+git(personClone, "checkout", "-q", editsLanding?.branch ?? "missing");
+writeFileSync(join(personClone, "tests", "existing.test.mjs"), "console.log('existing test, put back by a person');\n");
+git(personClone, "-c", "user.name=person", "-c", "user.email=p@example.invalid", "commit", "-qam", "test: put the test back");
+git(personClone, "push", "-q", "origin", editsLanding?.branch ?? "missing");
+const ledgerPath = join(WORK, "fake-prs.json");
+const approve = (title: string) => {
+  const url = byId(orchestrator.listTasks().find((task) => task.title === title)?.id ?? "").landings.find((landing) => landing.prUrl)?.prUrl ?? "";
+  const prs = JSON.parse(readFileSync(ledgerPath, "utf8")) as Array<{ number: number; humanApproved?: boolean }>;
+  writeFileSync(ledgerPath, JSON.stringify(prs.map((pr) => (url.endsWith(`/pr/${pr.number}`) ? { ...pr, humanApproved: true } : pr)), null, 2));
+};
+approve("Edits an existing test");
+approve("Asks questions");
+const mergeDeadline = Date.now() + DEADLINE_MS;
+const mergedLanding = (title: string) => orchestrator.listTasks().find((task) => task.title === title)?.landings.find((landing) => landing.state === "merged");
+while (Date.now() < mergeDeadline && !(mergedLanding("Edits an existing test") && mergedLanding("Asks questions"))) {
+  orchestrator.pumpTasks();
+  await sleep(200);
+}
+const sweep = await orchestrator.runSweep();
+check(
+  "O5 after merging, Agent Fleet tells a pull request merged as it left it from one a person added commits to, and the sweep counts both",
+  mergedLanding("Asks questions")?.changedByPerson === false && mergedLanding("Edits an existing test")?.changedByPerson === true && (sweep.outcomes?.merged ?? 0) >= 2 && (sweep.outcomes?.changedByPerson ?? 0) >= 1 && (sweep.outcomes?.mergedAsIs ?? 0) >= 1,
+  `asIs=${mergedLanding("Asks questions")?.changedByPerson} person=${mergedLanding("Edits an existing test")?.changedByPerson} outcomes=${JSON.stringify(sweep.outcomes)}`,
 );
 const deadTask = byId(dead.id);
 check(

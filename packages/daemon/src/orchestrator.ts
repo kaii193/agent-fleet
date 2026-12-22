@@ -63,7 +63,7 @@ import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
-import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport } from "./task-sweep.ts";
+import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
 import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
@@ -182,6 +182,7 @@ const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
 const DEFAULT_GUARD_INTERVAL_MS = 60_000;
+const YARDSTICK_FILE_PATTERN = /\.(?:mjs|cjs|js|ts|mts|py|sh|rb|go|php)$/;
 // A process started this close to when the run spawned its agent is that agent; a process whose
 // start cannot be read is never ended.
 const ORPHAN_START_TOLERANCE_MS = 10_000;
@@ -1004,6 +1005,32 @@ export class RunOrchestrator {
     }
   }
 
+  // The files an acceptance command runs, when they exist on the target branch, are the task's
+  // yardstick: a developer that changed them to pass gets them put back before the command runs.
+  private async runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]> {
+    const task = this.findTask(taskId);
+    const run = task?.devRunIds.map((runId) => this.requireRun(runId)).find((candidate) => candidate.projectId === task.homeProjectId);
+    if (!run?.worktreePath || commands.length === 0) return [];
+    return this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
+  }
+
+  private async restoreYardsticks(run: Run, commands: readonly string[]): Promise<string[]> {
+    const worktree = run.worktreePath;
+    const base = run.baseCommit;
+    if (!worktree || !base || commands.length === 0) return [];
+    const files = [...new Set(commands.flatMap((command) => command.split(/\s+/)).map((token) => token.replace(/^["']|["']$/g, "").replaceAll("\\", "/")).filter((token) => !token.startsWith("-") && YARDSTICK_FILE_PATTERN.test(token)))];
+    const restored: string[] = [];
+    for (const file of files) {
+      const existedAtBase = await runGit(["cat-file", "-e", `${base}:${file}`], worktree).then(() => true, () => false);
+      if (!existedAtBase) continue;
+      const isChanged = await runGit(["diff", "--quiet", base, "--", file], worktree).then(() => false, () => true);
+      if (!isChanged) continue;
+      await runGit(["checkout", base, "--", file], worktree);
+      restored.push(file);
+    }
+    return restored;
+  }
+
   private async verifyTask(taskId: string): Promise<VerificationOutcome> {
     const task = this.findTask(taskId);
     if (!task) return { ran: false, passed: true, report: "", failures: [] };
@@ -1014,9 +1041,12 @@ export class RunOrchestrator {
     let blocking: VerificationOutcome["blocking"] = null;
     for (const runId of task.devRunIds) {
       const run = this.requireRun(runId);
-      const commands = this.gatesOf(run.projectId);
+      const acceptance = run.projectId === task.homeProjectId && this.antiStuckOf(run.projectId).rerunAcceptance ? task.acceptance : [];
+      const commands = [...new Set([...this.gatesOf(run.projectId), ...acceptance])];
       if (!run.worktreePath || commands.length === 0) continue;
       const project = this.requireProject(run.projectId);
+      const restored = await this.restoreYardsticks(run, acceptance);
+      if (restored.length > 0) sections.push(`## ${project.name}: acceptance scripts put back\n\nThe developer changed ${restored.map((file) => `\`${file}\``).join(", ")}, which the task's acceptance commands run. They are the task's yardstick, so Agent Fleet put them back as they are on the target branch before running the commands.`);
       const results = await this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
       const gates = new Set(this.gatesOf(run.projectId));
       const failingGates = results.filter((result) => gates.has(result.command) && isFailure(result)).map((result) => result.command);
@@ -1098,6 +1128,7 @@ export class RunOrchestrator {
       if (problems.length > 0) throw new PullRequestRulesError(`The pull request would fail ${project.name}'s pull request checks, so it was not pushed: ${problems.join("; ")}`);
     }
     await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
+    const agentHead = await runGit(["rev-parse", "HEAD"], run.worktreePath).then((output) => output.trim(), () => null);
     if (integrationBranch) {
       await this.deps.landingGit.mergeIntoBranch(run.worktreePath, integrationBranch, `Merge ${request.branch}: ${request.title}`);
       return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
@@ -1107,14 +1138,14 @@ export class RunOrchestrator {
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
       const note = settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
-      return { prUrl, autoMerge: false, state: "open", note };
+      return { agentHead, prUrl, autoMerge: false, state: "open", note };
     }
     try {
       await this.deps.landingGit.enableAutoMerge(project.repoPath, prUrl, settings.mergeMethod);
-      return { prUrl, autoMerge: true, state: "open", note: "Merges by itself once CI passes" };
+      return { agentHead, prUrl, autoMerge: true, state: "open", note: "Merges by itself once CI passes" };
     } catch (error) {
       if (!(error instanceof LandingError)) throw error;
-      return { prUrl, autoMerge: false, state: "open", note: `Auto-merge could not be turned on: ${error.message}` };
+      return { agentHead, prUrl, autoMerge: false, state: "open", note: `Auto-merge could not be turned on: ${error.message}` };
     }
   }
 
@@ -1195,6 +1226,7 @@ export class RunOrchestrator {
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
       rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
       runEventsOf: (runId) => this.deps.runLog.read(runId),
+      runInHomeWorktree: (taskId, commands) => this.runInHomeWorktree(taskId, commands),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId) => this.verifyTask(taskId),
@@ -1205,6 +1237,7 @@ export class RunOrchestrator {
       maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
+      pullRequestHead: (projectId, prUrl) => this.deps.landingGit.pullRequestHead?.(this.requireProject(projectId).repoPath, prUrl) ?? Promise.resolve(null),
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
@@ -1482,6 +1515,7 @@ export class RunOrchestrator {
       waitingTasks: findWaitingTasks(tasks, now, WAITING_FOR_PERSON_LIMIT_MS),
       stalePullRequests,
       errors,
+      outcomes: taskOutcomesOf(tasks, now),
     };
     const hasFindings = [stoppedRuns, retriedTasks, report.blockedTasks, report.waitingTasks, stalePullRequests, errors].some((items) => items.length > 0);
     this.latestSweep = { ...report, reportPath: hasFindings ? await this.writeSweepReport(report) : null };

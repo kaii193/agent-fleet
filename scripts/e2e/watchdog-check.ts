@@ -156,7 +156,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const text = instructionsOf(input);
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     input.onEvent({ kind: "session-started", sessionId: `s${basename(worktree)}`, cwd: worktree, model: "fake" });
-    if (role === "supervise") return finish("Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear");
+    if (role === "supervise") return finish(`Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear\nUncovered: ${title === "Asks for more than it says" ? "the invoice must show the price with VAT too" : "none"}`);
     if (role === "review") {
       review(text, worktreeOfTitle, title);
       return finish("done");
@@ -506,16 +506,18 @@ const gateTasks = [
   await gateCreate("No criteria", "g1", "Just make it better."),
   await gateCreate("Lands locally", "g2", "Local.\n\nDone when:\n- c1"),
   await gateCreate("Developer may not run it", "g1", "Eval.\n\nDone when:\n- c1", ["python eval.py"]),
+  await gateCreate("Asks for more than it says", "g1", "Show the price with VAT in the cart and on the invoice.\n\nDone when:\n- the cart shows the price with VAT"),
 ];
 const gateById = (id: string) => gate.listTasks().find((task) => task.id === id) as Task;
 const gateDeadline = Date.now() + DEADLINE_MS;
 while (Date.now() < gateDeadline && !gateTasks.every((task) => gateById(task.id).isChecked || gateById(task.id).stage === "failed")) await sleep(100);
-const [readyTask, noCriteria, localTask, refusedTask] = gateTasks.map((task) => gateById(task.id));
+const [readyTask, noCriteria, localTask, refusedTask, uncoveredTask] = gateTasks.map((task) => gateById(task.id));
 const isGateStop = (task: Task | undefined, words: string) => task?.stage === "failed" && task.stopKind === "not-ready" && task.needsPerson !== null && task.spent.rounds === 0 && task.devRunIds.length === 0 && (task.failureReason ?? "").includes(words) && existsSync(join(WORK, "tasks", task.id, "stop.md"));
 check("G1 a task with criteria, landing by pull request, the rescuer on and acceptance commands the developer may run passes the handover gate", readyTask?.stopKind === null && readyTask.isChecked && readyTask.stage !== "failed", `stage=${readyTask?.stage} stop=${readyTask?.stopKind} reason=${(readyTask?.failureReason ?? "").slice(0, 160)}`);
 check("G2 a task with no criterion and no goal waits at intake, before any agent writes code", isGateStop(noCriteria, "Done when"), `stage=${noCriteria?.stage} stop=${noCriteria?.stopKind}`);
 check("G3 a task in a repository that lands locally waits at intake, because running out of budget there would wait for a person", isGateStop(localTask, "lands locally"), `stage=${localTask?.stage} stop=${localTask?.stopKind}`);
 check("G4 a task whose acceptance command the developer may not run waits at intake, naming the command", isGateStop(refusedTask, "`python eval.py`"), `stage=${refusedTask?.stage} stop=${refusedTask?.stopKind} reason=${(refusedTask?.failureReason ?? "").slice(0, 160)}`);
+check("G6 a request that asks for more than its criteria cover waits at intake, naming what no criterion covers", isGateStop(uncoveredTask, "the invoice must show the price with VAT too"), `stage=${uncoveredTask?.stage} stop=${uncoveredTask?.stopKind} reason=${(uncoveredTask?.failureReason ?? "").slice(0, 200)}`);
 await gate.startTasks([noCriteria?.id ?? ""]);
 const regateDeadline = Date.now() + DEADLINE_MS;
 while (Date.now() < regateDeadline && !(gateById(noCriteria?.id ?? "").stage === "failed" && gateById(noCriteria?.id ?? "").stopKind === "not-ready")) await sleep(100);

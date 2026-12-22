@@ -39,6 +39,8 @@ export type {
   TaskVerification,
   TaskGoal,
   TaskLanding,
+  ProofCheck,
+  TaskOutcomes,
   TaskRecovery,
   FailureKind,
   TaskMode,

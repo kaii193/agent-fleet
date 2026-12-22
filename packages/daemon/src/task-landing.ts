@@ -39,6 +39,8 @@ export interface LandingGit {
   enableAutoMerge(repoPath: string, prUrl: string, method: string): Promise<void>;
   pullRequestState(repoPath: string, prUrl: string): Promise<PullRequestState>;
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
+  // The commit at the head of the pull request's branch, to tell whether a person added commits.
+  pullRequestHead?(repoPath: string, prUrl: string): Promise<string | null>;
   ensureRemoteBranch(repoPath: string, branch: string, fromBranch: string): Promise<void>;
   mergeIntoBranch(worktreePath: string, branch: string, message: string): Promise<void>;
   mergeForResolution(worktreePath: string, branch: string, message: string): Promise<string[]>;
@@ -160,6 +162,11 @@ export const systemLandingGit: LandingGit = {
     const parsed = pullRequestDetailsSchema.safeParse(JSON.parse(output));
     if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
     return { createdAt: parsed.data.createdAt, checks: summarizeChecks(parsed.data.statusCheckRollup ?? []) };
+  },
+  async pullRequestHead(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "headRefOid"], repoPath);
+    const parsed = z.object({ headRefOid: z.string() }).safeParse(JSON.parse(output));
+    return parsed.success ? parsed.data.headRefOid : null;
   },
   async ensureRemoteBranch(repoPath, branch, fromBranch) {
     const existing = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));

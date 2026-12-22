@@ -112,6 +112,7 @@ export const antiStuckSchema = z.object({
     })
     .default({ repeatLimit: 5, noProgressMinutes: 30, noResultMinutes: 45, activeMinutes: 90, maxTurns: null }),
   handoverGate: z.boolean().default(true),
+  rerunAcceptance: z.boolean().default(true),
 });
 
 const workspaceSchema = z.object({
@@ -187,6 +188,8 @@ const taskSchema = z.object({
         note: z.string().nullable(),
         openedAt: z.string().nullable().default(null),
         settledAt: z.string().nullable().default(null),
+        agentHead: z.string().nullable().optional(),
+        changedByPerson: z.boolean().nullable().optional(),
       }),
     )
     .default([]),
@@ -208,6 +211,9 @@ const taskSchema = z.object({
   needsPerson: z.string().nullable().default(null),
   criteria: z.array(z.string()).default([]),
   personTodos: z.array(z.string()).default([]),
+  proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string() })).optional(),
+  suspectChanges: z.array(z.string()).optional(),
+  reopenedAt: z.string().nullable().optional(),
   isChecking: z.boolean().default(false),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),

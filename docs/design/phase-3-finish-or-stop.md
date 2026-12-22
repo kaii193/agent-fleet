@@ -202,7 +202,7 @@ When the supervisor's readiness check passes and the task has acceptance command
 - passes → **not** sent back (the 2026-12-07 decision stands: intake never sends a task back for its wording). It is recorded as `todayCheck` and told to the developer and the verifier: that command does not prove this change on its own;
 - fails as `code` → queued as usual. The output is saved as `acceptance-today.md` either way.
 
-Tasks without acceptance commands skip the probe.
+Tasks without acceptance commands skip the probe. The probe runs the real commands once more, so a repository whose acceptance commands are slow or call a paid model can turn it off with `antiStuck.probeAcceptance: false`. Each command is limited to the same 15 minutes as any check.
 
 ### 5.8 Round context from the ledger
 
@@ -276,7 +276,8 @@ Worktrees separate edits but not everything:
   "escalationModel": null,
   "exclusivePaths": ["**/openapi.yaml", "**/ERD.md", "**/migrations/**"],
   "installCommand": "pnpm install",
-  "resumeSessions": false
+  "resumeSessions": false,
+  "probeAcceptance": true
 }
 ```
 
@@ -349,4 +350,3 @@ Sandboxing what agents can reach (network, `.env`), uninstall clean-up, cost das
 - Collisions are detected from the diff after each round, not from the plan (5.13); a separate database per task is not built.
 - Acceptance commands are run by the verifier agent, not by the daemon, so only gates count as stable checks for snapshots (5.10).
 - `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks.
-

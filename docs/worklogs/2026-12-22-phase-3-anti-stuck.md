@@ -1,6 +1,6 @@
 # Phase 3: a task finishes, or stops early with a report
 
-**Status:** DONE in code and checks, with fake agents. Not yet run with real Claude Code: whether `/goal` lets a developer stop on `Goal: blocked`, and whether `-p --resume` works in a worktree (so `resumeSessions` stays off by default). Design: `docs/design/phase-3-finish-or-stop.md`.
+**Status:** DONE in code and checks, with fake agents, on Linux. Not yet run on Windows, nor with real Claude Code: whether `/goal` lets a developer stop on `Goal: blocked`, and whether `-p --resume` works in a worktree (so `resumeSessions` stays off by default). Design: `docs/design/phase-3-finish-or-stop.md`.
 
 ## Goal
 
@@ -30,7 +30,8 @@ A task that cannot finish used to keep going: the retry layers multiplied (recov
 - A high-impact question holds the landing, not individual criteria: simpler, and the work still goes on.
 - Collisions are read from each round's diff, not from the plan. A database per task is not built; migrations are exclusive paths instead.
 - Only gates count as stable checks for restoring a snapshot: acceptance commands are run by the verifier agent.
-- `policy` defaults to `enforce`, as the user asked for the whole design at once; `shadow` exists for a careful roll-out per repository.
+- `policy` defaults to `enforce`, as the user asked for the whole design at once rather than the shadow-first roll-out; `shadow` exists for a careful roll-out per repository.
+- The acceptance probe runs the real commands once more at intake; `probeAcceptance: false` turns it off for repositories whose acceptance commands are slow or call a paid model.
 
 ## How to verify
 
@@ -72,11 +73,11 @@ PASS collision: the later of two tasks changing the same contract waits for the 
 18/18 checks passed
 ```
 
-Unit tests for the pure parts (`packages/daemon/test/anti-stuck.test.ts`: fingerprints, the judge, snapshots on a real repository, the classifier, blocked and question lines, round context, stop report, collision paths): 16 passed.
+Unit tests (`packages/daemon/test/anti-stuck.test.ts`: fingerprints, the judge, snapshots on a real repository, the classifier, blocked and question lines, round context, stop report, collision paths, the default settings): 17 passed.
 
 C14:
 - `pnpm typecheck`: no errors. `pnpm lint`: no warnings.
-- `pnpm test`: 160 passed, 1 failed. The failure, `run-executor.test.ts > stop kills the agent and every process it started`, times out the same way on `master` in this Linux environment (it kills a Windows process tree).
+- `pnpm test`: 161 passed, 1 failed. The failure, `run-executor.test.ts > stop kills the agent and every process it started`, fails the same way on `master` here (`npx vitest run packages/daemon/test/run-executor.test.ts` on master: `1 failed | 6 passed`); it kills a Windows process tree.
 - E2E, this branch against `master`, same machine:
 
 | Script | master | this branch |

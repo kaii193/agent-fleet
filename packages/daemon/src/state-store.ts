@@ -96,6 +96,7 @@ export const antiStuckSchema = z.object({
   exclusivePaths: z.array(z.string().min(1)).default([...DEFAULT_EXCLUSIVE_PATHS]),
   installCommand: z.string().min(1).nullable().default(null),
   resumeSessions: z.boolean().default(false),
+  probeAcceptance: z.boolean().default(true),
 });
 
 const workspaceSchema = z.object({

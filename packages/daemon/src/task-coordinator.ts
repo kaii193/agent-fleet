@@ -2105,7 +2105,7 @@ export class TaskCoordinator {
 
   private async probeAcceptance(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
-    if (task.acceptance.length === 0) return;
+    if (task.acceptance.length === 0 || !this.antiStuckOf(task).probeAcceptance) return;
     const probe = await this.host.probeAcceptance(taskId).catch((error: unknown) => {
       this.host.reportError(`Could not run the acceptance commands of task ${taskId} on the target branch`, error);
       return null;

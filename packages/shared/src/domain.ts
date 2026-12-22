@@ -279,6 +279,9 @@ export interface AntiStuckSettings {
   exclusivePaths: string[];
   installCommand: string | null;
   resumeSessions: boolean;
+  // Run the acceptance commands on the target branch at intake. Off for repositories whose
+  // acceptance commands are slow or costly (real model evals).
+  probeAcceptance: boolean;
 }
 
 export const DEFAULT_EXCLUSIVE_PATHS: readonly string[] = ["**/openapi.yaml", "**/openapi.yml", "**/ERD.md", "**/migrations/**", "**/prisma/schema.prisma", "**/alembic/versions/**"];
@@ -291,6 +294,7 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   exclusivePaths: [...DEFAULT_EXCLUSIVE_PATHS],
   installCommand: null,
   resumeSessions: false,
+  probeAcceptance: true,
 };
 
 export interface TaskDecision {

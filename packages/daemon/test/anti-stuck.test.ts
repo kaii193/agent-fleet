@@ -3,6 +3,8 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LedgerRound, Task } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK } from "@agent-fleet/shared";
+import { antiStuckSchema } from "../src/state-store.ts";
 import { describe, expect, it } from "vitest";
 import { classifyCheckFailure } from "../src/check-compare.ts";
 import { runGit } from "../src/git.ts";
@@ -161,5 +163,12 @@ describe("collision paths", () => {
     expect(matchingPaths(["db/migrations/001.sql"], ["**/migrations/**"])).toEqual(["db/migrations/001.sql"]);
     expect(changesDependencies(files)).toBe(true);
     expect(changesDependencies(["src/a.ts"])).toBe(false);
+  });
+});
+
+describe("anti-stuck settings", () => {
+  it("default to enforcing, 8 rounds and 6 hours, the probe on, resuming sessions off, and fill what team.json leaves out", () => {
+    expect(DEFAULT_ANTI_STUCK).toMatchObject({ policy: "enforce", budget: { rounds: 8, hours: 6, costUsd: null }, probeAcceptance: true, resumeSessions: false, escalationModel: null });
+    expect(antiStuckSchema.parse({ policy: "shadow" })).toEqual({ ...DEFAULT_ANTI_STUCK, policy: "shadow" });
   });
 });

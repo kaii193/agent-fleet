@@ -337,7 +337,7 @@ const neverTask = byId(never.id);
 const neverStop = existsSync(join(WORK, "tasks", never.id, "stop.md")) ? readFileSync(join(WORK, "tasks", never.id, "stop.md"), "utf8") : "";
 check(
   "T1 a developer that never changes the worktree is stopped as stalled after one diagnosis, long before the round limit, with a stop report and no automatic retry",
-  neverTask.stage === "failed" && neverTask.stopKind === "stalled" && !neverTask.isRetryable && (devRounds.get("Never changes") ?? 0) <= 5 && diagnosed.has("Never changes") && neverStop.includes("| c1 | not met |") && neverStop.includes("Pass → Done"),
+  neverTask.stage === "failed" && neverTask.stopKind === "stalled" && !neverTask.isRetryable && (devRounds.get("Never changes") ?? 0) <= 5 && diagnosed.has("Never changes") && neverStop.includes("| c1 | chưa đạt |") && neverStop.includes("Pass → Done"),
   `stage=${neverTask.stage} stop=${neverTask.stopKind} devRounds=${devRounds.get("Never changes")} diagnosed=${diagnosed.has("Never changes")} ledger=${neverTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
 );
 check(

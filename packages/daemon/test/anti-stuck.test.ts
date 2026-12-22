@@ -147,9 +147,10 @@ describe("stop report", () => {
   it("tells the person what is met, what was spent, why it stopped and what they can do", () => {
     const task = { title: "Make it real", spent: { rounds: 5, runs: 11, costUsd: 3.2, activeMs: 3_600_000, granted: 0 }, ledger: [round({ round: 4, met: ["c1"], notMet: ["c2"], judgement: "no progress" }), round({ round: 5, met: ["c1"], notMet: ["c2"], judgement: "no progress" })], questions: [] } as unknown as Task;
     const report = renderStopReport(task, "stalled", "Two rounds without progress.", { rounds: 8, hours: 6, costUsd: null }, ["c1", "c2"]);
-    expect(report).toContain("| c1 | met | 4 |");
-    expect(report).toContain("| c2 | not met | — |");
-    expect(report).toContain("5/8 rounds");
+    expect(report).toContain("| c1 | đạt | 4 |");
+    expect(report).toContain("| c2 | chưa đạt | — |");
+    expect(report).toContain("5/8 vòng");
+    expect(report).toContain("Two rounds without progress.");
     expect(report).toContain("Pass → Done");
     expect(plainStopLine("stalled", task, { rounds: 8, hours: 6, costUsd: null })).toContain("1/2 tiêu chí");
   });

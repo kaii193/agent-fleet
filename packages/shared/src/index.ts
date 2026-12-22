@@ -59,6 +59,9 @@ export { DEFAULT_ANTI_STUCK, DEFAULT_EXCLUSIVE_PATHS, DEFAULT_WATCHDOG } from ".
 export type {
   AgentSetup,
   CreateTaskParams,
+  CheckTaskParams,
+  TaskCheckResult,
+  TaskIntakeCheck,
   DaemonInfo,
   WorkerInfo,
   WorkerSettings,

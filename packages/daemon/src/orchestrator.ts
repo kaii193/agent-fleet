@@ -4,6 +4,8 @@ import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
   CreateTaskParams,
+  CheckTaskParams,
+  TaskCheckResult,
   StorageClearResult,
   StorageTarget,
   StorageUsage,
@@ -812,6 +814,13 @@ export class RunOrchestrator {
     }
   }
 
+  async checkTask(input: CheckTaskParams): Promise<TaskCheckResult> {
+    if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
+    this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
+    const { proofs, ...draft } = input;
+    return this.taskCoordinator.checkDraft(draft, proofs);
+  }
+
   async createTask(input: CreateTaskParams): Promise<Task> {
     if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
     this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
@@ -940,6 +949,12 @@ export class RunOrchestrator {
     const wanted = requested?.trim() || this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.targetBranch;
     const allowed = this.allowedTargetBranches(projectId);
     return wanted && allowed.includes(wanted) ? wanted : (allowed[0] ?? DEFAULT_TARGET_BRANCH);
+  }
+
+  // A heuristic: rules whose pull request body must mention an issue ("#123", "Closes", "issue").
+  private requiresIssue(projectId: string): boolean {
+    const pattern = this.repositorySettings.get(projectId)?.pullRequestRules?.bodyPattern ?? "";
+    return /#|issue|closes|fixes|resolves/i.test(pattern);
   }
 
   private rescuerActsOn(projectId: string): boolean {
@@ -1225,6 +1240,8 @@ export class RunOrchestrator {
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
       rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
+      requiresIssue: (projectId) => this.requiresIssue(projectId),
+      probeOnTarget: (projectId, targetBranch, acceptance, extraCommands) => this.probeOnTarget(projectId, targetBranch, acceptance, extraCommands),
       runEventsOf: (runId) => this.deps.runLog.read(runId),
       runInHomeWorktree: (taskId, commands) => this.runInHomeWorktree(taskId, commands),
       landRun: (runId, request) => this.landRun(runId, request),
@@ -1327,11 +1344,17 @@ export class RunOrchestrator {
   // cannot run here would make every round fail, and one that already passes proves nothing (5.7).
   private async probeAcceptance(taskId: string, extraCommands: readonly string[] = []): Promise<AcceptanceProbe> {
     const task = this.findTask(taskId);
-    const commands = [...new Set([...(task?.acceptance ?? []), ...extraCommands])];
-    if (!task || commands.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
-    const project = this.requireProject(task.homeProjectId);
+    if (!task) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
+    return this.probeOnTarget(task.homeProjectId, task.targetBranch, task.acceptance, extraCommands);
+  }
+
+  private async probeOnTarget(projectId: string, targetBranch: string | null, acceptanceCommands: readonly string[], extraCommands: readonly string[]): Promise<AcceptanceProbe> {
+    const commands = [...new Set([...acceptanceCommands, ...extraCommands])];
+    if (commands.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
+    const task = { acceptance: acceptanceCommands };
+    const project = this.requireProject(projectId);
     const settings = this.repositorySettings.get(project.id);
-    const branch = task.targetBranch ?? settings?.targetBranch ?? null;
+    const branch = targetBranch ?? settings?.targetBranch ?? null;
     let baseRef = "HEAD";
     if (branch) {
       await runGit(["fetch", "--quiet", "origin", branch], project.repoPath).catch(() => "");

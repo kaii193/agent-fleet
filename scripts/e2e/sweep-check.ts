@@ -52,7 +52,7 @@ const seededTasks = [
 const stopsByRun: string[] = [];
 const deps: OrchestratorDependencies = {
   store: {
-    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seededTasks, agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false } }] }),
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seededTasks, agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false } }] }),
     save: async () => undefined,
   },
   runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },

@@ -369,6 +369,16 @@ A person is there only until the handover, so a problem with the task itself mus
 
 Planning the whole task before the handover (moving the planner to intake for medium and high risk) is left for when the escape count shows it is needed.
 
+### 5.18 Intake in the chat, and acceptance on QC's own output files
+
+Waiting for the supervisor after creating a task, then reading a `stop.md`, puts the person's only chance to fix the task after they left. The intake now runs where the task is written:
+
+1. **Claude in the chat does the supervisor's review with the person** (skill `af-fleet-task`, step 5): every "Done when" line carries `— Proof: <a request, a screen or a script, and what it must show>` or ends with `(kiểm tay)`; nothing in the request is left without a line; no contradiction, no false assumption about the code, no unanswered decision that changes what the user gets. It plans one proof command per line.
+2. **`check_task`** (MCP) runs Agent Fleet's own intake on the draft without creating anything: the handover gate (now also: every criterion states its proof, `criteriaWithoutProof`), the services, and the acceptance commands and every proof command on the target branch (`probeOnTarget`), where each proof must fail (`planProofs`). Claude fixes each gap with the person and checks again until `ready`.
+3. **`create_task` with `checked`** stores what was settled (`preChecked`: commit title, proof commands, time). Intake then skips the supervisor and only runs Agent Fleet's own checks again (`finishPreCheckedIntake`), in case the target branch moved. Editing the task drops `preChecked`. A task created any other way (an issue, the app) still goes through the supervisor and `stop.md`.
+
+Acceptance is QC's, on its own output, and needs proof: for each criterion QC runs its Proof, saves the raw output it got (`qc/<n>-<name>.json`, `.txt` or `.png`), names it on a `**Tệp:**` line and quotes only that file. A criterion QC passes with no such file counts as not met (`antiStuck.requireProofFiles`, on by default). Agent Fleet does not judge the content itself: it reruns QC's command (5.16) and checks the file is there. The pull request lists each criterion with how it was checked and its files (`## Agent Fleet tự kiểm lại`).
+
 ## 6. Data and settings changes
 
 - `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Task.nextAttemptAt`, `LedgerRound.stuckRun`. `Run`: `model`, `resumeSessionId`, `watchdog`, `pid`, `spawnedAt`.
@@ -413,6 +423,7 @@ Planning the whole task before the handover (moving the planner to intake for me
 | Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
 | Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
 | Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
+| Intake in the chat, proof files (5.18) | `mcp/src/tools.ts` `check_task`, `create_task` `checked`; `orchestrator.ts` `checkTask`, `probeOnTarget`, `requiresIssue`; `task-coordinator.ts` `checkDraft`, `finishPreCheckedIntake`, `checkProofs`; `handover-gate.ts` `planProofs`, `criteriaWithoutProof`; `acceptance-proof.ts` (files) |
 | Task problems at intake (5.17) | `task-scheduler.ts` `readReadinessVerdict` (`Spec:`, `Proof n:`); `task-coordinator.ts` `startReadinessCheck`, `judgeProofPlan`, `describeProofPlan`, `updateTask`; `orchestrator.ts` `probeAcceptance`; `task-sweep.ts` `taskOutcomesOf` |
 | What done means (5.16) | `task-coordinator.ts` `checkProofs`, `suspectChangesIn`, `isProven`, `changedByPerson`; `orchestrator.ts` `verifyTask`, `restoreYardsticks`, `runInHomeWorktree`; `suspect-changes.ts`; `task-sweep.ts` `taskOutcomesOf`; `task-landing.ts` `pullRequestHead` |
 | Handover gate (R1–R9) | `handover-gate.ts`; `task-coordinator.ts` `runIntakeChecks`, `checkReadyForHandover`, re-check on Start in `startTogether`; `orchestrator.ts` `rescuerActsOn` |

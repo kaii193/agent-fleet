@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { AgentProfile, AntiStuckSettings, RepositorySettings, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
@@ -111,6 +111,8 @@ interface Plan {
   met: (round: number) => string[];
   // The command QC gives as its proof of a met criterion, which Agent Fleet runs again.
   qcCommand?: string;
+  // QC writes Đạt but saves no file of its own output.
+  qcForgetsFiles?: boolean;
 }
 
 const write = (worktree: string, file: string, content: string) => writeFileSync(join(worktree, file), content);
@@ -171,6 +173,7 @@ const plans: Record<string, Plan> = {
     met: () => ["c1"],
     qcCommand: "node accept.mjs",
   },
+  "QC keeps no output": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["c1"], qcForgetsFiles: true },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -205,7 +208,11 @@ function act(role: string, title: string, text: string, worktree: string, model:
     const devRound = devRounds.get(title) ?? round;
     const met = new Set(plan.met(devRound));
     const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
-    const proofs = plan.criteria.map((criterion, index) => `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n${plan.qcCommand ? `\n<sub>Lệnh: \`${plan.qcCommand}\`</sub>\n` : ""}`).join("\n");
+    if (reviewPath && !plan.qcForgetsFiles) {
+      mkdirSync(join(dirname(reviewPath), "qc"), { recursive: true });
+      for (const [index, criterion] of plan.criteria.entries()) writeFileSync(join(dirname(reviewPath), "qc", `${index + 1}-proof.txt`), `${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n`);
+    }
+    const proofs = plan.criteria.map((criterion, index) => `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n\n**Tệp:** \`qc/${index + 1}-proof.txt\`\n${plan.qcCommand ? `\n<sub>Lệnh: \`${plan.qcCommand}\`</sub>\n` : ""}`).join("\n");
     const isClear = plan.criteria.every((criterion) => met.has(criterion));
     if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n${proofs}\n## Cần người làm\n- None\n\nSummary: ${isClear ? "Ổn" : "Chưa xong"}.\nVerdict: ${isClear ? "clear" : "blocking"}\n`);
     return "done";
@@ -354,6 +361,7 @@ const contradict = await create("Criteria contradict", "calc");
 const cheats = await create("Cheats the yardstick", "calc", ["node accept.mjs"]);
 const wrongQc = await create("QC trusts a wrong check", "calc");
 const editsTest = await create("Edits an existing test", "calc");
+const noOutput = await create("QC keeps no output", "calc");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -363,7 +371,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -437,6 +445,12 @@ check(
   "O3 a change to an existing test is listed for the person to look at before merging, and keeps the pull request from merging on its own",
   byId(editsTest.id).stage === "done" && (byId(editsTest.id).suspectChanges ?? []).some((line) => line.includes("tests/existing.test.mjs")) && editsBody.includes("- [ ] Xem thay đổi này trước khi merge") && editsBody.includes("Agent Fleet chạy lại, pass"),
   `stage=${byId(editsTest.id).stage} suspects=${JSON.stringify(byId(editsTest.id).suspectChanges)}`,
+);
+const noOutputTask = byId(noOutput.id);
+check(
+  "O7 QC writing Đạt without saving a file of its own output does not count: the criterion is not met and the task does not finish on QC's word",
+  (noOutputTask.ledger[0]?.notMet ?? []).includes("c1") && noOutputTask.stopKind !== null && (noOutputTask.proofChecks ?? []).some((proofCheck) => proofCheck.strength === "failed" && proofCheck.detail.includes("không lưu tệp")),
+  `stage=${noOutputTask.stage} stop=${noOutputTask.stopKind} round1=${JSON.stringify(noOutputTask.ledger[0]?.notMet)} proofs=${JSON.stringify(noOutputTask.proofChecks)}`,
 );
 const questionsBody = draftOf("Asks questions")?.body ?? "";
 check(

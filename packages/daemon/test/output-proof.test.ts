@@ -1,6 +1,6 @@
 import { criterionProofsOf, type Task } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
-import { handoverGaps } from "../src/handover-gate.ts";
+import { criteriaWithoutProof, handoverGaps, planProofs } from "../src/handover-gate.ts";
 import { suspectChangesOf } from "../src/suspect-changes.ts";
 import { readReadinessVerdict } from "../src/task-scheduler.ts";
 import { taskOutcomesOf } from "../src/task-sweep.ts";
@@ -9,9 +9,14 @@ describe("criterionProofsOf", () => {
   it("reads the command QC gives to check each criterion again", () => {
     const proofs = criterionProofsOf("### 1. Giỏ hàng có VAT\n\n**Kết quả:** Đạt\n\n**Bằng chứng:**\n\n```\nLệnh: `fake`\n```\n\n<sub>Lệnh: `pnpm test cart`</sub>\n\n### 2. Hoá đơn\n\n**Kết quả:** Đạt\n\n<sub>Lệnh: không có</sub>\n");
     expect(proofs).toEqual([
-      { criterion: "Giỏ hàng có VAT", result: "met", command: "pnpm test cart" },
-      { criterion: "Hoá đơn", result: "met", command: null },
+      { criterion: "Giỏ hàng có VAT", result: "met", command: "pnpm test cart", files: [] },
+      { criterion: "Hoá đơn", result: "met", command: null, files: [] },
     ]);
+  });
+
+  it("reads the files of QC's own output named for each criterion", () => {
+    const proofs = criterionProofsOf("### 1. Giỏ hàng\n\n**Kết quả:** Đạt\n\n![giỏ hàng](qc/1-cart.png)\n\n**Tệp:** `qc/1-cart.json`\n\n### 2. Hoá đơn\n\n**Kết quả:** Chưa đạt\n");
+    expect(proofs.map((proof) => proof.files)).toEqual([["qc/1-cart.png", "qc/1-cart.json"], []]);
   });
 });
 
@@ -36,7 +41,7 @@ describe("readReadinessVerdict and the gate: parts of the request no criterion c
     expect(readReadinessVerdict(base)?.uncovered).toBeNull();
     const verdict = readReadinessVerdict(`${base}\nUncovered: the invoice shows VAT`);
     expect(verdict?.uncovered).toBe("the invoice shows VAT");
-    const task = { criteria: [], description: "x\n\nDone when:\n- cart", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null } as unknown as Task;
+    const task = { criteria: [], description: "x\n\nDone when:\n- cart — Proof: curl the cart", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null } as unknown as Task;
     expect(handoverGaps(task, { landsByPullRequest: true, rescuerActs: true, developerCommands: ["*"], uncovered: verdict?.uncovered ?? null })[0]).toContain("the invoice shows VAT");
   });
 });
@@ -63,7 +68,19 @@ describe("readReadinessVerdict: the task itself, checked at intake", () => {
   });
 
   it("turns each spec problem into a gap at the handover gate", () => {
-    const task = { criteria: ["c1"], description: "", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null } as unknown as Task;
+    const task = { criteria: ["c1 — Proof: a script prints it"], description: "", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null } as unknown as Task;
     expect(handoverGaps(task, { landsByPullRequest: true, rescuerActs: true, developerCommands: ["*"], specProblems: ["which price is right?"] })).toEqual(["The task itself needs its author: which price is right?"]);
+  });
+});
+
+describe("planProofs and criteriaWithoutProof", () => {
+  it("asks each criterion for its proof, and judges each planned command by what it did on the target branch", () => {
+    expect(criteriaWithoutProof(["a — Proof: curl /cart has vat", "b — bằng chứng: ảnh giỏ hàng", "c (kiểm tay)", "d"])).toEqual(["d"]);
+    const { proofPlan, problems } = planProofs(["a", "b", "c", "d (kiểm tay)", "e"], ["node a.mjs", "node b.mjs", "python c.py", null, null], [
+      { command: "node a.mjs", outcome: "fails", detail: "missing" },
+      { command: "node b.mjs", outcome: "passes", detail: "ok" },
+    ], ["node"]);
+    expect(proofPlan.map((proof) => proof.status)).toEqual(["fails", "passes", "cannot-run", "manual", "none"]);
+    expect(problems).toHaveLength(3);
   });
 });

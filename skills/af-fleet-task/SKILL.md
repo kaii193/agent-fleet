@@ -7,7 +7,8 @@ description: 'Hand work to the Agent Fleet agent team through its MCP server and
 
 Agent Fleet runs a team of Claude Code agents in the background: a supervisor, a planner, developers bound to repositories, and a reviewer. They work in git worktrees and, for repositories set to land by pull request, push a branch and open a PR against the repository's target branch. A person merges it. This skill writes good tasks for that team through the `agent-fleet` MCP tools:
 - `list_repositories`, `list_workflows`, `list_agents` (read);
-- `create_task` and `update_task` (write). A new task is checked by the supervisor at once and, when ready, waits in **Queued** to run in priority order. With `hold: true` it waits **On hold**, unchecked, until the user drags it to Queued in the app;
+- `check_task` (read-only): the intake a task would get, run on a draft, so you fix it with the user before handing it over.
+- `create_task` and `update_task` (write). A new task created with the `checked` of `check_task` is queued at once; any other new task is checked by the supervisor at once and, when ready, waits in **Queued** to run in priority order. With `hold: true` it waits **On hold**, unchecked, until the user drags it to Queued in the app;
 - `list_tasks`, `get_task`, `get_sweep_report` (follow);
 - `start_tasks` (start On hold tasks or resume Stopped ones, only when the user asks);
 - `delete_tasks` (delete tasks the user names, for example duplicates or finished ones; GitHub is not touched).
@@ -190,7 +191,23 @@ Manual checks when merging:
 Rounds: 4
 ```
 
-## 5. Confirm, then create
+## 5. Check at intake, with the user, before handing over
+
+The user is here only now: after `create_task`, nobody can fix the task itself, and a problem found later ends as a draft pull request with a question. So do the supervisor's check yourself, here, and let Agent Fleet run its own:
+
+1. **Review each task as the supervisor would**, reading the workspace context and the repository where you can:
+   - every "Done when" line ends with `— Proof: <a request, a screen or a script, and what it must show>`, or with `(kiểm tay)` when the user will check it on the pull request;
+   - nothing the request asks for is left without a line;
+   - no line contradicts another, the goal or an acceptance command;
+   - nothing it assumes about the code is false (a field, a screen, an endpoint, a file it names exists);
+   - the work can be done on this machine (no production key or service missing from the context);
+   - no open decision that changes what the user gets (a format, an audience, which screen) is left unanswered.
+
+   Ask the user about every problem in one message, and fix the task with their answers.
+2. **Plan one proof command per "Done when" line**: run from the repository root, it checks that line and exits non-zero while the feature is missing (an existing test, a test the developer will write with its file named, a curl against the app the repository's scripts start, a short script). `null` for a `(kiểm tay)` line.
+3. **Call `check_task`** with the task and those `proofs`, and with `commit_title` in the repository's format. Agent Fleet checks the handover conditions and the services, and runs every proof on the target branch, where each must fail. It can take a few minutes; say so. Fix each gap with the user and call it again until `ready` is true.
+
+## 6. Confirm, then create
 
 A created task is checked at once and runs as soon as a slot is free. That costs real agent runs and opens real pull requests, so show the plan first. Mark every task the user says is **not for now** (a later sprint, "chưa làm") with `hold: true`. A task that depends on a held task must be held too, or the daemon refuses it:
 
@@ -200,9 +217,9 @@ A created task is checked at once and runs as soon as a slot is free. That costs
 - **Interactive:** ask once to create them all, or to adjust. Create only after a yes.
 - **Running unattended:** create only if the caller explicitly asked you to. Otherwise return the table as a draft.
 
-Then call `create_task` once per task, in dependency order, passing earlier task ids in `depends_on`. For a grouped feature, create the parent first and pass its id as `parent` on every sub-task. Show the parent as its own row with its integration branch.
+Then call `create_task` once per task, in dependency order, passing earlier task ids in `depends_on`, and the `checked` that `check_task` returned for it: the task then skips the supervisor and is queued at once. If you changed the description after the check, check it again first. For a grouped feature, create the parent first and pass its id as `parent` on every sub-task. Show the parent as its own row with its integration branch.
 
-## 6. Report and follow
+## 7. Report and follow
 
 For each created task give: title, `taskId` (first 8 characters), workflow, and what happens next (the tool returns it).
 

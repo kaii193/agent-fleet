@@ -6,6 +6,8 @@ const FENCE_PATTERN = /^\s*(?:```|~~~)/;
 const CRITERION_HEADING_PATTERN = /^###\s*(?:\d+\.\s*)?(.+?)\s*$/;
 // The command a verifier gives for a criterion: <sub>Lệnh: `<command>`</sub>.
 const COMMAND_PATTERN = /Lệnh\s*:\s*`([^`]+)`/u;
+// A file of QC's own output, named as a link or in backticks: ![…](qc/1-cart.png), `qc/1-cart.json`.
+const PROOF_FILE_PATTERN = /(?:\]\(|`)(?:\.\/)?(qc\/[^)`\s]+)/gu;
 const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Cần người làm|Kiểm tay)(?![\p{L}])/iu;
 const IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
 const LOCAL_IMAGE_PATH_PATTERN = /^(?:qc|proof)\/[\w./-]+\.(?:png|jpe?g|webp|gif)$/i;
@@ -22,6 +24,8 @@ export interface CriterionProof {
   result: CriterionResult;
   // The command the verifier says reproduces its proof, when it gave one.
   command?: string | null;
+  // Files of QC's own output it named for this criterion, relative to the task's folder.
+  files?: string[];
 }
 
 export function criteriaOf(description: string): string[] {
@@ -92,12 +96,13 @@ export function criterionProofsOf(section: string): CriterionProof[] {
     }
     const word = RESULT_PATTERN.exec(line)?.[1];
     if (word && criterion) {
-      proofs.push({ criterion, result: resultOf(word), command: null });
+      proofs.push({ criterion, result: resultOf(word), command: null, files: [] });
       criterion = "";
       continue;
     }
-    const command = COMMAND_PATTERN.exec(line)?.[1]?.trim();
     const last = proofs.at(-1);
+    if (last && !criterion) for (const match of line.matchAll(PROOF_FILE_PATTERN)) if (match[1] && !last.files?.includes(match[1])) last.files = [...(last.files ?? []), match[1]];
+    const command = COMMAND_PATTERN.exec(line)?.[1]?.trim();
     if (command && last && !last.command) last.command = command;
   }
   return proofs;

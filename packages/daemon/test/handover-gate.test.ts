@@ -2,7 +2,7 @@ import type { Task } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import { handoverGaps, isCommandAllowed } from "../src/handover-gate.ts";
 
-const task = (fields: Partial<Task>): Task => ({ criteria: [], description: "Do it.\n\nDone when:\n- c1", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null, ...fields }) as Task;
+const task = (fields: Partial<Task>): Task => ({ criteria: [], description: "Do it.\n\nDone when:\n- c1 — Proof: a script prints it", goal: null, acceptance: [], parentId: null, integrationBranch: null, fixesPullRequest: null, ...fields }) as Task;
 const ready = { landsByPullRequest: true, rescuerActs: true, developerCommands: ["*"] };
 
 describe("isCommandAllowed", () => {

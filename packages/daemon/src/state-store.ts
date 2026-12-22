@@ -113,6 +113,7 @@ export const antiStuckSchema = z.object({
     .default({ repeatLimit: 5, noProgressMinutes: 30, noResultMinutes: 45, activeMinutes: 90, maxTurns: null }),
   handoverGate: z.boolean().default(true),
   rerunAcceptance: z.boolean().default(true),
+  requireProofFiles: z.boolean().default(true),
 });
 
 const workspaceSchema = z.object({
@@ -211,11 +212,12 @@ const taskSchema = z.object({
   needsPerson: z.string().nullable().default(null),
   criteria: z.array(z.string()).default([]),
   personTodos: z.array(z.string()).default([]),
-  proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string() })).optional(),
+  proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string(), files: z.array(z.string()).optional() })).optional(),
   suspectChanges: z.array(z.string()).optional(),
   reopenedAt: z.string().nullable().optional(),
   proofPlan: z.array(z.object({ criterion: z.string(), command: z.string().nullable(), status: z.enum(["fails", "passes", "cannot-run", "none", "manual"]), detail: z.string() })).optional(),
   specEscape: z.object({ at: z.string(), reason: z.string() }).nullable().optional(),
+  preChecked: z.object({ commitTitle: z.string().nullable(), proofs: z.array(z.string().nullable()), checkedAt: z.string() }).nullable().optional(),
   isChecking: z.boolean().default(false),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),

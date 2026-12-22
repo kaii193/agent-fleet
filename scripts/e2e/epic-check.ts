@@ -106,7 +106,7 @@ const orchestrator = await RunOrchestrator.create({
   store: {
     load: async () => ({
       workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
-      repositorySettings: [{ projectId: "p1", linkPaths: [], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false } }],
+      repositorySettings: [{ projectId: "p1", linkPaths: [], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false } }],
     }),
     save: async () => undefined,
   },

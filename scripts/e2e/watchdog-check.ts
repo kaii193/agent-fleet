@@ -6,7 +6,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { AgentProfile, AntiStuckSettings, Run, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 import { RunOrchestrator, type OrchestratorDependencies } from "../../packages/daemon/src/orchestrator.ts";
@@ -86,6 +86,7 @@ const proofsOf: Record<string, string> = {
   "Checked by hand": "Proof 1: none",
 };
 const diagnosed = new Set<string>();
+const supervised: string[] = [];
 const devRounds = new Map<string, number>();
 const devTexts = new Map<string, string[]>();
 const failingCall = (emit: Emit, index: number) => {
@@ -135,7 +136,11 @@ function review(text: string, worktreeOf: (title: string) => string | null, titl
   const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
   const worktree = worktreeOf(title);
   const isMet = Boolean(worktree && existsSync(join(worktree, "feature.txt")) && readFileSync(join(worktree, "feature.txt"), "utf8") === "done\n");
-  if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n### 1. c1\n\n**Kết quả:** ${isMet ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\nc1: ${isMet ? "ok" : "missing"}\n\`\`\`\n\n## Cần người làm\n- None\n\nSummary: ${isMet ? "Ổn" : "Chưa xong"}.\nVerdict: ${isMet ? "clear" : "blocking"}\n`);
+  if (reviewPath) {
+    mkdirSync(join(dirname(reviewPath), "qc"), { recursive: true });
+    writeFileSync(join(dirname(reviewPath), "qc", "1-c1.txt"), `c1: ${isMet ? "ok" : "missing"}\n`);
+  }
+  if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n### 1. c1\n\n**Kết quả:** ${isMet ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\nc1: ${isMet ? "ok" : "missing"}\n\`\`\`\n\n**Tệp:** \`qc/1-c1.txt\`\n\n## Cần người làm\n- None\n\nSummary: ${isMet ? "Ổn" : "Chưa xong"}.\nVerdict: ${isMet ? "clear" : "blocking"}\n`);
 }
 
 let orchestrator: RunOrchestrator;
@@ -165,6 +170,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const text = instructionsOf(input);
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     input.onEvent({ kind: "session-started", sessionId: `s${basename(worktree)}`, cwd: worktree, model: "fake" });
+    if (role === "supervise") supervised.push(title);
     if (role === "supervise") return finish(`Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear\nUncovered: ${title === "Asks for more than it says" ? "the invoice must show the price with VAT too" : "none"}\nSpec: ${specOf[title] ?? "none"}${proofsOf[title] ? `\n${proofsOf[title]}` : ""}`);
     if (role === "review") {
       review(text, worktreeOfTitle, title);
@@ -511,15 +517,15 @@ const gate = await RunOrchestrator.create(
 );
 const gateCreate = (title: string, projectId: string, description: string, acceptance: string[] = []) => gate.createTask({ ...base, homeProjectId: projectId, title, description, acceptance });
 const gateTasks = [
-  await gateCreate("Ready to hand over", "g1", "Ready.\n\nDone when:\n- c1", ["node gate.mjs"]),
+  await gateCreate("Ready to hand over", "g1", "Ready.\n\nDone when:\n- c1 — Proof: a script prints it", ["node gate.mjs"]),
   await gateCreate("No criteria", "g1", "Just make it better."),
-  await gateCreate("Lands locally", "g2", "Local.\n\nDone when:\n- c1"),
-  await gateCreate("Developer may not run it", "g1", "Eval.\n\nDone when:\n- c1", ["python eval.py"]),
-  await gateCreate("Asks for more than it says", "g1", "Show the price with VAT in the cart and on the invoice.\n\nDone when:\n- the cart shows the price with VAT"),
-  await gateCreate("Contradicts its acceptance", "g1", "Prices.\n\nDone when:\n- c1"),
-  await gateCreate("Proof already passes", "g1", "Gate.\n\nDone when:\n- the gate prints its line"),
-  await gateCreate("Proof fails as it should", "g1", "Feature.\n\nDone when:\n- feature.txt exists"),
-  await gateCreate("No way to prove", "g1", "Look.\n\nDone when:\n- the page looks right"),
+  await gateCreate("Lands locally", "g2", "Local.\n\nDone when:\n- c1 — Proof: a script prints it"),
+  await gateCreate("Developer may not run it", "g1", "Eval.\n\nDone when:\n- c1 — Proof: a script prints it", ["python eval.py"]),
+  await gateCreate("Asks for more than it says", "g1", "Show the price with VAT in the cart and on the invoice.\n\nDone when:\n- the cart shows the price with VAT — Proof: curl the cart, the response has priceWithVat"),
+  await gateCreate("Contradicts its acceptance", "g1", "Prices.\n\nDone when:\n- c1 — Proof: a script prints it"),
+  await gateCreate("Proof already passes", "g1", "Gate.\n\nDone when:\n- the gate prints its line — Proof: node gate.mjs prints it"),
+  await gateCreate("Proof fails as it should", "g1", "Feature.\n\nDone when:\n- feature.txt exists — Proof: a check that fails until feature.txt exists"),
+  await gateCreate("No way to prove", "g1", "Look.\n\nDone when:\n- the page looks right — Proof: look at the page"),
   await gateCreate("Checked by hand", "g1", "Look.\n\nDone when:\n- the page looks right (kiểm tay)"),
 ];
 const gateById = (id: string) => gate.listTasks().find((task) => task.id === id) as Task;
@@ -553,6 +559,27 @@ const regateDeadline = Date.now() + DEADLINE_MS;
 while (Date.now() < regateDeadline && !(gateById(noCriteria?.id ?? "").stage === "failed" && gateById(noCriteria?.id ?? "").stopKind === "not-ready")) await sleep(100);
 const regated = gateById(noCriteria?.id ?? "");
 check("G5 Start on a task stopped at intake sends it through intake again instead of straight to a developer", regated.stopKind === "not-ready" && regated.devRunIds.length === 0 && !regated.isChecked, `stage=${regated.stage} stop=${regated.stopKind} checked=${regated.isChecked} devRuns=${regated.devRunIds.length}`);
+
+// Phase F: the intake run in the chat where the task is written, before it exists (check_task).
+const supervisedBefore = supervised.length;
+const roughDraft = { homeProjectId: "g1", title: "Cart shows VAT", description: "Show the price with VAT.\n\nDone when:\n- the cart shows the price with VAT", goal: null, acceptance: [], mode: base.mode, priority: base.priority, risk: base.risk, dependsOn: [], targetBranch: null, parentId: null, integrationBranch: null };
+const rough = await gate.checkTask({ ...roughDraft, proofs: [null] });
+const goodDraft = { ...roughDraft, description: "Show the price with VAT.\n\nDone when:\n- feature.txt exists — Proof: a check that fails until feature.txt exists" };
+const good = await gate.checkTask({ ...goodDraft, proofs: [FEATURE_CHECK] });
+check(
+  "G13 check_task runs the intake on a draft before it exists: a line with no proof and no command is a gap; once fixed, the proof runs on the target branch and fails as it should, and nothing was created",
+  !rough.ready && rough.gaps.some((gap) => gap.includes("— Proof")) && rough.gaps.some((gap) => gap.includes("chưa có cách nào")) && good.ready && good.proofPlan[0]?.status === "fails" && !gate.listTasks().some((task) => task.title === "Cart shows VAT"),
+  `rough=${JSON.stringify(rough.gaps).slice(0, 200)} good=${good.ready}/${good.proofPlan[0]?.status}`,
+);
+const handed = await gate.createTask({ ...goodDraft, title: "Cart shows VAT", hold: true, checked: { commitTitle: "feat(cart): show prices with vat", proofs: [FEATURE_CHECK], checkedAt: good.checkedAt } });
+const handedDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < handedDeadline && !(gateById(handed.id).isChecked || gateById(handed.id).stage === "failed")) await sleep(100);
+const handedTask = gateById(handed.id);
+check(
+  "G14 a task created with what check_task settled skips the supervisor: Agent Fleet only runs its own checks again and queues it",
+  handedTask.isChecked && handedTask.stopKind === null && handedTask.commitTitle === "feat(cart): show prices with vat" && handedTask.proofPlan?.[0]?.status === "fails" && supervised.length === supervisedBefore,
+  `checked=${handedTask.isChecked} stop=${handedTask.stopKind} supervised=${supervised.length - supervisedBefore} note=${handedTask.readinessNote}`,
+);
 
 const failed = results.filter((passed) => !passed).length;
 log(`${results.length - failed}/${results.length} checks passed`);

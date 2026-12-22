@@ -1,13 +1,14 @@
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import type { PlannedProof, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { basename, join } from "node:path";
+import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
 import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
 import { snapshotRef } from "./snapshot.ts";
-import { handoverGaps } from "./handover-gate.ts";
+import { handoverGaps, planProofs } from "./handover-gate.ts";
 import { triedFrom } from "./tried.ts";
 import { classifyCheckFailure, isFailure, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
@@ -105,6 +106,7 @@ export interface NewTask extends TaskDraft {
   source: TaskSource | null;
   hold: boolean;
   fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
+  checked?: Task["preChecked"];
 }
 
 export interface TaskHost {
@@ -152,6 +154,10 @@ export interface TaskHost {
   probeAcceptance(taskId: string, extraCommands?: readonly string[]): Promise<AcceptanceProbe>;
   // The Task Rescue Worker is on and allowed to act on this repository's tasks.
   rescuerActsOn(projectId: string): boolean;
+  // The repository's pull request rules ask for a linked issue.
+  requiresIssue(projectId: string): boolean;
+  // Runs commands on the target branch, before any change, in a worktree of its own.
+  probeOnTarget(projectId: string, targetBranch: string | null, acceptance: readonly string[], extraCommands: readonly string[]): Promise<AcceptanceProbe>;
   now(): Date;
   createId(): string;
 }
@@ -212,7 +218,6 @@ const WAIT_RETRIES = 8;
 const WAIT_KINDS: ReadonlySet<StopKind> = new Set(["blocked", "environment", "permission"]);
 const CHURN_KINDS: ReadonlySet<string> = new Set(["repeating", "no-result", "oscillating"]);
 const RANDOM_WALK_REASON = "a second round in a row that only found new failures";
-const MANUAL_CHECK_PATTERN = /\(kiểm tay\)\s*$/iu;
 const INTAKE_STOP_KINDS: ReadonlySet<StopKind> = new Set(["not-ready", "probe", "environment"]);
 const BUDGET_WARNING_SHARE = 0.8;
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing", "landing"]);
@@ -490,7 +495,7 @@ export class TaskCoordinator {
 
   async createTask(input: NewTask): Promise<Task> {
     this.host.requireProject(input.homeProjectId);
-    const { hold, fixesPullRequest, ...fields } = input;
+    const { hold, fixesPullRequest, checked, ...fields } = input;
     const draft = this.validateDraft(fields, null);
     this.assertValidParent(draft.parentId, input.homeProjectId, null);
     if (!hold) this.assertNoHeldDependency(draft.dependsOn);
@@ -505,6 +510,7 @@ export class TaskCoordinator {
       stage: "on-hold",
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,
+      preChecked: checked ?? null,
       retryCount: 0,
       isHeld: false,
       createdAt,
@@ -528,6 +534,10 @@ export class TaskCoordinator {
     this.update(taskId, { stage: restingStage, isChecked: isFeature, checkRunId: null });
     await this.host.persist();
     if (isFeature) return;
+    if (task.preChecked) {
+      await this.finishPreCheckedIntake(taskId, task.preChecked);
+      return;
+    }
     if (!supervisor) {
       await this.runIntakeChecks(taskId);
       if (this.requireTask(taskId).stopKind === null) this.update(taskId, { isChecked: true });
@@ -557,7 +567,7 @@ export class TaskCoordinator {
     const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
     const isWaitingForInput = task.stage === "needs-input";
     const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
-    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, ...(isWaitingForInput ? { readinessNote: null } : {}) });
+    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
     // The author fixed a task stopped at intake: it goes through intake again on its own.
@@ -882,6 +892,41 @@ export class TaskCoordinator {
     } finally {
       this.probing.delete(taskId);
     }
+  }
+
+  // The task was checked in the chat where it was written: its author and Claude settled the review
+  // and the proofs there, so intake only runs Agent Fleet's own checks again, without the supervisor.
+  private async finishPreCheckedIntake(taskId: string, checked: NonNullable<Task["preChecked"]>): Promise<void> {
+    const verdict: ReadinessVerdict = { needsIssue: this.host.requiresIssue(this.requireTask(taskId).homeProjectId), risk: null, reasons: `Checked with its author when it was written (${checked.checkedAt}).`, commitTitle: checked.commitTitle, uncovered: null, specProblems: [], proofPlan: checked.proofs };
+    await this.runIntakeChecks(taskId, verdict);
+    if (this.requireTask(taskId).stopKind !== null) {
+      await this.host.persist();
+      return;
+    }
+    const task = this.requireTask(taskId);
+    this.update(taskId, { stage: task.isHeld ? "on-hold" : "backlog", isChecked: true, checkRunId: null, risk: task.risk ?? DEFAULT_RISK, readinessNote: verdict.reasons, commitTitle: checked.commitTitle, isUnclear: false });
+    if (verdict.needsIssue) await this.linkIssue(taskId);
+    await this.host.persist();
+  }
+
+  // check_task: the intake a task would get, run on a draft before it exists, so the chat that writes
+  // it can fix every gap with its author before handing it over. Nothing is created or saved.
+  async checkDraft(input: TaskDraft & { homeProjectId: string }, proofs: readonly (string | null)[]): Promise<TaskCheckResult> {
+    this.host.requireProject(input.homeProjectId);
+    const draft = this.validateDraft(input, null);
+    const settings = this.host.antiStuckOf(input.homeProjectId);
+    const criteria = criteriaOf(draft.description);
+    const developer = this.host.devAgentFor(input.homeProjectId);
+    const pseudo = { ...draft, criteria: [], acceptance: draft.acceptance ?? [], fixesPullRequest: null } as unknown as Task;
+    const gaps = handoverGaps(pseudo, { landsByPullRequest: this.host.landsByPullRequest(input.homeProjectId), rescuerActs: this.host.rescuerActsOn(input.homeProjectId), developerCommands: developer?.commandAllowlist ?? null });
+    const environment = await this.host.checkEnvironment(input.homeProjectId);
+    if (!environment.ok) gaps.push(`${this.host.requireProject(input.homeProjectId).name} is not ready: ${environment.detail}`);
+    const planned = proofs.filter((command): command is string => Boolean(command));
+    const probe = settings.probeAcceptance ? await this.host.probeOnTarget(input.homeProjectId, draft.targetBranch, draft.acceptance ?? [], planned).catch(() => null) : null;
+    if (probe?.cannotRun) gaps.push(probe.cannotRun);
+    const { proofPlan, problems } = planProofs(criteria, proofs, probe?.results ?? null, developer?.commandAllowlist ?? []);
+    gaps.push(...problems);
+    return { ready: gaps.length === 0, gaps, proofPlan, needsIssue: this.host.requiresIssue(input.homeProjectId), checkedAt: this.host.now().toISOString() };
   }
 
   private async finishReadinessCheck(taskId: string, runId: string): Promise<void> {
@@ -1427,6 +1472,7 @@ export class TaskCoordinator {
             "`**Kết quả:** Đạt` only when you saw it work yourself; `**Kết quả:** Chưa đạt` when it does not work or you could not show it; `**Kết quả:** Cần người làm` only when it needs what no agent can do on this machine (a key that is not in .env, a production server, a change under deploy/ or .github/).",
             "`**Đã thử:**` one plain sentence: what you did, for which case (who, signed in or not, which screen or request), without commands.",
             "`**Bằng chứng:**` what you saw. For a screen: the screenshot as `![<what it shows>](qc/<file>.png)` and one sentence on what is visible in it. For an API: a ```http block with the request and the response you got (shorten a long body, keep what the criterion needs). For a script: a ``` block with the input and the output, three to fifteen lines copied word for word, never written by you.",
+            "`**Tệp:**` the file of your own output for this criterion, saved in the qc folder: `qc/<n>-<name>.json` for a response, `.txt` for a script's or command's output, `.png` for a screen (the screenshot above counts). Copy the output into it as it came, never write it yourself. Your Bằng chứng quotes lines of this file only. A criterion with no such file is counted as not met, whatever you write.",
             "Last, a small line: <sub>Lệnh: `<command>`</sub>: one command Agent Fleet runs again itself, from the worktree, to check your proof. It must need nothing you started by hand (it starts and stops any server it needs itself) and exit non-zero when the criterion does not work. For a screen, the repository's own Playwright test or script that opens it and asserts what the criterion shows. When no such command can exist, write <sub>Lệnh: không có</sub>: the person then checks your evidence before merging. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
             ...(task.proofPlan && task.proofPlan.some((proof) => proof.command) ? [`At intake, Agent Fleet planned these commands, which failed on the target branch before the change; use each as your Lệnh when it checks its criterion, or give a better one: ${task.proofPlan.filter((proof) => proof.command).map((proof) => `${proof.criterion} → \`${proof.command}\``).join("; ")}`] : []),
             "Any `Chưa đạt` makes the verdict blocking; say right under it what the developer must make work. The criteria:",
@@ -1840,7 +1886,7 @@ export class TaskCoordinator {
         : "";
     const proofChecks = task.proofChecks ?? [];
     const strengthWords: Record<ProofCheck["strength"], string> = { rerun: "Agent Fleet chạy lại, pass", weak: "cần bạn kiểm", failed: "chạy lại fail" };
-    const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}`).join("\n")}\n\n` : "";
+    const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}${check.files && check.files.length > 0 ? ` · bằng chứng: ${check.files.map((file) => `\`${basename(file)}\``).join(", ")} (xem trong Agent Fleet, task ${task.id.slice(0, 8)})` : ""}`).join("\n")}\n\n` : "";
     const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
     const manual = withTodos(task.personTodos, manualChecksOf(task.description));
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
@@ -2159,12 +2205,16 @@ export class TaskCoordinator {
     const allowed = this.developerOf(task)?.commandAllowlist ?? [];
     const runnable = [...new Set(proofs.map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed)))];
     const results = new Map((await this.host.runInHomeWorktree(taskId, runnable).catch(() => [])).map((result) => [result.command, result]));
+    const requireFiles = this.antiStuckOf(task).requireProofFiles;
+    const directory = this.taskDirectory(taskId);
     return proofs.map((proof): ProofCheck => {
       const command = proof.command ?? null;
-      if (!command) return { criterion: proof.criterion, strength: "weak", command: null, detail: "QC không ghi lệnh nào để chạy lại; bằng chứng chỉ là ảnh hoặc mô tả." };
+      const files = (proof.files ?? []).filter((file) => existsSync(join(directory, file)));
+      if (requireFiles && files.length === 0) return { criterion: proof.criterion, strength: "failed", command, detail: "QC ghi Đạt nhưng không lưu tệp đầu ra nào cho tiêu chí này, nên chưa có bằng chứng" };
+      if (!command) return { criterion: proof.criterion, strength: "weak", command: null, files, detail: "QC không ghi lệnh nào để chạy lại; bằng chứng chỉ là ảnh hoặc mô tả." };
       const result = results.get(command);
-      if (!result) return { criterion: proof.criterion, strength: "weak", command, detail: "lệnh của QC nằm ngoài các lệnh developer được chạy, Agent Fleet không chạy lại." };
-      if (!isFailure(result)) return { criterion: proof.criterion, strength: "rerun", command, detail: "Agent Fleet chạy lại và lệnh pass." };
+      if (!result) return { criterion: proof.criterion, strength: "weak", command, files, detail: "lệnh của QC nằm ngoài các lệnh developer được chạy, Agent Fleet không chạy lại." };
+      if (!isFailure(result)) return { criterion: proof.criterion, strength: "rerun", command, files, detail: "Agent Fleet chạy lại và lệnh pass." };
       const kind = classifyCheckFailure(result);
       const tail = result.tail.trim().split(/\r?\n/).slice(-3).join(" / ").slice(0, 300);
       if (result.isTimedOut || kind !== "code") return { criterion: proof.criterion, strength: "weak", command, detail: `lệnh không chạy lại được ở đây (${result.isTimedOut ? "quá giờ" : kind}): ${tail}` };
@@ -2453,29 +2503,9 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
     if (criteria.length === 0) return;
-    const results = new Map((probe?.results ?? []).map((result) => [result.command, result]));
-    const allowed = this.developerOf(task)?.commandAllowlist ?? [];
-    const proofPlan = criteria.map((criterion, index): PlannedProof => {
-      const command = plan[index] ?? null;
-      if (MANUAL_CHECK_PATTERN.test(criterion)) return { criterion, command, status: "manual", detail: "người giao việc chấp nhận tự kiểm trên PR" };
-      if (!command) return { criterion, command: null, status: "none", detail: "chưa có lệnh nào để Agent Fleet tự kiểm tiêu chí này" };
-      if (!isCommandAllowed(command, allowed)) return { criterion, command, status: "cannot-run", detail: "developer không được chạy lệnh này" };
-      const result = results.get(command);
-      if (!result) return { criterion, command, status: "fails", detail: "chưa chạy thử trên nhánh đích" };
-      if (result.outcome === "passes") return { criterion, command, status: "passes", detail: "đã pass trên nhánh đích, trước khi có thay đổi" };
-      if (result.outcome === "cannot-run") return { criterion, command, status: "cannot-run", detail: `không chạy được ở đây: ${result.detail}` };
-      return { criterion, command, status: "fails", detail: `fail trên nhánh đích như mong đợi: ${result.detail}` };
-    });
+    const { proofPlan, problems } = planProofs(criteria, plan, probe?.results ?? null, this.developerOf(task)?.commandAllowlist ?? []);
     this.update(taskId, { proofPlan });
-    if (!this.antiStuckOf(task).handoverGate || !this.isEnforcing(task)) return;
-    const problems = proofPlan.flatMap((proof, index) => {
-      const name = `Tiêu chí ${index + 1} "${proof.criterion}"`;
-      if (proof.status === "none") return [`${name} chưa có cách nào để Agent Fleet tự kiểm. Viết lại cho kiểm được (ai, ở đâu, trường hợp nào, ra kết quả gì), hoặc thêm "(kiểm tay)" ở cuối dòng nếu bạn chấp nhận tự kiểm trên PR.`];
-      if (proof.status === "passes") return [`${name}: lệnh \`${proof.command}\` đã pass trên nhánh đích, nên không chứng minh được thay đổi. Hoặc tiêu chí đã đạt sẵn, hoặc tiêu chí chưa nói rõ điều gì phải khác đi.`];
-      if (proof.status === "cannot-run") return [`${name}: lệnh \`${proof.command}\` ${proof.detail}. Sửa môi trường hoặc quyền của developer, hoặc thêm "(kiểm tay)" ở cuối dòng.`];
-      return [];
-    });
-    if (problems.length === 0) return;
+    if (!this.antiStuckOf(task).handoverGate || !this.isEnforcing(task) || problems.length === 0) return;
     await this.stopEarly(taskId, "not-ready", `The task was not queued, because some criteria cannot be proven by Agent Fleet:\n${problems.map((line) => `- ${line}`).join("\n")}`, "spec", true);
   }
 

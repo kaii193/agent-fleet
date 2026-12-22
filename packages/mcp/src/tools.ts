@@ -229,6 +229,52 @@ export const TOOLS: readonly McpTool[] = [
     },
   }),
   defineTool({
+    name: "check_task",
+    title: "Check a task before handing it over",
+    description: [
+      "Run the intake a task would get, on a draft, before creating it, while the user is still in this conversation: after create_task nobody can fix the task itself.",
+      "Before calling it, review the draft yourself as the supervisor would (see get_task_writing_guide): every 'Done when' line has '— Proof: <a request, a screen or a script, and what it must show>' or ends with '(kiểm tay)'; nothing in the request is left without a line; no line contradicts another or an acceptance command; nothing it assumes about the code is false; no open decision changes what the user gets. Ask the user about each problem.",
+      "Pass `proofs`: for each 'Done when' line, in order, one command run from the repository root that checks it and exits non-zero while the feature is missing, or null for a '(kiểm tay)' line.",
+      "Agent Fleet checks the handover conditions and the services, and runs the acceptance commands and every proof command on the target branch, where each proof must fail. It takes up to a few minutes. Fix every gap with the user and check again until `ready` is true, then pass the returned `checked` to create_task, so the task skips the supervisor and starts at once.",
+    ].join(" "),
+    input: z.object({
+      repository: z.string().min(1).describe("Main repository: its name from list_repositories, or its path."),
+      title: z.string().min(1).max(200),
+      description: z.string().max(20_000).describe("The task prompt, with its 'Done when' list; each line ends with '— Proof: …' or '(kiểm tay)'."),
+      goal: z.string().max(4000).optional(),
+      acceptance: z.array(z.string().min(1).max(500)).max(10).optional(),
+      proofs: z.array(z.string().max(500).nullable()).max(50).describe("One entry per 'Done when' line, in order: the command that proves it, or null for '(kiểm tay)'."),
+      commit_title: z.string().max(200).optional().describe("The commit and pull request title in the repository's format, e.g. feat(cart): show prices with VAT."),
+      priority: z.enum(PRIORITIES).optional(),
+      risk: z.enum(RISKS).optional(),
+      target_branch: z.string().optional(),
+    }),
+    async run(args, daemon) {
+      const [projects, workflows] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {})]);
+      const repository = findRepository(projects, args.repository);
+      const result = await daemon("checkTask", {
+        homeProjectId: repository.id,
+        title: args.title,
+        description: args.description,
+        goal: args.goal?.trim() ? { condition: args.goal.trim(), rounds: DEFAULT_GOAL_ROUNDS } : null,
+        acceptance: args.acceptance ?? [],
+        mode: resolveMode(workflows, {}),
+        priority: args.priority ?? "P2",
+        risk: args.risk ?? null,
+        dependsOn: [],
+        targetBranch: args.target_branch?.trim() || null,
+        parentId: null,
+        integrationBranch: null,
+        proofs: args.proofs,
+      });
+      return {
+        ...result,
+        checked: result.ready ? { commit_title: args.commit_title ?? null, proofs: args.proofs, checked_at: result.checkedAt } : null,
+        next: result.ready ? "Ready: call create_task with the same fields and this `checked`." : "Not ready: fix each gap with the user, then call check_task again.",
+      };
+    },
+  }),
+  defineTool({
     name: "create_task",
     title: "Add a task to Agent Fleet",
     description: [
@@ -255,6 +301,10 @@ export const TOOLS: readonly McpTool[] = [
       hold: z.boolean().optional().describe("true only when the user says not to start it yet; it then waits On hold until a person drags it to Queued in the app."),
       integration_branch: z.string().optional().describe("Makes this the parent task of a multi-part feature, e.g. feat/findy-memory. Its sub-tasks merge into this branch on GitHub; once all are done it runs the checks and a deep review on the whole branch and opens ONE pull request into the target branch. Create the parent first, then its sub-tasks with `parent`."),
       parent: z.string().optional().describe("Parent task id (or unique prefix) with an integration branch. The sub-task never opens its own pull request: when its review is clear it merges into the parent's branch, and tasks depending on it start right away."),
+      checked: z
+        .object({ commit_title: z.string().max(200).nullable(), proofs: z.array(z.string().max(500).nullable()).max(50), checked_at: z.string() })
+        .optional()
+        .describe("The `checked` check_task returned when it was ready, for the same description: the task then skips the supervisor's check. Leave it out if the description changed since."),
     }),
     async run(args, daemon) {
       const [projects, workflows, tasks] = await Promise.all([daemon("listProjects", {}), daemon("listWorkflows", {}), daemon("listTasks", {})]);
@@ -274,6 +324,7 @@ export const TOOLS: readonly McpTool[] = [
         parentId: args.parent?.trim() ? findTask(tasks, args.parent).id : null,
         integrationBranch: args.integration_branch?.trim() || null,
         hold: args.hold ?? false,
+        checked: args.checked ? { commitTitle: args.checked.commit_title, proofs: args.checked.proofs, checkedAt: args.checked.checked_at } : null,
       });
       return { ...summarizeTask(task, projects), next: describeNextStep(task), note: APPROVAL_NOTE };
     },

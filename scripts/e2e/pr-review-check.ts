@@ -143,7 +143,7 @@ const events = new Map<string, RunEvent[]>();
 let idCounter = 0;
 const orchestrator = await RunOrchestrator.create({
   store: {
-    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "app", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false } }] }),
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "app", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false } }] }),
     save: async () => undefined,
   },
   runLog: {

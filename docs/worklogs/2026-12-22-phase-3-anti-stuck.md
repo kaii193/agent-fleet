@@ -131,6 +131,12 @@ A spec problem found mid-run could only end as a draft with a question, after th
 
 Checks: unit 190 passed, 1 failed (the same); `watchdog-check` 27/27 (G7 spec problem, G8 proof already passes, G9 no proof unless kiểm tay, G10 proof fails as it should, G11 edit re-runs intake, G12 developer gets the plan); `stuck-check` 26/26 (O6 escape counted); acceptance 36/41 and recovery 20/25 as before; rescue, restart-resume, sweep, pr-review pass.
 
+## Addendum: intake in the chat, and acceptance on QC's own files
+
+The person had to wait for the supervisor after creating a task, then come back for `stop.md`. Now (design 5.18) Claude does the supervisor's review in the chat with the person, every criterion must state its proof, and the new MCP tool `check_task` runs Agent Fleet's own intake on the draft (gate, services, proofs on the target branch) without creating anything. `create_task` with the returned `checked` skips the supervisor. Acceptance stays with QC, as the person asked: QC grades each criterion against its Proof on a file of its own output, and a criterion passed without a file is not met (`requireProofFiles`). The daemon does not judge content. The flow picture shows the gate in the chat and QC grading on files.
+
+Checks: unit 192 passed, 1 failed (the same); `watchdog-check` 29/29 (G13 check_task, G14 created with `checked` skips the supervisor); `stuck-check` 27/27 (O7 Đạt without a file is not met); acceptance 36/41 and recovery 20/25 as before; rescue, restart-resume, sweep, pr-review pass.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

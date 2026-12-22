@@ -131,6 +131,8 @@ export interface Task {
   // At intake, how each criterion will be proven: the command planned for it and what it did on the
   // target branch, before any change (it should fail there).
   proofPlan?: PlannedProof[] | undefined;
+  // Settled in the chat where the task was written (check_task); intake then skips the supervisor.
+  preChecked?: { commitTitle: string | null; proofs: (string | null)[]; checkedAt: string } | null | undefined;
   // A problem with the task itself found only after it was handed over: intake should have caught it.
   specEscape?: { at: string; reason: string } | null | undefined;
   isChecking?: boolean;
@@ -306,6 +308,9 @@ export interface AntiStuckSettings {
   // acceptance commands. A task that fails one waits at intake. Off only for repositories that
   // accept a task waiting for a person after the handover.
   handoverGate: boolean;
+  // Each criterion QC passes must name a file of its own output (a response, a screenshot, a
+  // script's output) in the task's qc folder, or it counts as not met.
+  requireProofFiles: boolean;
   // Agent Fleet runs the task's acceptance commands itself after each round, as it does the gates,
   // instead of trusting the verifier's report of them. Off for acceptance commands too slow or
   // costly to run twice (a long eval).
@@ -344,6 +349,7 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   watchdog: { ...DEFAULT_WATCHDOG },
   handoverGate: true,
   rerunAcceptance: true,
+  requireProofFiles: true,
 };
 
 export interface TaskDecision {
@@ -385,6 +391,8 @@ export interface ProofCheck {
   strength: "rerun" | "weak" | "failed";
   command: string | null;
   detail: string;
+  // QC's own output files for this criterion, relative to the task's folder.
+  files?: string[] | undefined;
 }
 
 export interface StorageUsage {

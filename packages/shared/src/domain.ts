@@ -133,6 +133,18 @@ export interface Task {
   retryCount: number;
   isChecked: boolean;
   isHeld: boolean;
+  spent: TaskSpent;
+  budget: TaskBudget | null;
+  ledger: LedgerRound[];
+  diagnosesUsed: number;
+  ladderStep: number;
+  stopKind: StopKind | null;
+  questions: TaskQuestion[];
+  claims: string[];
+  roundNote: string | null;
+  todayCheck: string | null;
+  pendingSnapshots: Record<string, string>;
+  installedWorktrees: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -189,6 +201,7 @@ export interface RepositorySettings {
   mergeMethod: MergeMethod;
   testAccounts?: TestAccount[];
   pullRequestRules?: PullRequestRules | undefined;
+  antiStuck?: AntiStuckSettings | undefined;
 }
 
 export type FailureKind = "code" | "conflict" | "environment" | "permission" | "spec";
@@ -205,7 +218,80 @@ export interface TaskVerification {
   at: string;
   failures: string[];
   repeats: number;
+  fingerprints?: string[] | undefined;
+  passing?: string[] | undefined;
 }
+
+// Phase 3: a task finishes, or stops early with a report (docs/design/phase-3-finish-or-stop.md).
+export type StopKind = "budget" | "stalled" | "oscillating" | "blocked" | "environment" | "permission" | "question" | "probe";
+
+export interface TaskSpent {
+  rounds: number;
+  runs: number;
+  costUsd: number;
+  activeMs: number;
+  granted: number;
+}
+
+export interface TaskBudget {
+  rounds: number;
+  hours: number;
+  costUsd: number | null;
+}
+
+// One pass of developing and checking, as Agent Fleet saw it from outside.
+export interface LedgerRound {
+  round: number;
+  at: string;
+  diffHash: Record<string, string>;
+  files: Record<string, string[]>;
+  failures: string[];
+  passing: string[];
+  met: string[];
+  notMet: string[];
+  verdict: ReviewVerdict | null;
+  snapshots: Record<string, string>;
+  hasHandoff: boolean;
+  judgement: string;
+}
+
+export interface TaskQuestion {
+  id: string;
+  question: string;
+  assumed: string;
+  impact: "low" | "high";
+  status: "assumed" | "open" | "answered";
+  answer: string | null;
+  round: number;
+}
+
+export interface ReadyCheck {
+  command: string;
+  start: string | null;
+  waitSeconds: number;
+}
+
+export interface AntiStuckSettings {
+  policy: "enforce" | "shadow";
+  budget: TaskBudget;
+  readyChecks: ReadyCheck[];
+  escalationModel: string | null;
+  exclusivePaths: string[];
+  installCommand: string | null;
+  resumeSessions: boolean;
+}
+
+export const DEFAULT_EXCLUSIVE_PATHS: readonly string[] = ["**/openapi.yaml", "**/openapi.yml", "**/ERD.md", "**/migrations/**", "**/prisma/schema.prisma", "**/alembic/versions/**"];
+
+export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
+  policy: "enforce",
+  budget: { rounds: 8, hours: 6, costUsd: null },
+  readyChecks: [],
+  escalationModel: null,
+  exclusivePaths: [...DEFAULT_EXCLUSIVE_PATHS],
+  installCommand: null,
+  resumeSessions: false,
+};
 
 export interface TaskDecision {
   by: "person" | "rescue-worker" | "evaluator" | "planner";
@@ -349,4 +435,6 @@ export interface Run {
   goalOutcome: GoalOutcome | null;
   goalFeedbackCount: number;
   goalFeedback: string | null;
+  model?: string | null | undefined;
+  resumeSessionId?: string | null | undefined;
 }

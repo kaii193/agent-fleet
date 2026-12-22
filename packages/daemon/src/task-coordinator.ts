@@ -1,9 +1,13 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
+import type { AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
-import { GOAL_VERDICT_INSTRUCTION } from "./goal-verdict.ts";
+import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
+import { bestRoundOf, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
+import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
+import { snapshotRef } from "./snapshot.ts";
+import { plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
 import type { FailureToSummarize } from "./plain-summary.ts";
@@ -35,6 +39,20 @@ export interface TaskRunSpec {
   instructions: string | null;
   goalRounds: number | null;
   reuseRunId: string | null;
+  model?: string | null;
+  resumeSessionId?: string | null;
+}
+
+export interface EnvironmentCheck {
+  ok: boolean;
+  detail: string;
+}
+
+export interface AcceptanceProbe {
+  ran: boolean;
+  report: string;
+  cannotRun: string | null;
+  alreadyPasses: string[];
 }
 
 export interface LandingRequest {
@@ -110,6 +128,12 @@ export interface TaskHost {
   notifyTask(task: Task): void;
   reportError(message: string, error: unknown): void;
   summarizePlainly(failure: FailureToSummarize): Promise<string | null>;
+  antiStuckOf(projectId: string): AntiStuckSettings;
+  checkEnvironment(projectId: string): Promise<EnvironmentCheck>;
+  snapshotRun(runId: string, ref: string, message: string): Promise<string | null>;
+  restoreRun(runId: string, commit: string): Promise<string[]>;
+  installInWorktree(runId: string, command: string): Promise<string>;
+  probeAcceptance(taskId: string): Promise<AcceptanceProbe>;
   now(): Date;
   createId(): string;
 }
@@ -119,6 +143,9 @@ export interface VerificationOutcome {
   passed: boolean;
   report: string;
   failures: string[];
+  fingerprints?: string[];
+  passing?: string[];
+  blocking?: { kind: "environment" | "permission"; detail: string } | null;
 }
 
 const MAX_TITLE_LENGTH = 200;
@@ -157,6 +184,13 @@ const DIFF_DIRECTORY = "diffs";
 const DIAGNOSIS_FILE = "diagnosis.md";
 const CHECK_EVIDENCE_FILE = "check-evidence.md";
 const MAX_DIAGNOSES = 2;
+const STOP_FILE = "stop.md";
+const SHADOW_FILE = "anti-stuck-shadow.md";
+const ACCEPTANCE_TODAY_FILE = "acceptance-today.md";
+const GRANTED_ROUNDS = 4;
+const BUDGET_WARNING_SHARE = 0.8;
+const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing", "landing"]);
+const ROUNDS_GUIDE = `Read it first: what earlier rounds changed and how Agent Fleet checked them, which criteria are already met (do not break them), what was ruled out, and the hand-over notes of earlier developers. Do not repeat an approach it lists as ruled out.`;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|permission|spec)\b/im;
 const NEEDED_PATTERN = /^\s*\**Needed:\**\s*(.+)$/im;
@@ -216,6 +250,22 @@ const FRESH_PROGRESS = {
   reviewSummary: null,
   passedSteps: [],
   archivedAt: null,
+} satisfies Partial<Task>;
+// What a task carries across every retry, diagnosis, rescue and start: none of these layers may
+// reset it (docs/design/phase-3-finish-or-stop.md, 5.1).
+const ANTI_STUCK_START = {
+  spent: { rounds: 0, runs: 0, costUsd: 0, activeMs: 0, granted: 0 },
+  budget: null,
+  ledger: [],
+  diagnosesUsed: 0,
+  ladderStep: 0,
+  stopKind: null,
+  questions: [],
+  claims: [],
+  roundNote: null,
+  todayCheck: null,
+  pendingSnapshots: {},
+  installedWorktrees: [],
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "failed"]);
@@ -373,11 +423,13 @@ export class TaskCoordinator {
   private readonly tasks: Map<string, Task>;
   private readonly summarizing = new Set<string>();
   private readonly summarizedReasons = new Map<string, string>();
+  private readonly spentRuns = new Set<string>();
 
   constructor(host: TaskHost, tasksRoot: string, tasks: readonly Task[]) {
     this.host = host;
     this.tasksRoot = tasksRoot;
-    this.tasks = new Map(tasks.map((task) => [task.id, task]));
+    // Tasks saved before phase 3 lack its fields; they start from nothing spent.
+    this.tasks = new Map(tasks.map((task) => [task.id, { ...ANTI_STUCK_START, ...task }]));
   }
 
   listTasks(): Task[] {
@@ -422,6 +474,7 @@ export class TaskCoordinator {
       ...draft,
       acceptance: draft.acceptance ?? [],
       ...FRESH_PROGRESS,
+      ...ANTI_STUCK_START,
       stage: "on-hold",
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,
@@ -511,6 +564,7 @@ export class TaskCoordinator {
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
     for (const task of members) {
+      this.continueAfterEarlyStop(task.id);
       if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, needsPerson: null, isStoppedByPerson: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
@@ -744,7 +798,7 @@ export class TaskCoordinator {
       "Issue: required | not-required",
       "Reasons: <one line: why this risk>",
     ].join("\n");
-    const run = await this.host.startTaskRun({
+    const run = await this.startRun({
       taskId,
       role: "supervise",
       projectId: home.id,
@@ -773,6 +827,7 @@ export class TaskCoordinator {
       isUnclear: false,
     });
     if (verdict?.needsIssue) await this.linkIssue(taskId);
+    await this.probeAcceptance(taskId);
     await this.host.persist();
   }
 
@@ -859,6 +914,11 @@ export class TaskCoordinator {
     if (!run.taskId) return;
     const task = this.tasks.get(run.taskId);
     if (!task) return;
+    this.addSpending(task.id, run);
+    if (task.stopKind !== null && task.stage === "failed") {
+      await this.host.persist();
+      return;
+    }
     if (run.role === "supervise" && task.checkRunId !== run.id) {
       await this.host.removeRunWorktree(run.id);
       return;
@@ -890,6 +950,10 @@ export class TaskCoordinator {
     }
     if (run.role === "supervise") await this.finishReadinessCheck(task.id, run.id);
     if (run.role === "plan") await this.finishPlanning(task.id);
+    if (run.role === "dev" && (await this.readDeveloperExit(task.id, run))) {
+      await this.host.persist();
+      return;
+    }
     if (run.role === "dev" && run.goalOutcome === "not-met") {
       const project = this.host.requireProject(run.projectId);
       await this.recoverOrPark(task.id, "goal", `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
@@ -942,6 +1006,10 @@ export class TaskCoordinator {
         }
       }
       const repoOrder = task.repoOrder.length > 0 ? task.repoOrder : [[task.homeProjectId]];
+      if (!(await this.beginRound(taskId, repoOrder.flat(), []))) {
+        await this.host.persist();
+        return;
+      }
       this.update(taskId, { stage: "developing", devStepIndex: 0, repoOrder });
       await this.startDevStep(taskId);
     }
@@ -992,7 +1060,7 @@ export class TaskCoordinator {
       "Do not change any code.",
     ].join("\n");
 
-    const run = await this.host.startTaskRun({
+    const run = await this.startRun({
       taskId,
       role: "plan",
       projectId: home.id,
@@ -1109,6 +1177,9 @@ export class TaskCoordinator {
         this.describeChecks(task, projectId),
         describeTestAccounts(project.name, this.host.testAccountsOf(projectId)),
         "You run unattended: never ask questions and never wait for a person. Decide what is unclear yourself, in the way that fits the task and the code best, and say what you decided in proof.md.",
+        BLOCKED_AND_QUESTIONS_INSTRUCTION,
+        this.describeRounds(task),
+        handoffInstruction(join(directory, HANDOFF_FILE), Math.max(1, task.spent.rounds)),
         this.describeProof(task),
         `Tests: if ${TASK_GUIDE_NAMES} exists in your working directory, read it first and follow its rules for tests and proof. Tests you write drive the real code path; when one fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. Do not run the repository's whole suites; Agent Fleet runs its gates itself. git is not available to you, so never claim anything that needs it, such as a diff or a branch name.`,
         "Do not build fake services or simulated environments to make a check look passed. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real thing before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.",
@@ -1116,7 +1187,7 @@ export class TaskCoordinator {
         "Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
       const goal = this.goalFor(task, project);
-      const run = await this.host.startTaskRun({
+      const run = await this.startRun({
         taskId,
         role: "dev",
         projectId,
@@ -1200,9 +1271,18 @@ export class TaskCoordinator {
       return true;
     }
     const previous = this.requireTask(taskId).verification;
-    const isSameFailure = !outcome.passed && previous !== null && !previous.passed && previous.failures.join("\n") === outcome.failures.join("\n");
+    const sameAs = (earlier: string[] | undefined, now: string[] | undefined) => (earlier ?? []).join("\n") === (now ?? []).join("\n");
+    const isSameFailure = !outcome.passed && previous !== null && !previous.passed && (outcome.fingerprints ? sameAs(previous.fingerprints, outcome.fingerprints) : sameAs(previous.failures, outcome.failures));
     const repeats = isSameFailure ? previous.repeats + 1 : 0;
-    this.update(taskId, { verification: { passed: outcome.passed, path, at: this.host.now().toISOString(), failures: outcome.failures, repeats } });
+    this.update(taskId, { verification: { passed: outcome.passed, path, at: this.host.now().toISOString(), failures: outcome.failures, repeats, fingerprints: outcome.fingerprints ?? [], passing: outcome.passing ?? [] } });
+    if (outcome.blocking && this.isEnforcing(this.requireTask(taskId))) {
+      this.update(taskId, { isChecking: false });
+      await this.stopEarly(taskId, outcome.blocking.kind, `A check failed in a way no code change can fix: ${outcome.blocking.detail}. Output: ${path}`, outcome.blocking.kind, true);
+      await this.host.persist();
+      return false;
+    }
+    // With phase 3 enforced, the progress judge decides after the verifier's report (finishReview).
+    if (this.isEnforcing(this.requireTask(taskId))) return true;
     if (repeats + 1 < MAX_NO_PROGRESS_ROUNDS) return true;
     await this.recoverOrPark(taskId, "review", `The same checks failed ${repeats + 1} rounds in a row, so the developer is not making progress: ${outcome.failures.join("; ")}. Their output is ${path}`);
     await this.host.persist();
@@ -1211,6 +1291,7 @@ export class TaskCoordinator {
 
   private async startReview(taskId: string): Promise<void> {
     this.update(taskId, { stage: "reviewing", isChecking: true });
+    await this.snapshotRound(taskId);
     const isPassing = await this.verify(taskId);
     this.update(taskId, { isChecking: false });
     if (!isPassing) return;
@@ -1237,10 +1318,11 @@ export class TaskCoordinator {
     const isVerifier = criteria.length > 0;
     const prompt = [
       isVerifier
-        ? `You are the verifier for agent-fleet task "${task.title}". You know nothing of how the work was done, and you must keep it that way: you get the task and the code, and you pass the task only when you reproduced every completion criterion yourself. Do not read the developer's notes or evidence, the plan, an earlier report or any diff; anything you did not see happen yourself does not count.`
+        ? `You are the verifier for agent-fleet task "${task.title}". You know nothing of how the work was done, and you must keep it that way: you get the task and the code, and you pass the task only when you reproduced every completion criterion yourself. Do not read the developer's notes or evidence (proof/, ${ROUNDS_FILE}, ${HANDOFF_FILE}), the plan, an earlier report or any diff; anything you did not see happen yourself does not count.`
         : `You are QC for agent-fleet task "${task.title}". You test the feature yourself, the way a tester does, and pass it only when every acceptance criterion really works.`,
       isVerifier || !task.planPath ? `The intent is the task:\n${task.description || task.title}` : `The intent is the plan at ${task.planPath}.`,
       task.acceptance.length > 0 ? `The task names these commands as part of its proof. Run each one yourself, once, in the developer's worktree, and quote its summary line; a command that fails or cannot run makes the verdict blocking: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
+      task.todayCheck ? `Before this task, Agent Fleet ran the acceptance commands on the target branch: ${task.todayCheck} A command that already passed there does not show this change on its own; pass a criterion only on evidence of the new behaviour.` : "",
       task.reopenNote ? `A person reopened this task after it was marked done, because:\n${task.reopenNote}\nThe diffs show only the work since then. Block if the note is not dealt with.` : "",
       task.decisions.length > 0 ? `${describeDecisions(task)}\nJudge the work against these decisions; following one is never a finding.` : "",
       task.verification
@@ -1296,7 +1378,7 @@ export class TaskCoordinator {
       .filter(Boolean)
       .join("\n");
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
-    const run = await this.host.startTaskRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
+    const run = await this.startRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
     this.update(taskId, { stage: "reviewing", reviewRunId: run.id, reviewPath: null, reviewVerdict: null, reviewSummary: null });
     await this.host.persist();
   }
@@ -1318,8 +1400,17 @@ export class TaskCoordinator {
         : reviewSummary;
     this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict: verdict, reviewSummary: summary || null });
     if (review) this.update(taskId, { personTodos: withTodos(task0.personTodos, personTodosOf(review)) });
+    const judgement = await this.recordRound(taskId, review ?? "", verdict);
     if (verdict === "clear") {
       await this.finishStep(taskId);
+      return;
+    }
+    if (await this.waitForClaimHolder(taskId)) {
+      await this.host.persist();
+      return;
+    }
+    if (!(await this.decideNextRound(taskId, judgement))) {
+      await this.host.persist();
       return;
     }
     const task = this.requireTask(taskId);
@@ -1340,6 +1431,12 @@ export class TaskCoordinator {
       await this.host.persist();
       return;
     }
+    if (!(await this.beginRound(taskId, task.devRunIds.map((runId) => this.host.requireRun(runId).projectId), task.devRunIds))) {
+      await this.host.persist();
+      return;
+    }
+    const round = this.requireTask(taskId).spent.rounds;
+    const ladder = this.ladderOf(this.requireTask(taskId));
     const stepAgent = this.host.requireAgent(devStep.agentId);
     const directory = this.taskDirectory(taskId);
     await mkdir(join(directory, PROOF_DIRECTORY), { recursive: true });
@@ -1354,13 +1451,16 @@ export class TaskCoordinator {
         `QC tested the feature and found problems. Their report is ${reviewPath}: make every criterion marked Chưa đạt work, and fix every finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories. Then make fresh evidence for the criteria you touched in ${join(directory, PROOF_DIRECTORY)} and update proof.md there.`,
         "Your earlier work is already in this worktree; build on it rather than starting over.",
         task.verification ? `Agent Fleet ran the repository's gates itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
+        this.describeRounds(this.requireTask(taskId)),
+        handoffInstruction(join(directory, HANDOFF_FILE), round),
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeTestAccounts(project.name, this.host.testAccountsOf(project.id)),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
+        BLOCKED_AND_QUESTIONS_INSTRUCTION,
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
-      const run = await this.host.startTaskRun({
+      const run = await this.startRun({
         taskId,
         role: "dev",
         projectId: project.id,
@@ -1370,6 +1470,8 @@ export class TaskCoordinator {
         goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
         reuseRunId: previousId,
         extraDirs: [directory],
+        model: ladder.model,
+        resumeSessionId: this.resumableSession(this.requireTask(taskId), previous),
       });
       replacements.set(previousId, run.id);
     }
@@ -1384,7 +1486,8 @@ export class TaskCoordinator {
 
   private async recoverOrPark(taskId: string, kind: TaskRecovery["kind"], reason: string): Promise<void> {
     const task = this.requireTask(taskId);
-    if (task.diagnosisCount >= MAX_DIAGNOSES || task.devRunIds.length === 0) {
+    const usedEveryDiagnosis = task.diagnosisCount >= MAX_DIAGNOSES || (this.isEnforcing(task) && task.diagnosesUsed >= MAX_DIAGNOSES);
+    if (usedEveryDiagnosis || task.devRunIds.length === 0) {
       this.stopForAutomaticFix(taskId, task.diagnosisNote ? `${reason}\nLast diagnosis: ${task.diagnosisNote}` : reason);
       return;
     }
@@ -1432,8 +1535,8 @@ export class TaskCoordinator {
     ]
       .filter(Boolean)
       .join("\n");
-    const run = await this.host.startTaskRun({ taskId, role: "diagnose", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
-    this.update(taskId, { stage: "developing", diagnosisCount: task.diagnosisCount + 1, recovery: { kind, reason, runId: run.id }, failureSummary: null });
+    const run = await this.startRun({ taskId, role: "diagnose", projectId: task.homeProjectId, agentId: agent.id, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...devWorktrees] });
+    this.update(taskId, { stage: "developing", diagnosisCount: task.diagnosisCount + 1, diagnosesUsed: task.diagnosesUsed + 1, recovery: { kind, reason, runId: run.id }, failureSummary: null });
   }
 
   private async finishDiagnosis(taskId: string, run: Run): Promise<void> {
@@ -1470,6 +1573,11 @@ export class TaskCoordinator {
       await this.host.persist();
       return;
     }
+    if (!(await this.beginRound(taskId, task.devRunIds.map((runId) => this.host.requireRun(runId).projectId), task.devRunIds))) {
+      await this.host.persist();
+      return;
+    }
+    const round = this.requireTask(taskId).spent.rounds;
     const stepAgent = this.host.requireAgent(devStep.agentId);
     const directory = this.taskDirectory(taskId);
     const replacements = new Map<string, string>();
@@ -1488,9 +1596,12 @@ export class TaskCoordinator {
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
         `Prove the change the way this repository's own rules say: if ${TASK_GUIDE_NAMES} exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); passing them is part of done. When a test fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. Make every check you add print what it proves, so a person can read it: for anything a user asks or sees, print the exact input and the output the feature gave (the question asked and the answer or block returned). Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.`,
         "The repository's .env is in place for the code to load; never read, print or copy it.",
+        this.describeRounds(this.requireTask(taskId)),
+        handoffInstruction(join(directory, HANDOFF_FILE), round),
+        BLOCKED_AND_QUESTIONS_INSTRUCTION,
         "You run unattended: never ask questions. Do not try to run git; agent-fleet commits and gathers your work.",
       ].join("\n");
-      const run = await this.host.startTaskRun({
+      const run = await this.startRun({
         taskId,
         role: "dev",
         projectId: project.id,
@@ -1614,9 +1725,11 @@ export class TaskCoordinator {
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
     const userTestSection = userTest ? `${USER_TEST_HEADING}\n\nCho người kiểm trên app sau khi deploy; không chặn merge.\n\n${userTest}\n\n` : "";
     const manualSection = manual.length > 0 ? `${PERSON_TODO_HEADING}\n\nViệc agent không làm được trên máy này. PR Reviewer Worker không merge pull request này cho tới khi mọi ô được tích.\n\n${manual.map((line) => `- [ ] ${line}`).join("\n")}\n\n` : "";
+    const assumptions = task.questions.filter((question) => question.status !== "open");
+    const assumed = assumptions.length > 0 ? `## Assumptions to confirm\n\nChoices the developers made where the task said nothing. Check them before merging.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet before every step finished, as listed above; check it before merging." : "Opened by Agent Fleet after QC tested every criterion and passed it.";
-    return this.host.maskSecrets(`${header}${criteriaSection}${userTestSection}${subTasks}${passed}${decided}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
+    return this.host.maskSecrets(`${header}${criteriaSection}${userTestSection}${subTasks}${passed}${decided}${assumed}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
   }
 
   private async finishLanding(taskId: string): Promise<void> {
@@ -1627,6 +1740,12 @@ export class TaskCoordinator {
   }
 
   private async complete(taskId: string): Promise<void> {
+    const open = this.requireTask(taskId).questions.filter((question) => question.status === "open");
+    if (open.length > 0 && this.isEnforcing(this.requireTask(taskId))) {
+      await this.stopEarly(taskId, "question", `The developers asked ${open.length} question(s) that change what gets built: ${open.map((question) => `${question.question} (assumed: ${question.assumed})`).join("; ")}. Answer them, then the task lands.`, "spec", true);
+      await this.host.persist();
+      return;
+    }
     await this.writeProof(taskId);
     const task = this.requireTask(taskId);
     const pullRequestRuns = task.devRunIds.filter((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
@@ -1705,6 +1824,322 @@ export class TaskCoordinator {
     if (task.goal && fullGoal(task.goal.condition, decisions).length > GOAL_CONDITION_LIMIT) throw new TaskError(`With this decision the goal would pass the ${GOAL_CONDITION_LIMIT} characters /goal accepts; shorten the decision or the goal`);
     this.update(taskId, { decisions });
     await this.host.persist();
+  }
+
+  // Phase 3: a task finishes, or stops early with a report (docs/design/phase-3-finish-or-stop.md).
+
+  private antiStuckOf(task: Task): AntiStuckSettings {
+    return this.host.antiStuckOf(task.homeProjectId);
+  }
+
+  private isEnforcing(task: Task): boolean {
+    return this.antiStuckOf(task).policy === "enforce";
+  }
+
+  private budgetOf(task: Task): TaskBudget {
+    return task.budget ?? this.antiStuckOf(task).budget;
+  }
+
+  private async startRun(spec: TaskRunSpec): Promise<Run> {
+    const spent = this.requireTask(spec.taskId).spent;
+    this.update(spec.taskId, { spent: { ...spent, runs: spent.runs + 1 } });
+    return this.host.startTaskRun(spec);
+  }
+
+  private addSpending(taskId: string, run: Run): void {
+    if (this.spentRuns.has(run.id)) return;
+    this.spentRuns.add(run.id);
+    const spent = this.requireTask(taskId).spent;
+    const activeMs = run.startedAt && run.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : 0;
+    this.update(taskId, { spent: { ...spent, costUsd: spent.costUsd + (run.totalCostUsd ?? 0), activeMs: spent.activeMs + activeMs } });
+  }
+
+  private overBudget(task: Task): string | null {
+    const budget = this.budgetOf(task);
+    const rounds = budget.rounds + task.spent.granted;
+    if (task.spent.rounds >= rounds) return `it used ${task.spent.rounds} of its ${rounds} rounds`;
+    if (task.spent.activeMs >= budget.hours * 3_600_000) return `its agents ran for ${(task.spent.activeMs / 3_600_000).toFixed(1)} of its ${budget.hours} hours`;
+    if (budget.costUsd !== null && task.spent.costUsd >= budget.costUsd) return `it cost $${task.spent.costUsd.toFixed(2)} of its $${budget.costUsd}`;
+    return null;
+  }
+
+  private async noteShadow(taskId: string, line: string): Promise<void> {
+    await appendFile(join(this.taskDirectory(taskId), SHADOW_FILE), `- ${this.host.now().toISOString()} ${line}\n`, "utf8").catch((error: unknown) => this.host.reportError(`Could not write the shadow note of task ${taskId}`, error));
+  }
+
+  // Every round passes here first: the budget, the environment, a fresh install where dependencies
+  // changed, then the facts of earlier rounds for the developer to read.
+  private async beginRound(taskId: string, projectIds: readonly string[], previousRunIds: readonly string[]): Promise<boolean> {
+    if (!this.requireTask(taskId).budget) this.update(taskId, { budget: this.antiStuckOf(this.requireTask(taskId)).budget });
+    const task = this.requireTask(taskId);
+    const isEnforcing = this.isEnforcing(task);
+    const over = this.overBudget(task);
+    if (over && isEnforcing) {
+      await this.stopEarly(taskId, "budget", `The task stopped before another round because ${over}.`, null, true);
+      return false;
+    }
+    if (over) await this.noteShadow(taskId, `would stop: budget (${over})`);
+    for (const projectId of new Set(projectIds)) {
+      const check = await this.host.checkEnvironment(projectId);
+      if (check.ok) continue;
+      const reason = `${this.host.requireProject(projectId).name} is not ready, so no developer was started: ${check.detail}`;
+      if (isEnforcing) {
+        await this.stopEarly(taskId, "environment", reason, "environment", true);
+        return false;
+      }
+      await this.noteShadow(taskId, `would stop: ${reason}`);
+    }
+    const installNotes = await this.installWhereDependenciesChanged(taskId, previousRunIds);
+    const spent = this.requireTask(taskId).spent;
+    this.update(taskId, { spent: { ...spent, rounds: spent.rounds + 1 } });
+    const started = this.requireTask(taskId);
+    const allowed = this.budgetOf(started).rounds + started.spent.granted;
+    const warning = started.spent.rounds >= Math.ceil(allowed * BUDGET_WARNING_SHARE) ? `This is round ${started.spent.rounds} of ${allowed}: the task stops when its budget runs out, so finish and prove what you can.` : null;
+    const note = [started.roundNote, ...installNotes, warning].filter(Boolean).join("\n") || null;
+    await this.writeRoundContext(taskId, note);
+    this.update(taskId, { roundNote: null });
+    return true;
+  }
+
+  private async installWhereDependenciesChanged(taskId: string, runIds: readonly string[]): Promise<string[]> {
+    const task = this.requireTask(taskId);
+    const command = this.antiStuckOf(task).installCommand;
+    const last = task.ledger.at(-1);
+    if (!command || !last) return [];
+    const notes: string[] = [];
+    for (const runId of runIds) {
+      const run = this.host.requireRun(runId);
+      const project = this.host.requireProject(run.projectId);
+      if (this.requireTask(taskId).installedWorktrees.includes(run.worktreeName)) continue;
+      if (!changesDependencies(last.files[project.name] ?? [])) continue;
+      notes.push(await this.host.installInWorktree(runId, command).catch((error: unknown) => `Installing the dependencies of ${project.name} in its own worktree failed: ${error instanceof Error ? error.message : String(error)}`));
+      this.update(taskId, { installedWorktrees: [...this.requireTask(taskId).installedWorktrees, run.worktreeName] });
+    }
+    return notes;
+  }
+
+  private async writeRoundContext(taskId: string, note: string | null): Promise<void> {
+    const task = this.requireTask(taskId);
+    const directory = this.taskDirectory(taskId);
+    const handoff = (await readOptional(join(directory, HANDOFF_FILE))) ?? "";
+    await writeFile(join(directory, ROUNDS_FILE), `${this.host.maskSecrets(renderRoundContext(task.ledger, handoff, note))}\n`, "utf8");
+  }
+
+  private describeRounds(task: Task): string {
+    const lines: string[] = [];
+    if (task.ledger.length > 0 || task.roundNote) lines.push(`What earlier rounds of this task did is in ${join(this.taskDirectory(task.id), ROUNDS_FILE)}. ${ROUNDS_GUIDE}`);
+    if (task.todayCheck) lines.push(`Before this task, Agent Fleet ran the acceptance commands on the target branch: ${task.todayCheck} A command that already passes there does not prove this change; prove each criterion with evidence of the new behaviour.`);
+    return lines.join("\n");
+  }
+
+  private ladderOf(task: Task): { model: string | null } {
+    return { model: task.ladderStep === 2 ? this.antiStuckOf(task).escalationModel : null };
+  }
+
+  // Resuming the developer's own session keeps its reasoning, but only while it makes progress: a
+  // stuck session would keep its wrong idea, so those rounds start fresh from rounds.md.
+  private resumableSession(task: Task, previous: Run): string | null {
+    if (!this.antiStuckOf(task).resumeSessions || task.ladderStep !== 0 || !previous.sessionId) return null;
+    return task.ledger.at(-1)?.judgement.startsWith("progress") ? previous.sessionId : null;
+  }
+
+  private async snapshotRound(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const snapshots: Record<string, string> = {};
+    for (const runId of task.devRunIds) {
+      const project = this.host.requireProject(this.host.requireRun(runId).projectId);
+      const commit = await this.host.snapshotRun(runId, snapshotRef(taskId, task.spent.rounds, project.name), `Agent Fleet: task ${taskId.slice(0, 8)}, round ${task.spent.rounds}`).catch((error: unknown) => {
+        this.host.reportError(`Could not snapshot ${project.name} for task ${taskId}`, error);
+        return null;
+      });
+      if (commit) snapshots[project.name] = commit;
+    }
+    this.update(taskId, { pendingSnapshots: snapshots });
+  }
+
+  private async recordRound(taskId: string, review: string, verdict: ReviewVerdict | null): Promise<ProgressJudgement> {
+    const task = this.requireTask(taskId);
+    const directory = this.taskDirectory(taskId);
+    const diffHash: Record<string, string> = {};
+    const files: Record<string, string[]> = {};
+    for (const runId of task.devRunIds) {
+      const project = this.host.requireProject(this.host.requireRun(runId).projectId);
+      const diff = (await readOptional(join(directory, DIFF_DIRECTORY, `${project.name}.diff`))) ?? "";
+      diffHash[project.name] = hashText(diff);
+      files[project.name] = changedFilesOf(diff);
+    }
+    const proofs = criterionProofsOf(acceptanceProofOf(review) ?? "");
+    const handoff = (await readOptional(join(directory, HANDOFF_FILE))) ?? "";
+    const verification = task.verification;
+    const entry: LedgerRound = {
+      round: task.spent.rounds,
+      at: this.host.now().toISOString(),
+      diffHash,
+      files,
+      failures: verification && !verification.passed ? (verification.fingerprints && verification.fingerprints.length > 0 ? verification.fingerprints : verification.failures) : [],
+      passing: verification?.passing ?? [],
+      met: proofs.filter((proof) => proof.result === "met").map((proof) => proof.criterion),
+      notMet: proofs.filter((proof) => proof.result === "not-met").map((proof) => proof.criterion),
+      verdict,
+      snapshots: task.pendingSnapshots,
+      hasHandoff: hasHandoffFor(handoff, task.spent.rounds),
+      judgement: "",
+    };
+    const earlier = task.ledger.at(-1)?.round === entry.round ? task.ledger.slice(0, -1) : task.ledger;
+    const judgement = judgeProgress([...earlier, entry]);
+    const judged = { ...entry, judgement: `${judgement.kind}${judgement.streak > 0 ? ` (${judgement.streak} round(s) without progress)` : ""}: ${judgement.reason}` };
+    this.update(taskId, { ledger: [...earlier, judged], pendingSnapshots: {} });
+    return judgement;
+  }
+
+  private longestFailing(task: Task): string | null {
+    const counts = new Map<string, number>();
+    for (const round of task.ledger) for (const criterion of round.notMet) counts.set(criterion, (counts.get(criterion) ?? 0) + 1);
+    const current = task.ledger.at(-1)?.notMet ?? [];
+    return current.sort((left, right) => (counts.get(right) ?? 0) - (counts.get(left) ?? 0))[0] ?? null;
+  }
+
+  // Returns whether another fix round should start.
+  private async decideNextRound(taskId: string, judgement: ProgressJudgement): Promise<boolean> {
+    const task = this.requireTask(taskId);
+    const isEnforcing = this.isEnforcing(task);
+    const notes: string[] = [];
+    const regressed = regressedChecks(task.ledger);
+    const best = regressed.length > 0 ? bestRoundOf(task.ledger.slice(0, -1)) : null;
+    if (best && isEnforcing) {
+      for (const runId of task.devRunIds) {
+        const project = this.host.requireProject(this.host.requireRun(runId).projectId);
+        const commit = best.snapshots[project.name];
+        if (commit) await this.host.restoreRun(runId, commit).catch((error: unknown) => this.host.reportError(`Could not restore ${project.name} to round ${best.round}`, error));
+      }
+      notes.push(`Agent Fleet put the code back to how it was after round ${best.round}, because ${regressed.map((command) => `\`${command}\``).join(", ")} passed then and fails now. Build on that state.`);
+    } else if (best) await this.noteShadow(taskId, `would restore round ${best.round}: ${regressed.join(", ")} passed then and fails now`);
+    if (judgement.kind === "progress" || !isEnforcing) {
+      if (judgement.kind !== "progress") await this.noteShadow(taskId, `would act on ${judgement.kind}: ${judgement.reason}`);
+      this.update(taskId, { ladderStep: 0, roundNote: notes.join("\n") || null });
+      return true;
+    }
+    if (judgement.kind === "oscillating") {
+      await this.stopOrDiagnose(taskId, "oscillating", judgement.reason);
+      return false;
+    }
+    const model = this.antiStuckOf(task).escalationModel;
+    if (judgement.streak === 1) {
+      const focus = this.longestFailing(task);
+      const failing = task.ledger.at(-1)?.failures[0];
+      notes.push(focus ? `The last round made no progress (${judgement.reason}). This round, work only on this criterion: ${focus}. Keep every met criterion working and leave the others for later rounds.` : `The last round made no progress (${judgement.reason}). This round, fix only this failing check: ${failing ?? "the first failing check"}.`);
+      this.update(taskId, { ladderStep: 1, roundNote: notes.join("\n") });
+      return true;
+    }
+    if (judgement.streak === 2 && model && task.ladderStep < 2) {
+      notes.push(`Two rounds made no progress (${judgement.reason}). This round runs on another model (${model}) with no memory of the earlier sessions: read ${ROUNDS_FILE} and take a different approach.`);
+      this.update(taskId, { ladderStep: 2, roundNote: notes.join("\n") });
+      return true;
+    }
+    await this.stopOrDiagnose(taskId, "stalled", judgement.reason);
+    return false;
+  }
+
+  private async stopOrDiagnose(taskId: string, kind: Extract<StopKind, "stalled" | "oscillating">, reason: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    this.update(taskId, { ladderStep: 0 });
+    if (task.diagnosesUsed === 0 && task.devRunIds.length > 0) {
+      await this.recoverOrPark(taskId, "review", `Rounds stopped buying progress (${kind}): ${reason}`);
+      return;
+    }
+    await this.stopEarly(taskId, kind, `${reason}. A diagnosis already ran, so more rounds would look the same.`, null, false);
+  }
+
+  private async stopEarly(taskId: string, kind: StopKind, reason: string, failureKind: FailureKind | null, needsPerson: boolean): Promise<void> {
+    const task = this.requireTask(taskId);
+    const budget = this.budgetOf(task);
+    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    const path = join(this.taskDirectory(taskId), STOP_FILE);
+    await mkdir(this.taskDirectory(taskId), { recursive: true });
+    await writeFile(path, this.host.maskSecrets(renderStopReport(task, kind, reason, budget, criteria)), "utf8");
+    const plain = plainStopLine(kind, task, budget);
+    this.update(taskId, { stage: "failed", checkRunId: null, isChecking: false, stopKind: kind, failureReason: `${reason}\nStop report: ${path}`, failureSummary: plain, failureKind, isRetryable: false, recovery: null, needsPerson: needsPerson ? plain : null, ladderStep: 0 });
+  }
+
+  private continueAfterEarlyStop(taskId: string): void {
+    const task = this.requireTask(taskId);
+    if (!task.stopKind) return;
+    const at = this.host.now().toISOString();
+    const patch: Partial<Task> = { stopKind: null, needsPerson: null, ladderStep: 0 };
+    if (task.stopKind === "budget") {
+      const budget = this.budgetOf(task);
+      patch.spent = { ...task.spent, granted: task.spent.granted + GRANTED_ROUNDS };
+      patch.budget = { rounds: budget.rounds, hours: Math.max(budget.hours, task.spent.activeMs / 3_600_000 + budget.hours / 2), costUsd: budget.costUsd === null ? null : Math.max(budget.costUsd, task.spent.costUsd + budget.costUsd / 2) };
+      patch.decisions = [...task.decisions, { by: "person", note: `Granted ${GRANTED_ROUNDS} more rounds after the task used its budget.`, reason: null, at }];
+    }
+    if (task.stopKind === "question") {
+      const answer = [...task.decisions].reverse().find((decision) => decision.by === "person")?.note ?? null;
+      patch.questions = task.questions.map((question): TaskQuestion => (question.status === "open" ? { ...question, status: "answered", answer } : question));
+    }
+    this.update(taskId, patch);
+  }
+
+  private async readDeveloperExit(taskId: string, run: Run): Promise<boolean> {
+    const message = await this.host.finalMessageOf(run.id);
+    this.recordQuestions(taskId, message);
+    const blocked = readBlocked(message);
+    if (!blocked) return false;
+    const project = this.host.requireProject(run.projectId);
+    const reason = `The developer in ${project.name} reported the work cannot be done here: ${blocked.kind}: ${blocked.reason}`;
+    if (!this.isEnforcing(this.requireTask(taskId))) {
+      await this.noteShadow(taskId, `would stop: ${reason}`);
+      return false;
+    }
+    await this.stopEarly(taskId, "blocked", reason, blocked.kind, true);
+    return true;
+  }
+
+  private recordQuestions(taskId: string, message: string): void {
+    const task = this.requireTask(taskId);
+    const known = new Set(task.questions.map((question) => question.question.toLowerCase()));
+    const raised = readQuestions(message).filter((question) => !known.has(question.question.toLowerCase()));
+    if (raised.length === 0) return;
+    const added = raised.map((question): TaskQuestion => ({ id: hashText(`${taskId}:${question.question}`), question: question.question, assumed: question.assumed, impact: question.impact, status: question.impact === "high" ? "open" : "assumed", answer: null, round: task.spent.rounds }));
+    this.update(taskId, { questions: [...task.questions, ...added] });
+  }
+
+  private async probeAcceptance(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (task.acceptance.length === 0) return;
+    const probe = await this.host.probeAcceptance(taskId).catch((error: unknown) => {
+      this.host.reportError(`Could not run the acceptance commands of task ${taskId} on the target branch`, error);
+      return null;
+    });
+    if (!probe?.ran) return;
+    const path = join(this.taskDirectory(taskId), ACCEPTANCE_TODAY_FILE);
+    await writeFile(path, `# The acceptance commands on the target branch, before the task\n\n${this.host.maskSecrets(probe.report)}\n`, "utf8");
+    if (probe.cannotRun && this.isEnforcing(task)) {
+      await this.stopEarly(taskId, "probe", `${probe.cannotRun} Output: ${path}`, "environment", true);
+      return;
+    }
+    if (probe.alreadyPasses.length > 0) this.update(taskId, { todayCheck: `${probe.alreadyPasses.map((command) => `\`${command}\``).join(", ")} already passed there (${path}).` });
+  }
+
+  // Two tasks may change the same contract or migration in separate worktrees; the later one waits
+  // for the earlier to land instead of meeting it in a conflict (5.13).
+  private async waitForClaimHolder(taskId: string): Promise<boolean> {
+    const task = this.requireTask(taskId);
+    const last = task.ledger.at(-1);
+    if (!last) return false;
+    const exclusive = this.antiStuckOf(task).exclusivePaths;
+    const claims = [...new Set([...task.claims, ...Object.entries(last.files).flatMap(([repository, files]) => matchingPaths(files, exclusive).map((path) => `${repository}:${path}`))])];
+    if (claims.length !== task.claims.length) this.update(taskId, { claims });
+    if (claims.length === 0) return false;
+    const firstAt = (candidate: Task) => candidate.ledger[0]?.at ?? candidate.updatedAt;
+    const holder = this.listTasks().find((other) => other.id !== taskId && ACTIVE_STAGES.has(other.stage) && other.claims.some((claim) => claims.includes(claim)) && firstAt(other) < firstAt(task) && !other.dependsOn.includes(taskId));
+    if (!holder || task.dependsOn.includes(holder.id)) return false;
+    const shared = holder.claims.filter((claim) => claims.includes(claim));
+    if (!this.isEnforcing(task)) {
+      await this.noteShadow(taskId, `would wait for ${holder.id.slice(0, 8)}: both change ${shared.join(", ")}`);
+      return false;
+    }
+    this.update(taskId, { dependsOn: [...task.dependsOn, holder.id], stage: task.isHeld ? "on-hold" : "backlog", isChecked: true, readinessNote: `Chờ task "${holder.title}" xong rồi mới chạy tiếp, vì cả hai cùng sửa ${shared.join(", ")}.` });
+    return true;
   }
 
   private stopIfGoalTooLong(taskId: string): boolean {

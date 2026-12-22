@@ -1,0 +1,97 @@
+# Phase 3: a task finishes, or stops early with a report
+
+**Status:** DONE in code and checks, with fake agents. Not yet run with real Claude Code: whether `/goal` lets a developer stop on `Goal: blocked`, and whether `-p --resume` works in a worktree (so `resumeSessions` stays off by default). Design: `docs/design/phase-3-finish-or-stop.md`.
+
+## Goal
+
+A task that cannot finish used to keep going: the retry layers multiplied (recovery reset the review rounds, every retry and rescue reset the diagnoses), the only no-progress check compared the names of failing gate commands, and nothing capped a task as a whole. After this change every task ends Done, stopped early with a report a person can act on, or stopped at intake, within a budget no layer resets. Developer agents keep their freedom inside the worktree: everything here observes from outside after each round.
+
+## Success criteria
+
+- C1 A task has a budget (rounds, hours, cost) that retries, diagnoses, rescues and starts never reset; over it the task stops for a person, and a person's Start grants 4 more rounds.
+- C2 After each round the daemon records the round (diff hash, files, failure fingerprints, passing gates, criteria met and not met, snapshot, hand-over) and judges it: progress only for a newly met criterion or a failure never seen before.
+- C3 Rounds without progress escalate: narrow to one criterion, then another model, then one diagnosis, then a stop. Going back to an earlier state stops as oscillating.
+- C4 A developer's `Goal: blocked — environment|permission|spec: …` stops the task for a person after that run, with no diagnosis.
+- C5 A gate failing for a passing reason (`ECONNREFUSED`, 429) is run again; one failing for a reason no code change fixes stops the task.
+- C6 Every early stop writes `stop.md` and is not retried by the sweep; the Task Rescue Worker leaves stops that wait for a person.
+- C7 The acceptance commands are run on the target branch at intake: one that cannot run stops the task; one that already passes is recorded for the developer and the verifier, and the task is not sent back.
+- C8 Each round gets `rounds.md` (facts) and writes `handoff.md` (notes); the verifier reads neither.
+- C9 A "Ready when" check fails → its start command runs → the round goes on; still failing → the task stops before any developer runs.
+- C10 A gate that passed earlier and fails now puts the code back to the best earlier round.
+- C11 A low-impact question becomes an assumption in the pull request; a high-impact one holds the landing until answered.
+- C12 Of two tasks changing the same contract or migration, the later waits for the earlier.
+- C13 `policy: "shadow"` only writes what it would do.
+- C14 Gates pass; no e2e check that passed before fails now.
+
+## Decisions and trade-offs
+
+- The acceptance probe does not send back a task whose command already passes: the 2026-12-07 decision ("intake never sends a task back") stands. It is recorded as `todayCheck` instead.
+- Stall and oscillation stops leave `needsPerson` empty, so the Task Rescue Worker may still act on them in merge mode, within the same budget. Budget, blocked, environment, permission, probe and question stops wait for a person.
+- A high-impact question holds the landing, not individual criteria: simpler, and the work still goes on.
+- Collisions are read from each round's diff, not from the plan. A database per task is not built; migrations are exclusive paths instead.
+- Only gates count as stable checks for restoring a snapshot: acceptance commands are run by the verifier agent.
+- `policy` defaults to `enforce`, as the user asked for the whole design at once; `shadow` exists for a careful roll-out per repository.
+
+## How to verify
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+node scripts/e2e/stuck-check.ts
+node scripts/e2e/acceptance-check.ts
+node scripts/e2e/rescue-check.ts
+node scripts/e2e/recovery-check.ts
+node scripts/e2e/restart-resume-check.ts
+```
+
+## Result
+
+Run on Linux with Node 24.23.0 and pnpm 11.18.0.
+
+C1–C13 (`node scripts/e2e/stuck-check.ts`, real git, fake agents, real shell commands):
+```
+PASS T4 an acceptance command that already passes on the target branch is recorded for the developer and the verifier, and the task is not sent back
+PASS T5 an acceptance command that cannot run here stops the task at intake, for a person, with a stop report
+PASS T1 a developer that never changes the worktree is stopped as stalled after one diagnosis, long before the round limit, with a stop report and no automatic retry — devRounds=5
+PASS T1b the ladder runs before the stop: after the first round without progress the next works on one criterion, after the second it runs on the escalation model
+PASS T2 a developer that goes back to an earlier state is stopped as oscillating
+PASS T3 a developer reporting `Goal: blocked` goes to a person after that one run, with no diagnosis
+PASS T6 a task that keeps making progress still stops at its budget, for a person, with what it spent
+PASS T8 a "Ready when" check that fails is fixed by its start command before the developer runs
+PASS T8b a service that never becomes ready stops the task before any developer runs, as an environment problem for a person
+PASS T7 a gate failing once with ECONNREFUSED is run again and passes; the round is not counted against the task
+PASS T9 a round that breaks a gate which passed before is put back to the best earlier state, and the next round is told why
+PASS T10 one round without progress narrows the next round to one criterion; progress resets the ladder and the task finishes
+PASS T11 a high-impact question stops the task before it lands, for a person; a low-impact one is recorded as an assumption
+PASS shadow policy writes what it would do and lets the old limits decide
+PASS each round's context file carries the facts and the older rounds' ruled-out notes, and the ledger sees each hand-over
+PASS T6b a person's Start after a budget stop grants 4 more rounds without resetting what was spent, and the task finishes
+PASS T11b answering the question lets the task land with the answer recorded
+PASS collision: the later of two tasks changing the same contract waits for the earlier one, then goes on
+18/18 checks passed
+```
+
+Unit tests for the pure parts (`packages/daemon/test/anti-stuck.test.ts`: fingerprints, the judge, snapshots on a real repository, the classifier, blocked and question lines, round context, stop report, collision paths): 16 passed.
+
+C14:
+- `pnpm typecheck`: no errors. `pnpm lint`: no warnings.
+- `pnpm test`: 160 passed, 1 failed. The failure, `run-executor.test.ts > stop kills the agent and every process it started`, times out the same way on `master` in this Linux environment (it kills a Windows process tree).
+- E2E, this branch against `master`, same machine:
+
+| Script | master | this branch |
+|---|---|---|
+| `acceptance-check.ts` | 33/41 | 33/41, the same 8 failing |
+| `recovery-check.ts` | 20/25 | 20/25, the same 5 failing |
+| `rescue-check.ts` | 21/21 | 21/21 |
+| `restart-resume-check.ts` | all PASS | all PASS |
+| `epic-check.ts` | ENOENT `fake-prs.json` | the same |
+
+The failures on `master` predate this change (the acceptance loop moved to the verifier agent; the scripts still expect the daemon to run acceptance commands). They are left as they are.
+
+## Follow-ups
+
+- Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.
+- Probe with real Claude Code whether `/goal` lets the developer stop on `Goal: blocked`, and whether `-p --resume` works in a worktree; then consider turning `resumeSessions` on.
+- Fill `antiStuck.readyChecks` and `installCommand` for mvp and gf-assistant-server in `team.json`.
+- The pre-existing e2e failures above.

@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, WorkerSettings, Workflow, Workspace } from "@agent-fleet/shared";
+import { DEFAULT_EXCLUSIVE_PATHS } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
@@ -54,6 +55,47 @@ const runSchema = z.object({
   goalFeedback: z.string().nullable().default(null),
   usageLimitResetAt: z.string().nullable().optional(),
   extraDirs: z.array(z.string()).default([]),
+  model: z.string().nullable().optional(),
+  resumeSessionId: z.string().nullable().optional(),
+});
+
+const reviewVerdictSchema = z.enum(["blocking", "clear"]);
+
+const ledgerRoundSchema = z.object({
+  round: z.number(),
+  at: z.string(),
+  diffHash: z.record(z.string(), z.string()).default({}),
+  files: z.record(z.string(), z.array(z.string())).default({}),
+  failures: z.array(z.string()).default([]),
+  passing: z.array(z.string()).default([]),
+  met: z.array(z.string()).default([]),
+  notMet: z.array(z.string()).default([]),
+  verdict: reviewVerdictSchema.nullable().default(null),
+  snapshots: z.record(z.string(), z.string()).default({}),
+  hasHandoff: z.boolean().default(false),
+  judgement: z.string().default(""),
+});
+
+const taskQuestionSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  assumed: z.string(),
+  impact: z.enum(["low", "high"]),
+  status: z.enum(["assumed", "open", "answered"]),
+  answer: z.string().nullable().default(null),
+  round: z.number().default(0),
+});
+
+const taskBudgetSchema = z.object({ rounds: z.number().int().min(1).max(100), hours: z.number().positive().max(168), costUsd: z.number().positive().nullable().default(null) });
+
+export const antiStuckSchema = z.object({
+  policy: z.enum(["enforce", "shadow"]).default("enforce"),
+  budget: taskBudgetSchema.default({ rounds: 8, hours: 6, costUsd: null }),
+  readyChecks: z.array(z.object({ command: z.string().min(1), start: z.string().min(1).nullable().default(null), waitSeconds: z.number().int().min(1).max(600).default(60) })).default([]),
+  escalationModel: z.string().min(1).nullable().default(null),
+  exclusivePaths: z.array(z.string().min(1)).default([...DEFAULT_EXCLUSIVE_PATHS]),
+  installCommand: z.string().min(1).nullable().default(null),
+  resumeSessions: z.boolean().default(false),
 });
 
 const workspaceSchema = z.object({
@@ -153,13 +195,25 @@ const taskSchema = z.object({
   isChecking: z.boolean().default(false),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),
-  verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number() }).nullable().default(null),
+  verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number(), fingerprints: z.array(z.string()).optional(), passing: z.array(z.string()).optional() }).nullable().default(null),
   decisions: z.array(z.object({ by: z.enum(["person", "rescue-worker", "evaluator", "planner"]), note: z.string(), reason: z.string().nullable().default(null), at: z.string() })).default([]),
   failureReason: z.string().nullable(),
   isRetryable: z.boolean().default(false),
   retryCount: z.number().int().min(0).default(0),
   isChecked: z.boolean().default(false),
   isHeld: z.boolean().default(false),
+  spent: z.object({ rounds: z.number(), runs: z.number(), costUsd: z.number(), activeMs: z.number(), granted: z.number() }).default({ rounds: 0, runs: 0, costUsd: 0, activeMs: 0, granted: 0 }),
+  budget: taskBudgetSchema.nullable().default(null),
+  ledger: z.array(ledgerRoundSchema).default([]),
+  diagnosesUsed: z.number().int().min(0).default(0),
+  ladderStep: z.number().int().min(0).default(0),
+  stopKind: z.enum(["budget", "stalled", "oscillating", "blocked", "environment", "permission", "question", "probe"]).nullable().default(null),
+  questions: z.array(taskQuestionSchema).default([]),
+  claims: z.array(z.string()).default([]),
+  roundNote: z.string().nullable().default(null),
+  todayCheck: z.string().nullable().default(null),
+  pendingSnapshots: z.record(z.string(), z.string()).default({}),
+  installedWorktrees: z.array(z.string()).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -196,6 +250,7 @@ const stateSchema = z.object({
             changeRequestFile: z.string().nullable().default(null),
           })
           .optional(),
+        antiStuck: antiStuckSchema.optional(),
       }),
     )
     .default([]),

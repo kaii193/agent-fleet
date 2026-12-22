@@ -1,0 +1,458 @@
+// Phase 3 end to end, with real git and fake agents: a task finishes, or stops early with a report
+// (docs/design/phase-3-finish-or-stop.md, section 9). Run: node scripts/e2e/stuck-check.ts
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import type { AgentProfile, AntiStuckSettings, RepositorySettings, RunEvent, Task, Workflow } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
+import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
+import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
+import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
+import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
+import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
+import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
+import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
+import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const WORK = join(tmpdir(), "agent-fleet-stuck-check");
+const DEADLINE_MS = 240_000;
+const GATE = "node gate.mjs";
+process.env.AGENT_FLEET_GH = join(ROOT, "scripts", "e2e", "fake-gh.mjs");
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const log = (...parts: unknown[]) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...parts);
+const results: boolean[] = [];
+const check = (name: string, passed: boolean, detail = "") => {
+  results.push(passed);
+  log(`${passed ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+};
+
+rmSync(WORK, { recursive: true, force: true });
+mkdirSync(WORK, { recursive: true });
+
+const GATE_SCRIPT = `import { existsSync, writeFileSync } from "node:fs";
+if (existsSync("lint-error.txt")) { console.log("1 lint error in lint-error.txt"); process.exit(1); }
+if (existsSync("flaky.txt") && !existsSync("flaky.seen")) { writeFileSync("flaky.seen", "x"); console.log("Error: connect ECONNREFUSED 127.0.0.1:5439"); process.exit(1); }
+console.log("All checks passed");
+`;
+
+function makeRepo(name: string, extra: Record<string, string> = {}): string {
+  const bare = join(WORK, `${name}.git`);
+  const seed = join(WORK, `${name}-seed`);
+  const repo = join(WORK, name);
+  git(WORK, "init", "-q", "--bare", "-b", "main", bare);
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, ".gitignore"), ".claude/worktrees/\nready.marker\n");
+  writeFileSync(join(seed, "gate.mjs"), GATE_SCRIPT);
+  writeFileSync(join(seed, "accept.mjs"), `import { existsSync } from "node:fs";\nconsole.log(existsSync("feature.txt") ? "feature present" : "feature missing");\nprocess.exit(existsSync("feature.txt") ? 0 : 1);\n`);
+  writeFileSync(join(seed, "ready.mjs"), `import { existsSync } from "node:fs";\nif (!existsSync("ready.marker")) { console.log("service not ready"); process.exit(1); }\nconsole.log("ready");\n`);
+  writeFileSync(join(seed, "start.mjs"), `import { writeFileSync } from "node:fs";\nsetTimeout(() => writeFileSync("ready.marker", "up"), 300);\n`);
+  writeFileSync(join(seed, "never-ready.mjs"), `console.log("FATAL: could not connect to server: Connection refused on port 5439");\nprocess.exit(1);\n`);
+  for (const [file, content] of Object.entries(extra)) {
+    mkdirSync(join(seed, file, ".."), { recursive: true });
+    writeFileSync(join(seed, file), content);
+  }
+  git(seed, "add", "-A");
+  git(seed, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
+  git(seed, "remote", "add", "origin", bare);
+  git(seed, "push", "-q", "origin", "main");
+  git(WORK, "clone", "-q", bare, repo);
+  return repo;
+}
+
+const repos = {
+  calc: makeRepo("calc"),
+  budgeted: makeRepo("budgeted"),
+  dead: makeRepo("dead"),
+  contract: makeRepo("contract", { "api/openapi.yaml": "openapi: 3.0.0\n" }),
+  shadow: makeRepo("shadow"),
+};
+const projects = Object.entries(repos).map(([name, repoPath], index) => ({ id: `p${index + 1}`, name, repoPath }));
+const projectOf = (name: keyof typeof repos) => projects.find((project) => project.name === name)?.id ?? "";
+
+const agents: AgentProfile[] = [
+  { id: "dev", name: "Dev", role: "dev", model: null, skills: [], instructions: "", projectIds: projects.map((project) => project.id), commandAllowlist: ["*"] },
+  { id: "reviewer", name: "Reviewer", role: "review", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "planner", name: "Planner", role: "plan", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+  { id: "supervisor", name: "Supervisor", role: "supervise", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
+];
+const workflows: Workflow[] = [{ id: "dev-review", name: "Develop and review", steps: [{ role: "dev", agentId: "dev", waitForApproval: false }, { role: "review", agentId: "reviewer", waitForApproval: false }] }];
+
+const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {}, reviewRounds = 20): RepositorySettings => ({
+  projectId,
+  linkPaths: [],
+  setupCommands: [],
+  gates: [GATE],
+  reviewRounds,
+  landing: "local",
+  targetBranch: "main",
+  allowedTargetBranches: [],
+  mergeMethod: "squash",
+  testAccounts: [],
+  antiStuck: { ...DEFAULT_ANTI_STUCK, ...antiStuck },
+});
+
+// What each fake agent does, by task title and round.
+const devRounds = new Map<string, number>();
+const reviewRounds = new Map<string, number>();
+const roundsSeen = new Map<string, string[]>();
+const devModels = new Map<string, string[]>();
+const diagnosed = new Set<string>();
+const lintSeenInRound3: boolean[] = [];
+
+interface Plan {
+  criteria: string[];
+  dev: (round: number, worktree: string) => string | void;
+  met: (round: number) => string[];
+}
+
+const write = (worktree: string, file: string, content: string) => writeFileSync(join(worktree, file), content);
+const plans: Record<string, Plan> = {
+  "Never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
+  "Goes back and forth": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", round % 2 === 1 ? "A\n" : "B\n"), met: () => [] },
+  "Cannot reach the database": { criteria: ["c1"], dev: () => "Tried to connect.\nGoal: blocked — environment: `psql: could not connect to server: Connection refused` on port 5439", met: () => [] },
+  "Uses its budget": {
+    criteria: ["c1", "c2", "c3", "c4"],
+    dev: (round, worktree) => write(worktree, `part-${round}.txt`, `${round}\n`),
+    met: (round) => ["c1", "c2", "c3", "c4"].slice(0, round),
+  },
+  "Flaky service": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "flaky.txt", "x\n"), met: () => ["c1"] },
+  "Breaks a gate": {
+    criteria: ["c1", "c2", "c3"],
+    dev: (round, worktree) => {
+      if (round === 1) write(worktree, "c1.txt", "1\n");
+      if (round === 2) {
+        write(worktree, "c2.txt", "2\n");
+        write(worktree, "lint-error.txt", "x\n");
+      }
+      if (round === 3) {
+        lintSeenInRound3.push(existsSync(join(worktree, "lint-error.txt")));
+        write(worktree, "c2.txt", "2\n");
+        write(worktree, "c3.txt", "3\n");
+      }
+    },
+    met: (round) => (round === 1 ? ["c1"] : round === 2 ? ["c1", "c2"] : ["c1", "c2", "c3"]),
+  },
+  "Narrows down": { criteria: ["c1", "c2"], dev: (round, worktree) => write(worktree, "feature.txt", `${round}\n`), met: (round) => (round <= 2 ? [] : round === 3 ? ["c1"] : ["c1", "c2"]) },
+  "Asks questions": {
+    criteria: ["c1"],
+    dev: (_round, worktree) => {
+      write(worktree, "feature.txt", "real\n");
+      return "Done.\nQuestion: name the button Lưu or Save? — assumed: Lưu — impact: low\nQuestion: show prices with VAT? — assumed: yes — impact: high\nGoal: met — done";
+    },
+    met: () => ["c1"],
+  },
+  "Dead service": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "x\n"), met: () => ["c1"] },
+  "Service comes up": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "x\n"), met: () => ["c1"] },
+  "Contract first": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "api/openapi.yaml", `openapi: 3.0.0\n# first ${round}\n`), met: (round) => (round >= 4 ? ["c1"] : []) },
+  "Check already passes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "x\n"), met: () => ["c1"] },
+  "Contract second": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "api/openapi.yaml", `openapi: 3.0.0\n# second ${round}\n`), met: (round) => (round >= 2 ? ["c1"] : []) },
+  "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
+};
+
+function instructionsOf(input: StartClaudeRunInput): string {
+  const index = input.args.indexOf("--append-system-prompt-file");
+  const file = index >= 0 ? input.args[index + 1] : undefined;
+  return `${input.prompt}\n${file && existsSync(file) ? readFileSync(file, "utf8") : ""}`;
+}
+
+function act(role: string, title: string, text: string, worktree: string, model: string | null): string {
+  if (role === "supervise") return "Risk: low\nCommit: feat(x): stuck check\nIssue: not-required\nReasons: clear";
+  if (role === "plan") {
+    const planPath = /Write the plan to exactly (.+?\.md) \(/.exec(text)?.[1];
+    const orderPath = /Then write (.+?order\.json) as JSON/.exec(text)?.[1];
+    const repository = /Use only these repository names \(the first is the current directory\):\n- ([^\s:(]+)/.exec(text)?.[1] ?? "calc";
+    if (planPath) writeFileSync(planPath, "# Plan\n\n## Decisions\n- None\n");
+    if (orderPath) writeFileSync(orderPath, JSON.stringify({ order: [[repository]] }));
+    return "done";
+  }
+  if (role === "diagnose") {
+    diagnosed.add(title);
+    const path = /Write your report to exactly (.+?\.md):/.exec(text)?.[1];
+    if (path) writeFileSync(path, "# Diagnosis\n\nThe developer keeps writing the same thing.\n\n## Next approach\nWrite the real value.\n\nSummary: Developer lặp lại.\nNeeded: nothing\nDiagnosis: code\n");
+    return "done";
+  }
+  const plan = plans[title];
+  if (!plan) return "done";
+  if (role === "review") {
+    const round = (reviewRounds.get(title) ?? 0) + 1;
+    reviewRounds.set(title, round);
+    const devRound = devRounds.get(title) ?? round;
+    const met = new Set(plan.met(devRound));
+    const reviewPath = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
+    const proofs = plan.criteria.map((criterion, index) => `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n`).join("\n");
+    const isClear = plan.criteria.every((criterion) => met.has(criterion));
+    if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n${proofs}\n## Cần người làm\n- None\n\nSummary: ${isClear ? "Ổn" : "Chưa xong"}.\nVerdict: ${isClear ? "clear" : "blocking"}\n`);
+    return "done";
+  }
+  if (role !== "dev") return "done";
+  const round = (devRounds.get(title) ?? 0) + 1;
+  devRounds.set(title, round);
+  devModels.set(title, [...(devModels.get(title) ?? []), model ?? "default"]);
+  const roundsPath = /What earlier rounds of this task did is in (\S+?rounds\.md)\./.exec(text)?.[1];
+  roundsSeen.set(title, [...(roundsSeen.get(title) ?? []), roundsPath && existsSync(roundsPath) ? readFileSync(roundsPath, "utf8") : ""]);
+  const handoffPath = /append to (\S+?handoff\.md)/.exec(text)?.[1];
+  if (handoffPath) writeFileSync(handoffPath, `${existsSync(handoffPath) ? readFileSync(handoffPath, "utf8") : ""}\n## Round ${/a section for this round[\s\S]*?## Round (\d+)/.exec(text)?.[1] ?? round}\n### Tried\nround ${round}\n### Ruled out\n- writing "fake": the verifier still reports c1 missing\n`);
+  return plan.dev(round, worktree) ?? "Goal: met — done";
+}
+
+const events = new Map<string, RunEvent[]>();
+let idCounter = 0;
+
+function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
+  let finish: (exit: ClaudeRunExit) => void = () => undefined;
+  const finished = new Promise<ClaudeRunExit>((done) => {
+    finish = done;
+  });
+  const worktree = input.cwd;
+  setTimeout(() => {
+    mkdirSync(worktree, { recursive: true });
+    const text = instructionsOf(input);
+    const role = basename(worktree).split("-")[0] ?? "";
+    const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
+    const modelIndex = input.args.indexOf("--model");
+    const resultText = act(role, title, text, worktree, modelIndex >= 0 ? (input.args[modelIndex + 1] ?? null) : null);
+    input.onEvent({ kind: "session-started", sessionId: `s${basename(worktree)}`, cwd: worktree, model: "fake" });
+    if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: the criteria" });
+    input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${basename(worktree)}`, numTurns: 1, totalCostUsd: 0.01, resultText });
+    finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
+  }, 30);
+  return { pid: 1, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "stopped" }) };
+}
+
+const orchestrator = await RunOrchestrator.create({
+  store: {
+    load: async () => ({
+      workspaces: [],
+      projects,
+      runs: [],
+      tasks: [],
+      agents,
+      workflows,
+      issueSources: [],
+      teamFile: null,
+      repositorySettings: [
+        settings(projectOf("calc"), { escalationModel: "fake-strong-model" }),
+        settings(projectOf("budgeted"), { budget: { rounds: 2, hours: 6, costUsd: null }, readyChecks: [{ command: "node ready.mjs", start: "node start.mjs", waitSeconds: 10 }] }),
+        settings(projectOf("dead"), { readyChecks: [{ command: "node never-ready.mjs", start: null, waitSeconds: 5 }] }),
+        settings(projectOf("contract")),
+        settings(projectOf("shadow"), { policy: "shadow" }, 3),
+      ],
+    }),
+    save: async () => undefined,
+  },
+  runLog: {
+    append: (runId: string, event: RunEvent) => void events.set(runId, [...(events.get(runId) ?? []), event]),
+    close: async () => undefined,
+    read: async (runId: string) => events.get(runId) ?? [],
+  },
+  git: { resolveRepoRoot: async (path: string) => path, readHeadCommit: async (path: string) => git(path, "rev-parse", "HEAD") },
+  startRun: fakeClaude,
+  computeWorktreeDiff,
+  deleteWorktree: deleteRunWorktree,
+  gather: systemGatherGit,
+  autoGather: false,
+  issueReader: { listLabeledIssues: async () => [] },
+  issuePollMinutes: 0,
+  prepareWorktree: prepareRunWorktree,
+  schedulerIntervalMs: 0,
+  sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: join(WORK, "sweeps") },
+  storage: {
+    sizes: async () => ({ dataDir: WORK, runLogBytes: 0, taskFileBytes: 0, sweepReportBytes: 0, sweepReportCount: 0, daemonLogBytes: 0 }),
+    removeRunFiles: async () => undefined,
+    removeTaskFiles: async () => undefined,
+    clearSweepReports: async () => 0,
+    clearDaemonLog: async () => undefined,
+  },
+  landingGit: systemLandingGit,
+  contextFiles: new RunContextWriter(join(WORK, "run-contexts")),
+  skills: { listSkills: async () => [] },
+  tasksRoot: join(WORK, "tasks"),
+  agent: { executable: "claude", allowedTools: ["Read"], maxTurns: null, maxBudgetUsd: null, model: null },
+  maxConcurrentRuns: 16,
+  notify: () => undefined,
+  reportError: (message, error) => log("reportError:", message, error instanceof Error ? error.message.slice(0, 200) : error),
+  now: () => new Date(),
+  createId: () => `t${String(++idCounter).padStart(3, "0")}-0000-0000-0000-000000000000`,
+  summarizePlainly: async (failure) => `Tóm tắt: ${failure.title}`,
+  checkRetryDelaysMs: [100],
+  readyPollMs: 100,
+});
+
+const base = { mode: { kind: "workflow" as const, workflowId: "dev-review" }, targetBranch: null, priority: "P2" as const, integrationBranch: null, parentId: null, hold: true, dependsOn: [], risk: "low" as const, goal: null };
+const describe = (title: string) => `${title}.\n\nDone when:\n${plans[title]?.criteria.map((criterion) => `- ${criterion}`).join("\n") ?? ""}\n\nManual checks when merging:\n- none`;
+const create = (title: string, repository: keyof typeof repos, acceptance: string[] = [], hold = true) => orchestrator.createTask({ ...base, hold, homeProjectId: projectOf(repository), title, description: describe(title), acceptance });
+
+const byId = (id: string): Task => {
+  const task = orchestrator.listTasks().find((candidate) => candidate.id === id);
+  if (!task) throw new Error(`task ${id} vanished`);
+  return task;
+};
+const isSettled = (task: Task) => ["done", "failed", "on-hold"].includes(task.stage) && !task.recovery;
+async function runUntilSettled(ids: string[], extra: (tasks: Task[]) => boolean = () => true): Promise<void> {
+  const deadline = Date.now() + DEADLINE_MS;
+  while (Date.now() < deadline) {
+    orchestrator.pumpTasks();
+    const tasks = ids.map(byId);
+    if (tasks.every(isSettled) && extra(tasks)) return;
+    await sleep(200);
+  }
+  log("deadline reached:", ids.map(byId).map((task) => `${task.title}=${task.stage}`).join(", "));
+}
+async function waitForChecks(ids: string[]): Promise<void> {
+  const deadline = Date.now() + DEADLINE_MS;
+  while (Date.now() < deadline && !ids.map(byId).every((task) => (task.isChecked && task.stage !== "checking") || task.stage === "failed")) await sleep(100);
+}
+
+const never = await create("Never changes", "calc");
+const back = await create("Goes back and forth", "calc");
+const blocked = await create("Cannot reach the database", "calc");
+const passes = await create("Check already passes", "calc", [GATE], false);
+const cannotRun = await create("Command cannot run", "calc", ["definitely-not-a-command-xyz --check"], false);
+const budget = await create("Uses its budget", "budgeted");
+const flaky = await create("Flaky service", "calc");
+const regress = await create("Breaks a gate", "calc");
+const narrow = await create("Narrows down", "calc");
+const questions = await create("Asks questions", "calc");
+const dead = await create("Dead service", "dead");
+const shadow = await create("Shadow never changes", "shadow");
+await waitForChecks([passes.id, cannotRun.id]);
+await runUntilSettled([passes.id, cannotRun.id]);
+
+const probed = byId(passes.id);
+const passesReview = (roundsSeen.get("Check already passes") ?? []).length;
+check("T4 an acceptance command that already passes on the target branch is recorded for the developer and the verifier, and the task is not sent back", probed.stage === "done" && (probed.todayCheck ?? "").includes(GATE) && probed.stopKind === null && passesReview >= 1 && existsSync(join(WORK, "tasks", passes.id, "acceptance-today.md")), `stage=${probed.stage} today=${probed.todayCheck}`);
+const unrunnable = byId(cannotRun.id);
+check("T5 an acceptance command that cannot run here stops the task at intake, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
+
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id];
+await orchestrator.startTasks(firstWave);
+await runUntilSettled(firstWave);
+
+const neverTask = byId(never.id);
+const neverStop = existsSync(join(WORK, "tasks", never.id, "stop.md")) ? readFileSync(join(WORK, "tasks", never.id, "stop.md"), "utf8") : "";
+check(
+  "T1 a developer that never changes the worktree is stopped as stalled after one diagnosis, long before the round limit, with a stop report and no automatic retry",
+  neverTask.stage === "failed" && neverTask.stopKind === "stalled" && !neverTask.isRetryable && (devRounds.get("Never changes") ?? 0) <= 5 && diagnosed.has("Never changes") && neverStop.includes("| c1 | not met |") && neverStop.includes("Pass → Done"),
+  `stage=${neverTask.stage} stop=${neverTask.stopKind} devRounds=${devRounds.get("Never changes")} diagnosed=${diagnosed.has("Never changes")} ledger=${neverTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
+);
+check(
+  "T1b the ladder runs before the stop: after the first round without progress the next works on one criterion, after the second it runs on the escalation model",
+  (roundsSeen.get("Never changes")?.[2] ?? "").includes("work only on this criterion: c1") && (devModels.get("Never changes")?.[3] ?? "") === "fake-strong-model" && (devModels.get("Never changes")?.[4] ?? "") === "default",
+  `models=${JSON.stringify(devModels.get("Never changes"))}`,
+);
+const backTask = byId(back.id);
+check(
+  "T2 a developer that goes back to an earlier state is stopped as oscillating",
+  backTask.stage === "failed" && backTask.stopKind === "oscillating" && (devRounds.get("Goes back and forth") ?? 0) <= 5,
+  `stage=${backTask.stage} stop=${backTask.stopKind} devRounds=${devRounds.get("Goes back and forth")} ledger=${backTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
+);
+const blockedTask = byId(blocked.id);
+check(
+  "T3 a developer reporting `Goal: blocked` goes to a person after that one run, with no diagnosis",
+  blockedTask.stage === "failed" && blockedTask.stopKind === "blocked" && blockedTask.failureKind === "environment" && blockedTask.needsPerson !== null && devRounds.get("Cannot reach the database") === 1 && !diagnosed.has("Cannot reach the database"),
+  `stage=${blockedTask.stage} stop=${blockedTask.stopKind} kind=${blockedTask.failureKind} devRounds=${devRounds.get("Cannot reach the database")}`,
+);
+const budgetTask = byId(budget.id);
+check(
+  "T6 a task that keeps making progress still stops at its budget, for a person, with what it spent",
+  budgetTask.stage === "failed" && budgetTask.stopKind === "budget" && budgetTask.spent.rounds === 2 && budgetTask.needsPerson !== null && (budgetTask.failureSummary ?? "").includes("2/2"),
+  `stage=${budgetTask.stage} stop=${budgetTask.stopKind} spent=${JSON.stringify(budgetTask.spent)} summary=${budgetTask.failureSummary}`,
+);
+check(
+  "T8 a \"Ready when\" check that fails is fixed by its start command before the developer runs",
+  existsSync(join(repos.budgeted, "ready.marker")) && (devRounds.get("Uses its budget") ?? 0) >= 1,
+  `marker=${existsSync(join(repos.budgeted, "ready.marker"))} devRounds=${devRounds.get("Uses its budget")}`,
+);
+const deadTask = byId(dead.id);
+check(
+  "T8b a service that never becomes ready stops the task before any developer runs, as an environment problem for a person",
+  deadTask.stage === "failed" && deadTask.stopKind === "environment" && deadTask.needsPerson !== null && (devRounds.get("Dead service") ?? 0) === 0 && (deadTask.failureReason ?? "").includes("never-ready.mjs"),
+  `stage=${deadTask.stage} stop=${deadTask.stopKind} devRounds=${devRounds.get("Dead service")} reason=${(deadTask.failureReason ?? "").slice(0, 120)}`,
+);
+const flakyTask = byId(flaky.id);
+check(
+  "T7 a gate failing once with ECONNREFUSED is run again and passes; the round is not counted against the task",
+  flakyTask.stage === "done" && flakyTask.verification?.passed === true && devRounds.get("Flaky service") === 1,
+  `stage=${flakyTask.stage} verification=${JSON.stringify(flakyTask.verification?.failures)} devRounds=${devRounds.get("Flaky service")}`,
+);
+const regressTask = byId(regress.id);
+check(
+  "T9 a round that breaks a gate which passed before is put back to the best earlier state, and the next round is told why",
+  regressTask.stage === "done" && lintSeenInRound3.length === 1 && lintSeenInRound3[0] === false && (roundsSeen.get("Breaks a gate")?.[2] ?? "").includes("put the code back to how it was after round 1"),
+  `stage=${regressTask.stage} lintInRound3=${JSON.stringify(lintSeenInRound3)} ledger=${regressTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
+);
+const narrowTask = byId(narrow.id);
+check(
+  "T10 one round without progress narrows the next round to one criterion; progress resets the ladder and the task finishes",
+  narrowTask.stage === "done" && (roundsSeen.get("Narrows down")?.[2] ?? "").includes("work only on this criterion") && narrowTask.ladderStep === 0,
+  `stage=${narrowTask.stage} devRounds=${devRounds.get("Narrows down")} ladder=${narrowTask.ladderStep}`,
+);
+const questionTask = byId(questions.id);
+check(
+  "T11 a high-impact question stops the task before it lands, for a person; a low-impact one is recorded as an assumption",
+  questionTask.stage === "failed" && questionTask.stopKind === "question" && questionTask.questions.some((question) => question.impact === "low" && question.status === "assumed") && questionTask.questions.some((question) => question.impact === "high" && question.status === "open"),
+  `stage=${questionTask.stage} stop=${questionTask.stopKind} questions=${JSON.stringify(questionTask.questions.map((question) => `${question.impact}:${question.status}`))}`,
+);
+const shadowTask = byId(shadow.id);
+const shadowNotes = existsSync(join(WORK, "tasks", shadow.id, "anti-stuck-shadow.md")) ? readFileSync(join(WORK, "tasks", shadow.id, "anti-stuck-shadow.md"), "utf8") : "";
+check(
+  "shadow policy writes what it would do and lets the old limits decide",
+  shadowTask.stopKind === null && shadowNotes.includes("would act on no-progress") && (devRounds.get("Shadow never changes") ?? 0) >= 3,
+  `stage=${shadowTask.stage} stop=${shadowTask.stopKind} devRounds=${devRounds.get("Shadow never changes")} notes=${shadowNotes.split("\n").length - 1}`,
+);
+const handoffRounds = byId(never.id).ledger.map((round) => round.hasHandoff);
+check(
+  "each round's context file carries the facts and the older rounds' ruled-out notes, and the ledger sees each hand-over",
+  (roundsSeen.get("Never changes")?.[1] ?? "").includes("## Rounds, as Agent Fleet checked them") && (roundsSeen.get("Never changes")?.[1] ?? "").includes("writing \"fake\"") && handoffRounds.length > 0 && handoffRounds.every(Boolean),
+  JSON.stringify(handoffRounds),
+);
+
+await orchestrator.startTasks([budget.id]);
+await orchestrator.answerTask(questions.id, "Show prices without VAT.");
+await runUntilSettled([budget.id, questions.id]);
+const granted = byId(budget.id);
+check(
+  "T6b a person's Start after a budget stop grants 4 more rounds without resetting what was spent, and the task finishes",
+  granted.stage === "done" && granted.spent.granted === 4 && granted.spent.rounds === 4 && granted.decisions.some((decision) => decision.by === "person" && decision.note.includes("4 more rounds")),
+  `stage=${granted.stage} spent=${JSON.stringify(granted.spent)}`,
+);
+const answered = byId(questions.id);
+check(
+  "T11b answering the question lets the task land with the answer recorded",
+  answered.stage === "done" && answered.questions.some((question) => question.status === "answered" && question.answer === "Show prices without VAT."),
+  `stage=${answered.stage} questions=${JSON.stringify(answered.questions.map((question) => `${question.status}:${question.answer}`))}`,
+);
+
+const first = await create("Contract first", "contract");
+const second = await create("Contract second", "contract");
+await orchestrator.startTasks([first.id]);
+const firstRoundDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < firstRoundDeadline && byId(first.id).ledger.length === 0) {
+  orchestrator.pumpTasks();
+  await sleep(50);
+}
+await orchestrator.startTasks([second.id]);
+let sawWait = false;
+const collisionDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < collisionDeadline) {
+  orchestrator.pumpTasks();
+  const waiting = byId(second.id);
+  if (waiting.dependsOn.includes(first.id)) sawWait = true;
+  if ([first.id, second.id].map(byId).every(isSettled) && byId(second.id).stage !== "on-hold") break;
+  await sleep(200);
+}
+const secondTask = byId(second.id);
+check(
+  "collision: the later of two tasks changing the same contract waits for the earlier one, then goes on",
+  sawWait && secondTask.claims.some((claim) => claim.endsWith("api/openapi.yaml")) && byId(first.id).stage === "done" && ["done", "failed"].includes(secondTask.stage),
+  `sawWait=${sawWait} first=${byId(first.id).stage} second=${secondTask.stage} note=${secondTask.readinessNote} claims=${JSON.stringify(secondTask.claims)}`,
+);
+
+const failed = results.filter((passed) => !passed).length;
+log(`${results.length - failed}/${results.length} checks passed`);
+process.exit(failed > 0 ? 1 : 0);

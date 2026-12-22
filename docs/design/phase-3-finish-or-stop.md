@@ -1,0 +1,352 @@
+# Phase 3 — a task finishes, or stops early with a report
+
+Status: implemented on branch `feat/phase-3-anti-stuck` · 2026-12-22 (see `docs/worklogs/2026-12-22-phase-3-anti-stuck.md`; section 12 lists where the code differs from the first draft)
+
+This design answers one question: once a task leaves the person's hands, what keeps it from getting stuck, and how do we know it works? Section 1 says what "stuck" means and how it is measured. Section 2 lists why tasks get stuck. Section 3 is the architecture: four lines of defence, and for every cause which mechanism handles it at each line, and whether that mechanism exists today. Sections 4 onward specify the mechanisms.
+
+## 1. What "stuck" means, and the criteria
+
+**Stuck:** the task keeps spending agent runs while producing neither **progress** (a completion criterion newly met) nor **information** (a failure never seen before). A task waiting for a person is not stuck; a task looping without one is.
+
+Developer agents keep full freedom inside their worktree. Everything below either prepares the task before it starts, gives the agent better inputs between rounds, or observes results from outside after each round.
+
+The system meets this design when, measured over all tasks from the progress ledger (section 5.2) and the task states:
+
+| # | Criterion | Measured as | Target |
+|---|---|---|---|
+| K1 | Every task ends in one of three states: **Done** with every criterion proven, **Needs you** with a stop report, or **sent back at intake**. None runs without end | tasks still running past their budget | 0 |
+| K2 | A stuck task is noticed quickly | rounds between the last round with progress and the first escalation; and the stop | ≤ 1 before escalation; ≤ 4 before the stop (narrow, other model, one diagnosis) |
+| K3 | A failure no code change can fix (environment, permission, contradicting criteria) stops the first time it is seen | rounds spent after the first such failure | 0 |
+| K4 | No retry layer buys a task more than its budget | rounds and cost per task, against budget plus what a person granted | never above |
+| K5 | A person can decide what to do from the stop report alone | stops where the person opened the run logs before deciding (asked in the app) | falls over time |
+| K6 | Stops are right | stopped tasks that finished after a person only granted more rounds, without changing the task | set after the shadow week |
+
+K6 keeps the other five honest: stopping everything after one round would meet K1–K4 and fail K6.
+
+## 2. Why tasks get stuck
+
+| | Cause | Typical sign |
+|---|---|---|
+| C1 | **The requirement is not settled**: vague goal, contradicting criteria, a product choice nobody made, expected output never pinned | rounds that change direction; review keeps finding "not what the criterion says" |
+| C2 | **The proof cannot work**: it cannot run here, already passes on today's code, or needs a service or account agents cannot reach | goal "not met" every round with the same reason |
+| C3 | **The environment is broken**: a service down, a key missing, a command not allowed, a Claude Code update | the same connection or permission error every round |
+| C4 | **The agent repeats or oscillates**: each round is a fresh Claude session that does not remember what it tried; fixing one criterion breaks another | same failure fingerprint, or the diff returning to an earlier state |
+| C5 | **Tasks collide**: worktrees separate edits, but merging, linked `node_modules`/`.venv`, and the local database, Redis and test data are shared | merge conflicts; tests failing for reasons outside the task |
+| C6 | **The system multiplies its own retries**: recovery resets review rounds, retries and rescues reset diagnoses | a task that is "on round 3" for the fourth time |
+
+## 3. Architecture: four lines of defence
+
+```
+  person ── request ──▶ [A] INTAKE GATE ──▶ queue
+                            brainstorm, readiness check, acceptance probe, collision rules
+                                                  │
+              ┌───────────────────────────────────▼────────────────────────────────────┐
+              │ ROUND LOOP (one round = develop + check, across every repository)       │
+              │  [B] KEEP ON COURSE            [C] DETECT                               │
+              │  environment guard  ─▶ developer (round context, snapshot) ─▶ checks    │
+              │                        ▲                                    (classifier)│
+              │                        │                                        │       │
+              │                escalation ladder ◀── progress judge ◀── ledger ◀─ verifier
+              └───────────────────────────────────────────────────┬────────────────────┘
+                     budget guard on every run start               │ stop
+                                                                    ▼
+                                             [D] EXIT: stop report ──▶ Needs you
+```
+
+- **A. Intake gate** — a task that cannot finish never enters the queue.
+- **B. Keep on course** — between rounds, give the agent what it needs not to repeat itself and a working environment.
+- **C. Detect** — after every round, decide from outside whether it bought progress or information.
+- **D. Exit** — when it did not, stop once, cleanly, with everything a person needs to decide.
+
+Which mechanism handles each cause, at each line. **Have** = in the code or skills today; **New** = specified in this design (section number).
+
+| Cause | A. Intake gate | B. Keep on course | C. Detect | D. Exit |
+|---|---|---|---|---|
+| C1 Requirement | `af-brainstorm` pins examples and decisions (Have); supervisor flags contradicting criteria (Have) | decisions passed to every round (Have); non-blocking questions (New 5.12) | `Goal: blocked — spec` (New 5.5) | stop report (New 5.6) |
+| C2 Proof | "today" rule in `af-fleet-task` (Have, prompt only); goals asking for git, exit codes or the whole suite refused (Have); acceptance probe (New 5.7) | — | same criterion rejected two rounds running → stalled (New 5.3) | stop report |
+| C3 Environment | `af-setup` and preflight (Have) | environment guard before each round (New 5.9); transient failures re-run (New 5.4) | check classifier stops on environment or permission (New 5.4); `Goal: blocked` (New 5.5); 20-minute inactivity stop (Have) | immediate stop (New 5.6); usage-limit pause (Have) |
+| C4 Agent | size rule per task (Have, skill) | round context from the ledger (New 5.8); best-state snapshots (New 5.10); escalation ladder (New 5.11) | progress judge: stalled, oscillating (New 5.3); today only failing command names, 3 rounds (Have, coarse) | one diagnosis (Have; lifetime limit New 5.3), stop report |
+| C5 Collision | serialise tasks sharing files or contracts; own install when dependencies change; own database when migrating (New 5.13) | conflict resolver agent (Have) | repeating conflict fingerprint → stalled (New 5.3) | `conflict` diagnosis (Have) |
+| C6 Multiplying retries | — | budget never reset by a layer (New 5.1) | — | early stops are not retryable (New 5.6) |
+
+The four lines are independent: a mechanism that misses at one line is caught at the next. The budget (5.1) is the last backstop for everything.
+
+### What one round does
+
+1. **Budget guard** (5.1): over budget → exit.
+2. **Environment guard** (5.9): the repository's "Ready when" checks; a dead service is restarted once, otherwise exit with `environment`.
+3. **Developer run** with the round context (5.8) and, at higher steps of the ladder (5.11), a narrower focus or another model.
+4. **Snapshot** of the worktree (5.10).
+5. **Gates and acceptance commands**, each failure classified (5.4); transient ones re-run; environment or permission → exit.
+6. **Verifier** reproduces every criterion; the daemon appends the round to the **ledger** (5.2).
+7. **Progress judge** (5.3): progress → next round or done; first round without progress → next step of the ladder; stalled or oscillating → one diagnosis, then exit.
+
+## 4. Verified facts this design relies on
+
+Read from the code at `0c56899`.
+
+| Fact | Where |
+|---|---|
+| Each dev run has up to `DEFAULT_GOAL_ROUNDS = 8` goal check rounds, enforced by Claude Code's stop hook (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`) | `task-coordinator.ts:175`, `orchestrator.ts:185, 1860` |
+| A blocking review or failing check sends the work back, up to `reviewRounds` (default 20, 1–30 per repository) | `finishReview`, `team-file.ts:75` |
+| When a limit is hit, `recoverOrPark` starts a diagnosis, up to `MAX_DIAGNOSES = 2`; a `code` or `conflict` diagnosis starts a recovery round | `task-coordinator.ts:159, 1385, 1456` |
+| A recovery round after a review stop **resets `reviewRound` to 0** | `startRecoveryRound` |
+| Every stop is retryable up to `MAX_AUTOMATIC_RETRIES = 3` (`permission` and `spec`: 1), 15 minutes apart, and **each retry resets `diagnosisCount`** | `stopForAutomaticFix`, `retryFailedTasks` |
+| A rescue or a person's Start goes through `startTogether`, which **also resets `diagnosisCount`**; the Task Rescue Worker may do this 3 times per task in merge mode | `startTogether`, `task-rescuer.ts` |
+| The only no-progress check compares the list of failing gate and acceptance **command names**, 3 rounds in a row | `verify`, `MAX_NO_PROGRESS_ROUNDS = 3` |
+| The verifier's report already carries a result per criterion (`Đạt`, `Chưa đạt`, `Cần người làm`, `Kiểm tay`), parsed by `criterionProofsOf` | `shared/src/acceptance-proof.ts` |
+| Each run records `totalCostUsd` from Claude Code's result event | `orchestrator.ts:1917` |
+| The developer's verdict line is `Goal: met` or `Goal: not met — <reason>` | `goal-verdict.ts` |
+| The daemon can already create a worktree at a given commit, run commands there and delete it | `gatesFailingAtBase`, `compareChecks` |
+| `AGENT_FLEET_MAX_BUDGET_USD` and `AGENT_FLEET_MAX_TURNS` limit one run, not a task | `config.ts`, `claude-command.ts` |
+
+So the upper bound for one task today is about (1 + 3 retries) × (1 + 2 diagnoses) × 20 review rounds × 8 goal rounds ≈ 1,900 goal check rounds, before any rescue. Most tasks never come close; a task that cannot finish is the one that does.
+
+## 5. Mechanisms
+
+5.1–5.7 stop early and cleanly; 5.8–5.13 keep a task from getting stuck in the first place.
+
+### 5.1 Task budget (never reset by a layer)
+
+New field on `Task`:
+
+```ts
+spent: { rounds: number; runs: number; costUsd: number; activeMs: number; granted: number }  // all 0
+```
+
+- A **round** is one pass of developing and checking: the first development, each fix round after a review, each recovery round after a diagnosis. It counts once however many repositories it spans, so a task across three repositories is not stopped three times sooner. `runs` counts every agent run (dev, diagnosis, review, verifier) for the report.
+- Each run's `totalCostUsd` and duration are added when it finishes.
+- Retries, diagnoses, rescues and a person's Start **do not reset it**. Only an explicit grant does (below).
+- Limits come from the main repository's settings in `team.json`: `taskBudget: { rounds: 8, hours: 6, costUsd: null }` by default, each configurable per repository; `costUsd: null` means no cost limit. The budget is the backstop; the stall detector (5.3) should stop a stuck task well before it.
+- One guard, `ensureBudget(taskId)`, is called before every `host.startTaskRun` in the coordinator. Over budget → the task stops with reason `budget` (5.6). At 80 % the task gets a warning line in its run log and on its card.
+- A person continuing a task past its budget grants more: Resume asks "how many more rounds?" (default +4), recorded as a decision by `person` and added to `granted`. The Task Rescue Worker cannot grant; its resumes count against the same budget.
+
+### 5.2 Progress ledger
+
+New field on `Task`, appended by the daemon after each verification and review round:
+
+```ts
+ledger: Array<{
+  round: number; at: string;
+  diffHash: Record<string, string>;   // per repository: sha256 of the worktree diff, proof/ and qc/ excluded
+  failures: string[];                  // fingerprints of failing gates and acceptance commands
+  met: string[]; notMet: string[];     // criteria, from criterionProofsOf on the verifier's report
+  verdict: "clear" | "blocking" | null;
+}>
+```
+
+- `diffHash` comes from `computeRunDiff`, which already exists.
+- A **failure fingerprint** is the command plus the first error lines of its output, normalised: numbers, durations, hex ids, temp paths and timestamps removed, at most 3 lines. It replaces the command-name comparison in `verify`.
+- `met` and `notMet` come from the verifier's report. They are an LLM's judgement, so they count toward progress but never stop a task on their own.
+
+### 5.3 Stall detector
+
+A pure function in a new `progress.ts`, unit-tested on its own:
+
+```ts
+judgeProgress(ledger): { kind: "progress" } | { kind: "stalled" | "oscillating"; reason: string }
+```
+
+A round is **progress** if at least one holds:
+- a criterion appears in `met` that was never met before;
+- a failure fingerprint appears that was never seen before, and the round's failures are not a superset of the previous round's (a new failure on top of the old ones is breakage, not progress).
+
+A changed diff alone is **not** progress: an agent that rewords comments or renames variables every round would otherwise never stall. The diff is used the other way round:
+- **Unchanged:** every repository's `diffHash` equals the previous round's → no progress, whatever the verifier says.
+- **Oscillating:** a `diffHash` returns to a value seen two or more rounds earlier while `met` is not larger than at that time.
+
+- **Stalled:** two rounds in a row without progress.
+
+On stalled or oscillating, the coordinator calls `recoverOrPark` with the reason, as it does today at the round limit. The diagnosis is the one chance to change approach. `MAX_DIAGNOSES` becomes a lifetime limit per task (a new `diagnosesUsed` counter that resets nothing), so a retry or rescue cannot buy more diagnoses.
+
+The review-round limit stays as a backstop; with the detector it should rarely be reached.
+
+### 5.4 Failure classifier for checks
+
+In `check-compare.ts`, `classifyCheckFailure(result) → "code" | "transient" | "environment" | "permission"`, from the output tail:
+
+| Class | Examples | What happens |
+|---|---|---|
+| transient | `ECONNREFUSED`, `ETIMEDOUT`, `429`, `502/503/504`, "starting", "not ready" | re-run that command after 30 s, 60 s, 120 s; only then is it a failure |
+| environment | missing environment variable named in the error, `could not connect` after the retries, a model key rejected (401) | stop now: `environment`, with the quoted line |
+| permission | `command not found` for a command the task needs, `EACCES`, a denied tool | stop now: `permission`, naming the command |
+| code | everything else | a normal failure; the developer fixes it |
+
+Patterns live in one table so they can be extended per repository later. A wrong class costs little: `code` is the default, and the stall detector still catches what it misses.
+
+### 5.5 Blocked exit for the developer
+
+- `GOAL_VERDICT_INSTRUCTION` gains a third form: `Goal: blocked — environment|permission|spec: <reason>`, with the rule that the reason quotes the error or names the contradicting criteria.
+- `readGoalVerdict` returns `{ kind: "blocked", failureKind, reason }`.
+- The goal condition sent with `/goal` gets one sentence saying that a developer who reports `Goal: blocked` with quoted evidence has finished. **This needs a probe** (open question 1): the stop-hook checker decides when the run may stop, and it must accept a blocked report, or the developer keeps getting sent back until the goal rounds run out.
+- `onRunFinished`: a blocked dev run skips diagnosis and goes straight to Needs you (5.6), with `failureKind` set. It is not retried automatically.
+
+### 5.6 Stop report and stopping state
+
+Every early stop (budget, stalled, oscillating, blocked, environment, permission) ends the same way:
+
+- stage `failed`, `isRetryable: false`, `needsPerson` set, so neither the sweep nor the Task Rescue Worker restarts it;
+- `tasks/<id>/stop.md`, written by the daemon from the ledger, no model needed:
+  - the criteria, each met or not, with the round it was met in;
+  - runs, cost and time spent against the budget;
+  - why it stopped, with the fingerprint or quoted error;
+  - what changed in the last rounds (files touched per round);
+  - the person's options: Resume with more runs, Pass → Done to open a pull request with what is done, edit the goal or criteria then Resume, Delete.
+- `failureSummary` gets one plain Vietnamese line from the same data, for the card.
+
+### 5.7 Readiness probe for acceptance commands
+
+When the supervisor's readiness check passes and the task has acceptance commands, the daemon runs them once in a temporary worktree at the tip of the target branch (the same machinery as `gatesFailingAtBase`), within `CHECK_TIME_LIMIT`:
+
+- cannot start, or classified `environment` / `permission` → the task stops at intake for a person (`stopKind: probe`), quoting the line;
+- passes → **not** sent back (the 2026-12-07 decision stands: intake never sends a task back for its wording). It is recorded as `todayCheck` and told to the developer and the verifier: that command does not prove this change on its own;
+- fails as `code` → queued as usual. The output is saved as `acceptance-today.md` either way.
+
+Tasks without acceptance commands skip the probe.
+
+### 5.8 Round context from the ledger
+
+Each round is a fresh Claude session in the same worktree (`startTaskRun` keeps the worktree and base commit, not the session), so the agent does not remember what earlier rounds tried. The daemon writes `tasks/<id>/rounds.md` from the ledger and names it in every fix and recovery prompt:
+
+- criteria already met, and the round they were met in: "do not break these";
+- failures that repeated, with their fingerprint and how many rounds;
+- the files each earlier round changed, and whether that round made progress;
+- what the escalation ladder decided for this round.
+
+Cheap, because the ledger already holds it. Where: `startFixRound`, `startRecoveryRound`.
+
+Context is kept in three tiers:
+
+1. **Facts by the daemon** (`rounds.md`): from the ledger, so no agent can get them wrong.
+2. **The developers' hand-over** (`handoff.md`): append-only, one `## Round <n>` section per round with `### Tried / Result / Ruled out / Next / Questions`. The daemon records whether each round left one. `rounds.md` carries the last three sections in full and only the "Ruled out" lines of older ones. Where the notes disagree with the facts, the facts win.
+3. **Resuming the session** (`--resume`): only when `antiStuck.resumeSessions` is on, the last round made progress and the ladder is at the bottom. Off by default until a real Claude Code run shows `-p --resume` works with `/goal` in a worktree.
+
+The verifier is told never to read `rounds.md` or `handoff.md`.
+
+### 5.9 Environment guard
+
+Before each developer round, the daemon runs the repository's `antiStuck.readyChecks` (`{ command, start, waitSeconds }` in `team.json`, so it does not parse Markdown) in the repository's main checkout. A failing check: run its start command once in the background, poll until ready or `waitSeconds` pass, check again. Still failing → stop with `environment`, quoting the check, without starting the developer. Where: `orchestrator.ts` `checkEnvironment`, called from `beginRound`.
+
+### 5.10 Best-state snapshots
+
+After each developer round the daemon saves the worktree as a commit under `refs/agent-fleet/<task>/round-<n>-<repository>` (`snapshot.ts`, through a scratch index), so it never moves the worktree's branch or what landing commits. Snapshots are never deleted by the daemon. The daemon restores the best snapshot (most criteria met) only when a **stable** check regressed: a gate Agent Fleet runs itself that passed in an earlier round fails now (acceptance commands are run by the verifier, an agent, so they do not count as stable). A drop reported only by the verifier is not enough, because a model's judgement varies. After a restore, the next round's context says what was restored and why.
+
+### 5.11 Escalation ladder
+
+The first round without progress does not stop the task; it changes how the next round is run. One step per round, all inside the budget:
+
+1. **Narrow** (first round without progress): the next round works on one failing criterion only (the one failing longest), with the others listed as "keep met".
+2. **Fresh model** (second round without progress): the next round runs with the repository's `escalationModel`; unset skips this step. Experimental: the shadow week measures whether it helps.
+3. **Diagnose** (next round without progress, or oscillation): the existing diagnosis, at most once for a stall (`diagnosesUsed`, which no retry or rescue resets).
+4. **Exit** with the stop report. A stall or oscillation stop has `needsPerson` empty, so the Task Rescue Worker may still take it within the same budget; every other early stop waits for a person.
+
+Progress at any step resets the ladder to the bottom, not the budget.
+
+### 5.12 Non-blocking questions
+
+A developer can end with `Question: <question> — assumed: <assumption> — impact: low|high` and continue with the other criteria.
+
+- **low** (naming, order, wording): the agent proceeds on its assumption; the assumption is listed in the pull request as a decision for the person to confirm.
+- **high** (behaviour, data, API, anything a criterion depends on): the work goes on, but the task does not land: when it would, it stops with `stopKind: question` for a person. The person answers with `answer_task` (MCP) or Resume; the answer is recorded on the question and as a decision, and the task lands. (The first draft paused the affected criteria; this simpler version keeps the work going and holds only the landing.)
+
+The agent never weakens a criterion or moves it to manual checks to get past a question; only a person changes what is expected.
+
+### 5.13 Collision rules
+
+Worktrees separate edits but not everything:
+
+| Shared thing | Rule |
+|---|---|
+| The same contract or migration (`antiStuck.exclusivePaths`, by default `**/openapi.yaml`, `**/ERD.md`, `**/migrations/**`, `prisma/schema.prisma`, `alembic/versions/**`) | after each round the task claims the exclusive paths its diff touches. When an earlier active task already claims one, the later task gets `depends_on` on it and waits in the backlog until it is done, then goes on from its review |
+| `node_modules` and `.venv`, linked as junctions to the main checkout | when a round changed `package.json`, a lockfile, `requirements*` or `pyproject.toml` and `antiStuck.installCommand` is set, the next round first removes the junctions in that worktree and runs the install there |
+| The local database, Redis and test data | covered by the migration paths above: such tasks run one after the other. A database per task is left for later |
+| Ports | already handled: each worktree starts services on a free port (`af-setup`) |
+
+
+## 6. Data and settings changes
+
+- `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Run`: `model`, `resumeSessionId`.
+- `RepositorySettings` and `team.json`: one optional `antiStuck` object per repository; `reviewRounds` stays:
+
+```json
+"antiStuck": {
+  "policy": "enforce",
+  "budget": { "rounds": 8, "hours": 6, "costUsd": null },
+  "readyChecks": [{ "command": "pg_isready -h localhost -p 5439", "start": "docker compose up -d db", "waitSeconds": 60 }],
+  "escalationModel": null,
+  "exclusivePaths": ["**/openapi.yaml", "**/ERD.md", "**/migrations/**"],
+  "installCommand": "pnpm install",
+  "resumeSessions": false
+}
+```
+
+`policy: "shadow"` computes everything and writes what it would do to `tasks/<id>/anti-stuck-shadow.md`, while the old limits decide.
+- Task stop reasons: add `budget`, `stalled`, `oscillating`, `blocked` to the failure reasons the app shows.
+- App: the task card shows `rounds used / budget` and a warning colour at 80 %; Resume on a budget stop asks for the extra rounds; open questions show on the card with an answer box.
+
+## 7. Where it is in the code
+
+| Mechanism | Code |
+|---|---|
+| Budget, spending, grants (5.1) | `task-coordinator.ts`: `startRun`, `addSpending`, `beginRound`, `overBudget`, `continueAfterEarlyStop` |
+| Ledger (5.2) | `task-coordinator.ts` `recordRound`; diffs from `startReview`; fingerprints and passing gates from `orchestrator.ts` `verifyTask` |
+| Progress judge (5.3) | `progress.ts` `judgeProgress`; `task-coordinator.ts` `decideNextRound`, `stopOrDiagnose` |
+| Check classifier, re-runs (5.4) | `check-compare.ts` `classifyCheckFailure`; `orchestrator.ts` `rerunPassingFailures` |
+| Blocked exit (5.5) | `goal-verdict.ts` `readBlocked`, `BLOCKED_AND_QUESTIONS_INSTRUCTION`; `goal-text.ts` evidence rules; `task-coordinator.ts` `readDeveloperExit` |
+| Stop report (5.6) | `stop-report.ts`; `task-coordinator.ts` `stopEarly`; `task-rescuer.ts` skips early stops waiting for a person |
+| Acceptance probe (5.7) | `orchestrator.ts` `probeAcceptance`; `task-coordinator.ts` `probeAcceptance` in `finishReadinessCheck` |
+| Round context, hand-over, resume (5.8) | `round-context.ts`; `task-coordinator.ts` `writeRoundContext`, `describeRounds`, `resumableSession`; `claude-command.ts` `--resume` |
+| Environment guard (5.9) | `orchestrator.ts` `checkEnvironment`; `check-compare.ts` `startDetached` |
+| Snapshots (5.10) | `snapshot.ts`; `task-coordinator.ts` `snapshotRound`, restore in `decideNextRound` |
+| Ladder (5.11) | `task-coordinator.ts` `decideNextRound`, `ladderOf`; `Run.model` in `orchestrator.ts` `executeRun` |
+| Questions (5.12) | `goal-verdict.ts` `readQuestions`; `task-coordinator.ts` `recordQuestions`, the gate in `complete`, `## Assumptions to confirm` in the pull request; app `TaskDetail.tsx` |
+| Collisions (5.13) | `task-coordinator.ts` `waitForClaimHolder`, `installWhereDependenciesChanged`; `orchestrator.ts` `installInWorktree` |
+| Settings | `shared/src/domain.ts` (`AntiStuckSettings`, `DEFAULT_ANTI_STUCK`), `state-store.ts` (`antiStuckSchema`), `team-file.ts` |
+
+## 8. Rollout
+
+1. **Shadow.** Ship the ledger, the detector, the classifier and the budget counting with enforcement off. Each round writes what the detector would decide into the run log and `stop.md` drafts. Run real tasks for a week and compare: how many would have stopped, how early, and whether any of them later finished. This is the same pattern as the PR Reviewer's shadow mode.
+2. **Enforce** the budget and the blocked exit first (they cannot misjudge progress), then the stall detector with the thresholds the shadow week supports.
+3. **Keep-on-course mechanisms** one at a time, each measured against K2 and K6: round context (5.8) and environment guard (5.9) first, being cheap and safe; then snapshots (5.10), the ladder (5.11), questions (5.12).
+4. **Readiness probe** (5.7) and **collision rules** (5.13) last, because they change what gets into the queue and when.
+
+## 9. Tests
+
+New e2e scripts with fake agents, in the style of `scripts/e2e/acceptance-check.ts`, plus unit tests for `judgeProgress`, fingerprints and `classifyCheckFailure`.
+
+| # | Scenario | Passes when | Today |
+|---|---|---|---|
+| T1 | Fake developer never changes the worktree | narrow, other model, one diagnosis, then stops as stalled after 5 rounds with `stop.md`, not retryable | runs to the review-round limit, then diagnosis, then retries |
+| T2 | Fake developer alternates between two diffs (A, B, A), same criterion failing | stops as oscillating after round 3 | runs to the limit |
+| T3 | Fake developer ends with `Goal: blocked — environment: <error>` | Needs you after that run, no diagnosis | `not met`, diagnosis, recovery round |
+| T4 | Acceptance command already passes on the target branch | recorded as `todayCheck` for the developer and the verifier; not sent back | queued and run |
+| T5 | Acceptance command cannot start | sent back at intake, naming the command | queued and run |
+| T6 | Rounds before a sweep retry, a diagnosis and a rescue | still counted after each; stops at the budget | counters reset by each layer |
+| T7 | A gate fails once with `ECONNREFUSED`, then passes | re-run; not counted as no progress | counted as a failure |
+| T8 | A "Ready when" check fails and the start command fixes it | round runs normally | developer starts against a dead service |
+| T9 | A round breaks a gate that passed before | best snapshot restored, next round told why | the broken state carries on |
+| T10 | Two rounds without progress, then progress after narrowing | ladder steps 1 → progress → back to bottom; task finishes | no ladder |
+| T11 | `Question … impact: low` | task continues; assumption listed in the pull request | agent guesses silently |
+| T12 | Fake developer meets one more criterion each round (must not break) | finishes with no stop within budget | passes |
+| T13 | `pnpm typecheck`, `pnpm lint`, `pnpm test`, existing `scripts/e2e/*` (must not break) | green | green |
+
+## 10. Out of scope
+
+Sandboxing what agents can reach (network, `.env`), uninstall clean-up, cost dashboards, and anything that limits commands inside a round.
+
+## 11. Open questions
+
+1. Does Claude Code's `/goal` stop-hook checker let a run stop when the developer reports `Goal: blocked` with evidence, if the goal condition says so? Probe with real Claude Code before building 5.5. If it does not, the blocked line still ends the run when the goal rounds run out, and 5.5 only saves the diagnosis.
+2. Defaults: 8 rounds and 6 hours per task, 2 rounds without progress. To be set from the shadow week.
+3. Should `diffHash` ignore test files the developer writes and deletes in the same round? Probably yes; check on real ledgers.
+4. A model-driven task can flip a criterion between met and not met from noise. Should `met` for such a criterion count only after it holds in two rounds?
+
+## 12. Where the implementation differs from the first draft
+
+- The readiness probe does not send back a task whose acceptance command already passes; it only records it (5.7).
+- K2: the first round without progress escalates; the stop comes after the ladder and one diagnosis (up to four rounds after the last progress), not after two.
+- A high-impact question holds the landing, not individual criteria (5.12).
+- Collisions are detected from the diff after each round, not from the plan (5.13); a separate database per task is not built.
+- Acceptance commands are run by the verifier agent, not by the daemon, so only gates count as stable checks for snapshots (5.10).
+- `scripts/e2e/stuck-check.ts` covers T1–T13 plus shadow policy and collisions, 18 checks.
+

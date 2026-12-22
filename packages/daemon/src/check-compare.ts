@@ -34,6 +34,13 @@ function keepTail(text: string): string {
   return text.length <= OUTPUT_TAIL_CHARS ? text : `…${text.slice(-OUTPUT_TAIL_CHARS)}`;
 }
 
+// Starts a long-lived service (a "Ready when" start command) and leaves it running on its own.
+export function startDetached(command: string, cwd: string): void {
+  const child = spawn(SHELL, ["-c", command], { cwd, detached: true, windowsHide: true, stdio: "ignore", env: { ...process.env, ...UTF8_ENV } });
+  child.on("error", () => undefined);
+  child.unref();
+}
+
 export function runCheck(command: string, cwd: string): Promise<CheckResult> {
   return new Promise((resolve) => {
     let output = "";
@@ -63,6 +70,28 @@ export async function runChecks(commands: readonly string[], cwd: string): Promi
   const results: CheckResult[] = [];
   for (const command of commands) results.push(await runCheck(command, cwd));
   return results;
+}
+
+// What kind of failure a check output shows (docs/design/phase-3-finish-or-stop.md, 5.4). Code is the
+// default: a wrong class costs a round at most, while a stop on a code failure would be wrong.
+export type CheckFailureClass = "code" | "transient" | "environment" | "permission";
+
+const PERMISSION_PATTERN = /command not found|is not recognized as an internal or external command|EACCES: permission denied, (?:spawn|open)|denied by your permission settings|not allowed by your permission/i;
+const ENVIRONMENT_PATTERN = /(?:environment variable|env var)\S* [`'"]?[A-Z][A-Z0-9_]+[`'"]? (?:is )?(?:not set|missing|required)|missing (?:required )?(?:environment|env) variable|KeyError: '[A-Z][A-Z0-9_]+'|invalid (?:api|x-api) key|incorrect api key|api key (?:is )?(?:invalid|missing|not set)|database "[^"]+" does not exist|role "[^"]+" does not exist/i;
+const TRANSIENT_PATTERN = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b429\b|too many requests|rate limit|\b50[234]\b|bad gateway|service unavailable|gateway timeout|temporarily unavailable|not ready|starting up|connection refused/i;
+
+export function classifyCheckFailure(result: CheckResult): CheckFailureClass {
+  if (!isFailure(result) || result.isTimedOut) return "code";
+  const text = result.tail;
+  if (result.exitCode === 127 || PERMISSION_PATTERN.test(text)) return "permission";
+  if (ENVIRONMENT_PATTERN.test(text)) return "environment";
+  if (TRANSIENT_PATTERN.test(text)) return "transient";
+  return "code";
+}
+
+export function firstMatchingLine(result: CheckResult): string {
+  const lines = result.tail.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.find((line) => PERMISSION_PATTERN.test(line) || ENVIRONMENT_PATTERN.test(line) || TRANSIENT_PATTERN.test(line)) ?? lines.at(-1) ?? "(no output)";
 }
 
 export function isFailure(result: CheckResult): boolean {

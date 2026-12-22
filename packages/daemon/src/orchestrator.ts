@@ -1,5 +1,5 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
@@ -35,6 +35,7 @@ import type {
   WorkspaceContext,
   WorktreeDeletionResult,
 } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK, type AntiStuckSettings } from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
 import { describeRunActivity, describeRunEnd } from "./run-activity.ts";
@@ -46,13 +47,15 @@ import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
 import { TaskRescuer, type RescueWriter, type TaskRescuerHost } from "./task-rescuer.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
-import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
+import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
 import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
+import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
+import { fingerprintFailure } from "./progress.ts";
+import { restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
@@ -113,6 +116,10 @@ export interface OrchestratorDependencies {
   now: () => Date;
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
+  // How long to wait before re-running a check that failed for a passing reason, and how often to
+  // poll a service a "Ready when" start command is bringing up (phase 3).
+  checkRetryDelaysMs?: readonly number[];
+  readyPollMs?: number;
   writeFixTask?: FixTaskWriter;
   rescueTask?: RescueWriter;
   pullRequests?: PullRequestReviewSettings;
@@ -176,6 +183,8 @@ const MAX_CONCURRENT_RUNS = 16;
 const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
 const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 const DEFAULT_REVIEW_ROUNDS = 20;
+const DEFAULT_CHECK_RETRY_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
+const DEFAULT_READY_POLL_MS = 3000;
 const DEFAULT_TARGET_BRANCH = "main";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
 const TEAM_FILE_POLL_MS = 2000;
@@ -973,25 +982,34 @@ export class RunOrchestrator {
     if (!task) return { ran: false, passed: true, report: "", failures: [] };
     const sections: string[] = [];
     const failures: string[] = [];
+    const fingerprints: string[] = [];
+    const passing: string[] = [];
+    let blocking: VerificationOutcome["blocking"] = null;
     for (const runId of task.devRunIds) {
       const run = this.requireRun(runId);
       const commands = this.gatesOf(run.projectId);
       if (!run.worktreePath || commands.length === 0) continue;
       const project = this.requireProject(run.projectId);
-      const results = await runChecks(commands, run.worktreePath);
+      const results = await this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
       const gates = new Set(this.gatesOf(run.projectId));
       const failingGates = results.filter((result) => gates.has(result.command) && isFailure(result)).map((result) => result.command);
       const failingAtBase = await this.gatesFailingAtBase(project, run.baseCommit, failingGates);
       const lines = results.map((result) => {
-        if (!isFailure(result)) return describeResult(result);
+        if (!isFailure(result)) {
+          passing.push(result.command);
+          return describeResult(result);
+        }
         if (failingAtBase.has(result.command)) return `${describeResult(result)}\n\nThis gate fails the same way at the base commit, without the task's changes, so it is an existing failure and does not count against this task.`;
         failures.push(`${project.name}: \`${result.command}\``);
+        fingerprints.push(fingerprintFailure(result.command, result.tail));
+        const kind = classifyCheckFailure(result);
+        if (!blocking && (kind === "environment" || kind === "permission")) blocking = { kind, detail: `${project.name}: \`${result.command}\` — ${firstMatchingLine(result)}` };
         return describeResult(result);
       });
       sections.push([`## ${project.name}`, "", ...lines].join("\n"));
     }
     if (sections.length === 0) return { ran: false, passed: true, report: "", failures: [] };
-    return { ran: true, passed: failures.length === 0, report: sections.join("\n\n"), failures };
+    return { ran: true, passed: failures.length === 0, report: sections.join("\n\n"), failures, fingerprints, passing, blocking };
   }
 
   private async prepareConflictResolution(taskId: string): Promise<string[]> {
@@ -1172,9 +1190,105 @@ export class RunOrchestrator {
       notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
       reportError: (message, error) => this.deps.reportError(message, error),
       summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
+      antiStuckOf: (projectId) => this.antiStuckOf(projectId),
+      checkEnvironment: (projectId) => this.checkEnvironment(projectId),
+      snapshotRun: async (runId, ref, message) => {
+        const path = this.requireRun(runId).worktreePath;
+        return path && existsSync(path) ? snapshotWorktree(path, ref, message) : null;
+      },
+      restoreRun: async (runId, commit) => {
+        const path = this.requireRun(runId).worktreePath;
+        return path && existsSync(path) ? restoreSnapshot(path, commit) : [];
+      },
+      installInWorktree: (runId, command) => this.installInWorktree(runId, command),
+      probeAcceptance: (taskId) => this.probeAcceptance(taskId),
       now: () => this.deps.now(),
       createId: () => this.deps.createId(),
     };
+  }
+
+  private antiStuckOf(projectId: string): AntiStuckSettings {
+    return { ...DEFAULT_ANTI_STUCK, ...this.repositorySettings.get(projectId)?.antiStuck };
+  }
+
+  private async rerunPassingFailures(results: CheckResult[], cwd: string): Promise<CheckResult[]> {
+    const delays = this.deps.checkRetryDelaysMs ?? DEFAULT_CHECK_RETRY_DELAYS_MS;
+    const settled: CheckResult[] = [];
+    for (const result of results) {
+      let latest = result;
+      for (const delay of delays) {
+        if (!isFailure(latest) || classifyCheckFailure(latest) !== "transient") break;
+        await new Promise((done) => setTimeout(done, delay));
+        latest = await runCheck(latest.command, cwd);
+      }
+      settled.push(latest);
+    }
+    return settled;
+  }
+
+  private async checkEnvironment(projectId: string): Promise<EnvironmentCheck> {
+    const project = this.requireProject(projectId);
+    for (const check of this.antiStuckOf(projectId).readyChecks) {
+      let latest = await runCheck(check.command, project.repoPath);
+      if (!isFailure(latest)) continue;
+      if (check.start) {
+        startDetached(check.start, project.repoPath);
+        const deadline = Date.now() + check.waitSeconds * 1000;
+        while (isFailure(latest) && Date.now() < deadline) {
+          await new Promise((done) => setTimeout(done, this.deps.readyPollMs ?? DEFAULT_READY_POLL_MS));
+          latest = await runCheck(check.command, project.repoPath);
+        }
+      }
+      if (isFailure(latest)) return { ok: false, detail: `\`${check.command}\` fails${check.start ? ` even after \`${check.start}\` and ${check.waitSeconds} s of waiting` : ""}: ${firstMatchingLine(latest)}` };
+    }
+    return { ok: true, detail: "" };
+  }
+
+  // A task that changes its dependencies must not change them for every other worktree through the
+  // shared junction, so its worktree gets its own install (phase 3, 5.13).
+  private async installInWorktree(runId: string, command: string): Promise<string> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    if (!run.worktreePath || !existsSync(run.worktreePath)) return `${project.name}: no worktree to install into.`;
+    for (const linkPath of this.repositorySettings.get(project.id)?.linkPaths ?? []) {
+      const target = join(run.worktreePath, linkPath);
+      const stats = await lstat(target).catch(() => null);
+      if (stats?.isSymbolicLink()) await rm(target, { force: true });
+    }
+    const result = await runCheck(command, run.worktreePath);
+    return isFailure(result)
+      ? `Agent Fleet tried to install the dependencies of ${project.name} in this worktree with \`${command}\`, because the last round changed them, and it failed: ${firstMatchingLine(result)}`
+      : `The last round changed the dependencies of ${project.name}, so Agent Fleet installed them in this worktree with \`${command}\`; it no longer shares them with the main checkout.`;
+  }
+
+  // Runs the task's acceptance commands on the target branch before any agent works on it: one that
+  // cannot run here would make every round fail, and one that already passes proves nothing (5.7).
+  private async probeAcceptance(taskId: string): Promise<AcceptanceProbe> {
+    const task = this.findTask(taskId);
+    if (!task || task.acceptance.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
+    const project = this.requireProject(task.homeProjectId);
+    const settings = this.repositorySettings.get(project.id);
+    const branch = task.targetBranch ?? settings?.targetBranch ?? null;
+    let baseRef = "HEAD";
+    if (branch) {
+      await runGit(["fetch", "--quiet", "origin", branch], project.repoPath).catch(() => "");
+      baseRef = await runGit(["rev-parse", "--verify", "--quiet", `origin/${branch}`], project.repoPath).then((sha) => sha.trim() || "HEAD", () => "HEAD");
+    }
+    const name = `probe-${this.deps.createId()}`;
+    const path = runWorktreePath(project.repoPath, name);
+    try {
+      await this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []);
+      const results = await this.rerunPassingFailures(await runChecks(task.acceptance, path), path);
+      const blocked = results.find((result) => isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result))));
+      return {
+        ran: true,
+        report: results.map(describeResult).join("\n"),
+        cannotRun: blocked ? `The acceptance command \`${blocked.command}\` cannot run here (${classifyCheckFailure(blocked)}): ${firstMatchingLine(blocked)}` : null,
+        alreadyPasses: results.filter((result) => !isFailure(result)).map((result) => result.command),
+      };
+    } finally {
+      await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: path, worktreeName: name }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the probe worktree ${name}`, error));
+    }
   }
 
   private workspaceProjectsOf(projectId: string): Project[] {
@@ -1204,6 +1318,8 @@ export class RunOrchestrator {
       goalRounds: spec.goalRounds,
       role: spec.role,
       extraDirs: spec.extraDirs,
+      model: spec.model ?? null,
+      resumeSessionId: spec.resumeSessionId ?? null,
     });
     this.runs.set(id, run);
     this.deps.notify({ notification: "run-updated", run });
@@ -1824,7 +1940,7 @@ export class RunOrchestrator {
 
     const { agent } = this.deps;
     const profile = this.team.listAgents().find((candidate) => candidate.id === run.agentId);
-    const model = ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
+    const model = run.model ?? ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
     const bashRules = bashRulesFor(profile?.commandAllowlist ?? []);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const linkPaths = settings?.linkPaths ?? [];
@@ -1850,6 +1966,7 @@ export class RunOrchestrator {
       maxTurns: agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
       ...(model ? { model } : {}),
+      ...(run.resumeSessionId ? { resumeSessionId: run.resumeSessionId } : {}),
       ...(contextFile ? { appendSystemPromptFile: contextFile } : {}),
     });
     active.handle = this.deps.startRun({

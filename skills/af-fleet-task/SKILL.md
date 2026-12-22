@@ -216,6 +216,8 @@ When asked for status later, call `get_sweep_report` first. The daemon sweeps ev
 
 Say when the sweep ran. If it ran long ago, or never since the daemon started, say so and rely on the task list. Then use `list_tasks` (optionally by stage), and `get_task` for detail.
 
+A task that stopped early (its `stopKind` is set) has a `stop.md` in its task folder: what is met, what it spent, why it stopped, and the options. Read it before suggesting anything. A budget stop gets 4 more rounds when the user starts it again; a question stop goes on once the user answers with `answer_task`; a stall usually needs a better goal or criterion, not more rounds.
+
 Lead with what needs a person:
 - tasks waiting for approval, and tasks the sweep lists as waiting;
 - goals "not met", with the checker's last feedback;

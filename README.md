@@ -124,6 +124,21 @@ Agent dev chỉ chạy được các lệnh trong `allowedCommands` của nó. *
 | gofind-method | `method-dev` | `node tools/validate-skills.js` |
 | gofind-brd | `brd-writer` | (không có, goal phải kiểm được bằng cách đọc file) |
 
+### Chống kẹt: task xong, hoặc dừng sớm kèm báo cáo
+
+Thiết kế ở `docs/design/phase-3-finish-or-stop.md`. Mỗi vòng (làm + kiểm), daemon tự ghi lại từ bên ngoài: code có đổi không, tiêu chí nào đạt, lỗi nào lặp lại. Developer vẫn được chạy mọi lệnh trong worktree của nó.
+
+- **Ngân sách cả task**: mặc định 8 vòng, 6 giờ. Retry, chẩn đoán hay rescue đều không reset bộ đếm. Hết ngân sách thì task dừng và chờ bạn; bấm Start là được thêm 4 vòng.
+- **Phát hiện kẹt**: vòng chỉ tính là tiến triển khi có tiêu chí mới đạt hoặc gặp lỗi mới. Vòng đầu không tiến triển: vòng sau chỉ làm một tiêu chí. Vòng thứ hai: đổi model (nếu đặt `escalationModel`). Rồi chẩn đoán một lần, rồi dừng. Code quay về trạng thái cũ cũng bị dừng.
+- **Lỗi không sửa bằng code được** (thiếu biến môi trường, lệnh không được chạy) thì dừng ngay; lỗi tạm thời (`ECONNREFUSED`, 429) thì tự chạy lại.
+- **Developer tự báo** `Goal: blocked — environment|permission|spec: <bằng chứng>` để dừng ngay, và `Question: … — assumed: … — impact: low|high` cho lựa chọn task chưa quyết. Câu hỏi `high` giữ task không land cho tới khi bạn trả lời (`answer_task`).
+- **Giữ ngữ cảnh giữa các vòng**: `rounds.md` (sự thật daemon ghi) và `handoff.md` (ghi chú bàn giao của developer) trong thư mục task. Verifier không đọc hai file này.
+- **Giữ bản tốt nhất**: gate từng pass nay fail thì code được đưa về vòng tốt nhất trước đó.
+- **Trước khi chạy**: lệnh nghiệm thu được chạy thử trên nhánh đích; không chạy được thì task dừng ngay, đã pass sẵn thì chỉ ghi chú cho developer và verifier.
+- **Tránh giẫm nhau**: hai task cùng sửa `openapi.yaml`, `ERD.md` hay migration thì task sau chờ task trước xong.
+
+Khi dừng sớm, task có `stop.md`: tiêu chí đạt/chưa, đã tiêu bao nhiêu, vì sao dừng, bạn làm gì tiếp. Cấu hình theo từng repo trong `team.json`, mục `antiStuck` (xem ví dụ trong design doc). `"policy": "shadow"` chỉ ghi lại "lẽ ra làm gì" vào `anti-stuck-shadow.md` mà không dừng thật.
+
 ### Sweep: đợt quét mỗi 5 phút
 
 Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn tiền:

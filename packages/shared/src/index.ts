@@ -26,6 +26,13 @@ export type {
   SweepStoppedRun,
   SweepTaskNote,
   Task,
+  AntiStuckSettings,
+  LedgerRound,
+  ReadyCheck,
+  StopKind,
+  TaskBudget,
+  TaskQuestion,
+  TaskSpent,
   TaskDecision,
   TaskVerification,
   TaskGoal,
@@ -43,6 +50,7 @@ export type {
   Workspace,
   WorkspaceRepo,
 } from "./domain.ts";
+export { DEFAULT_ANTI_STUCK, DEFAULT_EXCLUSIVE_PATHS } from "./domain.ts";
 export type {
   AgentSetup,
   CreateTaskParams,

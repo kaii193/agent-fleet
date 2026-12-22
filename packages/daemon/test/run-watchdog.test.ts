@@ -54,6 +54,15 @@ describe("RunWatchdog", () => {
     expect(watchdog.tick(91 * MINUTE, false)?.kind).toBe("no-progress");
   });
 
+  it("does not count a foreground command still running as time without progress", () => {
+    const watchdog = new RunWatchdog(limits, 0);
+    watchdog.observeWorktree("a");
+    watchdog.observe(call("pnpm build"));
+    expect(watchdog.tick(40 * MINUTE, false)).toBeNull();
+    watchdog.observe(result(false, "built"));
+    expect(watchdog.tick(71 * MINUTE, false)?.kind).toBe("no-progress");
+  });
+
   it("does not end a run that keeps changing the worktree before its run cap", () => {
     const watchdog = new RunWatchdog(limits, 0);
     for (let minute = 1; minute < 90; minute += 1) {

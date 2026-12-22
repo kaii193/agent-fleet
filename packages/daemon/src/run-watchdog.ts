@@ -74,12 +74,14 @@ export class RunWatchdog {
   }
 
   // Called on a timer. Time spent waiting for a background command or a wake-up is not counted.
+  // A call still waiting for its result (a foreground build or test, which Claude Code cuts off after
+  // at most 10 minutes) counts as work but not as time without progress.
   tick(now: number, isWaiting: boolean): WatchdogTrip | null {
     const elapsed = Math.max(0, now - this.lastTickAt);
     this.lastTickAt = now;
     if (isWaiting) return null;
     this.activeMs += elapsed;
-    this.activeMsSinceProgress += elapsed;
+    if (this.calls.size === 0) this.activeMsSinceProgress += elapsed;
     if (this.limits.noProgressMinutes > 0 && this.activeMsSinceProgress >= this.limits.noProgressMinutes * MS_PER_MINUTE) {
       return { kind: "no-progress", detail: `${Math.floor(this.activeMsSinceProgress / MS_PER_MINUTE)} minutes of work changed nothing in the worktree and turned no failing command into a passing one` };
     }

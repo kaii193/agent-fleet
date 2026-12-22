@@ -102,7 +102,7 @@ Asked: how is it guaranteed that a stuck agent does not leave its task stuck? It
 - N7: `templates/github/agent-fleet-person-todos.yml`, a check that fails while a box under "Cần người làm" is unticked.
 
 Checks:
-- `pnpm typecheck`, `pnpm lint`: clean. `pnpm test`: 172 passed, 1 failed (the same `run-executor` test as on master). New: `run-watchdog.test.ts` (8), `handover.test.ts` (3).
+- `pnpm typecheck`, `pnpm lint`: clean. `pnpm test`: 173 passed, 1 failed (the same `run-executor` test as on master). New: `run-watchdog.test.ts` (9), `handover.test.ts` (3).
 - `scripts/e2e/watchdog-check.ts`: 10/10 (W1 repeating, W1b snapshot of the half-written file, W2 no progress, W3 silent with the sweep off, W4 and W4b waiting for its own background command is not ended, W6 retry by the guard, W7 orphaned agent ended and a reused number left alone, W8 shadow, W9 out of turns).
 - `stuck-check.ts` 18/18, `rescue-check.ts` 21/21, `restart-resume-check.ts` and `sweep-check.ts` pass, `acceptance-check.ts` 33/41 and `recovery-check.ts` 20/25 as on master.
 - Not run on Windows: `processStartedAt` uses PowerShell `Get-Process` there.

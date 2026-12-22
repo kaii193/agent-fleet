@@ -182,8 +182,9 @@ const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
 const DEFAULT_GUARD_INTERVAL_MS = 60_000;
-// A process started this close to when the run spawned its agent is that agent.
-const ORPHAN_START_TOLERANCE_MS = 2 * MS_PER_MINUTE;
+// A process started this close to when the run spawned its agent is that agent; a process whose
+// start cannot be read is never ended.
+const ORPHAN_START_TOLERANCE_MS = 10_000;
 const STOP_SETTLE_ATTEMPTS = 20;
 const STOP_SETTLE_INTERVAL_MS = 250;
 

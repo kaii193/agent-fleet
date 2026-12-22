@@ -296,12 +296,14 @@ The judge (5.3) acts between rounds. A developer that keeps busy on the same fai
 | Trip | When (defaults) | Not counted |
 |---|---|---|
 | `repeating` | the same call (tool and target) fails with the same error fingerprint 5 times with no progress in between | calls that succeed (polling a server), different commands failing differently (the agent trying things) |
-| `no-progress` | 30 minutes of work with no change in the worktree and no failing call turning into a passing one | time waiting for a background command or a wake-up (up to 60 minutes, as before) |
+| `no-progress` | 30 minutes of work with no change in the worktree and no failing call turning into a passing one | time waiting for a background command or a wake-up (up to 60 minutes, as before), and a foreground call still waiting for its result |
 | `run-cap` | 90 minutes of work in one run, or the run used its `maxTurns` | waiting time, as above |
 | `task-hours` | the task's hours run out during the run | a background command still running: the watchdog waits for it first |
 | `silent` | no event for 20 minutes (the old sweep rule, now also on the guard's timer) | waiting time, as above |
 
 Progress is only what can be checked: the worktree's diff against the run's base changed, or a call that failed now passes. Notes the agent writes for itself and what it says do not count.
+
+A wait for a background command lasts at most 60 minutes from when it started, so the `task-hours` trip is delayed by at most that. A restarted daemon ends an agent only when the process's start time is within 10 seconds of the run's `spawnedAt`; when the start time cannot be read, it leaves the process alone.
 
 When it trips: the agent's process tree is ended, the run ends as `succeeded` with `Run.watchdog` set (not as a failure, so no retry and no rescue), and the task goes on as after any developer run: snapshot, verification, review, the ledger (with `stuckRun`), the judge and the ladder. The next round starts a new session (never resumed) and `rounds.md` says what the stuck run was doing. A half-written file is in that round's snapshot; if it breaks a gate, 5.10 puts the best state back. Budget and the ladder bound how many such rounds there are.
 

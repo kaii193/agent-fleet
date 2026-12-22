@@ -76,6 +76,7 @@ interface Live {
   finish: (text: string) => void;
 }
 const live = new Map<string, Live>();
+const diagnosed = new Set<string>();
 const devRounds = new Map<string, number>();
 const devTexts = new Map<string, string[]>();
 const failingCall = (emit: Emit, index: number) => {
@@ -84,8 +85,22 @@ const failingCall = (emit: Emit, index: number) => {
 };
 const stuckFirstRound: Record<string, (emit: Emit, worktree: string, finish: (text: string) => void, exit: (exit: ClaudeRunExit, result: RunEvent | null) => void) => void> = {
   "Loops on one error": (emit, worktree) => {
+    emit({ kind: "tool-call", toolUseId: "w1", toolName: "Write", inputSummary: JSON.stringify({ file_path: join(worktree, "feature.txt") }) });
     writeFileSync(join(worktree, "feature.txt"), "half writ");
+    emit({ kind: "tool-result", toolUseId: "w1", isError: false, summary: "ok" });
     for (let index = 0; index < 6; index += 1) failingCall(emit, index);
+  },
+  "Changes without getting closer": (emit) => {
+    emit({ kind: "tool-call", toolUseId: "t1", toolName: "Bash", inputSummary: JSON.stringify({ command: "pnpm test" }) });
+    emit({ kind: "tool-result", toolUseId: "t1", isError: true, summary: "FAIL src/price.test.ts\nTests: 3 failed, 2 passed" });
+  },
+  "Flips between two versions": (emit) => {
+    emit({ kind: "tool-call", toolUseId: "t1", toolName: "Bash", inputSummary: JSON.stringify({ command: "pnpm test" }) });
+    emit({ kind: "tool-result", toolUseId: "t1", isError: true, summary: "FAIL src/price.test.ts\nTests: 1 failed, 4 passed" });
+  },
+  "Gets closer slowly": (emit) => {
+    emit({ kind: "tool-call", toolUseId: "t1", toolName: "Bash", inputSummary: JSON.stringify({ command: "pnpm test" }) });
+    emit({ kind: "tool-result", toolUseId: "t1", isError: true, summary: "src/price.ts(3,1): error TS2304: Cannot find name 'vat'" });
   },
   "Busy doing nothing": (emit) => emit({ kind: "assistant-text", text: "Let me read the code again." }),
   "Goes silent": () => undefined,
@@ -144,6 +159,12 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     if (role === "supervise") return finish("Risk: low\nCommit: feat(x): watchdog check\nIssue: not-required\nReasons: clear");
     if (role === "review") {
       review(text, worktreeOfTitle, title);
+      return finish("done");
+    }
+    if (role === "diagnose") {
+      diagnosed.add(title);
+      const path = /Write your report to exactly (.+?\.md):/.exec(text)?.[1];
+      if (path) writeFileSync(path, "# Diagnosis\n\nThe developer was guessing.\n\n## Next approach\nWrite the real value.\n\nSummary: Developer đoán mò.\nNeeded: nothing\nDiagnosis: code\n");
       return finish("done");
     }
     if (role !== "dev") return finish("done");
@@ -259,6 +280,12 @@ check(
   `stage=${loopsTask.stage} watchdog=${JSON.stringify(loopsRuns[0]?.watchdog)} rounds=${devRounds.get("Loops on one error")} ledger=${loopsTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
 );
 check(
+  "W1c a developer stuck repeating itself is diagnosed before the next round, and that round reads what was tried, from the run's own log",
+  diagnosed.has("Loops on one error") && (loopsTask.ledger[0]?.tried ?? []).some((attempt) => attempt.includes("changed feature.txt → `npm test` still failed")) && (devTexts.get("Loops on one error")?.[1] ?? "").includes("Tried and did not work"),
+  `diagnosed=${diagnosed.has("Loops on one error")} tried=${JSON.stringify(loopsTask.ledger[0]?.tried)}`,
+  `stage=${loopsTask.stage} watchdog=${JSON.stringify(loopsRuns[0]?.watchdog)} rounds=${devRounds.get("Loops on one error")} ledger=${loopsTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")}`,
+);
+check(
   "W1b the half-written file the stuck run left is kept in that round's snapshot, and the next round finishes it",
   Object.keys(loopsTask.ledger[0]?.snapshots ?? {}).length > 0 && loopsTask.stopKind === null,
   `snapshots=${JSON.stringify(loopsTask.ledger[0]?.snapshots)}`,
@@ -311,6 +338,56 @@ check(
   `stage=${byTitle("Goes silent").stage} watchdog=${JSON.stringify(silentRun?.watchdog)}`,
 );
 check("W4b the developer that waited finishes in its first round", byTitle("Waits for its eval").stage === "done" && devRounds.get("Waits for its eval") === 1, `stage=${byTitle("Waits for its eval").stage}`);
+
+// Phase B2: changing code without getting closer. Each developer has a failing check; the check
+// moves the clock and changes their worktree as their edits would.
+const churner = await create("Changes without getting closer");
+const flipper = await create("Flips between two versions");
+const closer = await create("Gets closer slowly");
+const churnTitles = ["Changes without getting closer", "Flips between two versions", "Gets closer slowly"];
+await orchestrator.startTasks([churner.id, flipper.id, closer.id]);
+await until(() => churnTitles.every((title) => live.has(title)), "three developers with a failing check");
+await sleep(300);
+await orchestrator.runGuard();
+const worktreeOf = (title: string) => devRunsOf(title)[0]?.worktreePath ?? "";
+const step = async (minutes: number, edits: Record<string, string>) => {
+  clockOffset += minutes * MINUTE;
+  for (const title of churnTitles) live.get(title)?.emit({ kind: "assistant-text", text: "Trying another way." });
+  for (const [title, content] of Object.entries(edits)) if (worktreeOf(title)) writeFileSync(join(worktreeOf(title), "feature.txt"), content);
+  await orchestrator.runGuard();
+};
+await step(1, { "Flips between two versions": "A\n" });
+await step(1, { "Flips between two versions": "B\n" });
+await step(1, { "Flips between two versions": "A\n" });
+await step(1, { "Flips between two versions": "B\n" });
+await step(12, { "Changes without getting closer": "try 1\n", "Gets closer slowly": "step 1\n" });
+await step(12, { "Changes without getting closer": "try 2\n", "Gets closer slowly": "step 2\n" });
+live.get("Gets closer slowly")?.emit({ kind: "tool-call", toolUseId: "t2", toolName: "Bash", inputSummary: JSON.stringify({ command: "pnpm test" }) });
+live.get("Gets closer slowly")?.emit({ kind: "tool-result", toolUseId: "t2", isError: true, summary: "FAIL src/price.test.ts\nTests: 2 failed, 3 passed" });
+await step(12, { "Changes without getting closer": "try 3\n", "Gets closer slowly": "step 3\n" });
+await step(12, { "Changes without getting closer": "try 4\n", "Gets closer slowly": "step 4\n" });
+const closerRun = devRunsOf("Gets closer slowly")[0];
+check(
+  "W13 a developer whose check gets better (a build error became a test failure) is not ended, though it is still failing",
+  closerRun?.status === "running" && !closerRun.watchdog,
+  `status=${closerRun?.status} watchdog=${JSON.stringify(closerRun?.watchdog)}`,
+);
+if (worktreeOf("Gets closer slowly")) writeFileSync(join(worktreeOf("Gets closer slowly"), "feature.txt"), "done\n");
+live.get("Gets closer slowly")?.finish("Goal: met — done");
+await settle(churnTitles);
+const churnRun = devRunsOf("Changes without getting closer")[0];
+check(
+  "W10 a developer that keeps changing code for 45 minutes after a check failed, with no check getting better, is ended though its files keep changing; a diagnosis runs and the task finishes",
+  churnRun?.watchdog?.kind === "no-result" && diagnosed.has("Changes without getting closer") && byTitle("Changes without getting closer").stage === "done",
+  `watchdog=${JSON.stringify(churnRun?.watchdog)} diagnosed=${diagnosed.has("Changes without getting closer")} stage=${byTitle("Changes without getting closer").stage}`,
+);
+const flipRun = devRunsOf("Flips between two versions")[0];
+check(
+  "W11 a developer whose code goes back to an earlier version twice is ended as oscillating; a diagnosis runs and the task finishes",
+  flipRun?.watchdog?.kind === "oscillating" && diagnosed.has("Flips between two versions") && byTitle("Flips between two versions").stage === "done",
+  `watchdog=${JSON.stringify(flipRun?.watchdog)} diagnosed=${diagnosed.has("Flips between two versions")} stage=${byTitle("Flips between two versions").stage}`,
+);
+check("W13b the developer that was getting closer finishes in its first round, with no diagnosis", byTitle("Gets closer slowly").stage === "done" && !diagnosed.has("Gets closer slowly") && devRounds.get("Gets closer slowly") === 1, `stage=${byTitle("Gets closer slowly").stage}`);
 
 // Phase C: a task waiting to be tried again is tried by the guard, with the sweep off.
 const blocked = await create("Blocked database");

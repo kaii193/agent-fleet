@@ -157,6 +157,7 @@ const plans: Record<string, Plan> = {
   "Contract first": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "api/openapi.yaml", `openapi: 3.0.0\n# first ${round}\n`), met: (round) => (round >= 4 ? ["c1"] : []) },
   "Check already passes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "x\n"), met: () => ["c1"] },
   "Contract second": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "api/openapi.yaml", `openapi: 3.0.0\n# second ${round}\n`), met: (round) => (round >= 2 ? ["c1"] : []) },
+  "Criteria contradict": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "with VAT\n"), met: () => [] },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -179,7 +180,8 @@ function act(role: string, title: string, text: string, worktree: string, model:
   if (role === "diagnose") {
     diagnosed.add(title);
     const path = /Write your report to exactly (.+?\.md):/.exec(text)?.[1];
-    if (path) writeFileSync(path, "# Diagnosis\n\nThe developer keeps writing the same thing.\n\n## Next approach\nWrite the real value.\n\nSummary: Developer lặp lại.\nNeeded: nothing\nDiagnosis: code\n");
+    if (path && title === "Criteria contradict") writeFileSync(path, "# Diagnosis\n\nc1 asks for a price with VAT, the acceptance command checks one without it.\n\n## Next approach\nNone in code.\n\nSummary: Tiêu chí mâu thuẫn với lệnh nghiệm thu.\nNeeded: say whether the price includes VAT\nDiagnosis: spec\n");
+    else if (path) writeFileSync(path, "# Diagnosis\n\nThe developer keeps writing the same thing.\n\n## Next approach\nWrite the real value.\n\nSummary: Developer lặp lại.\nNeeded: nothing\nDiagnosis: code\n");
     return "done";
   }
   const plan = plans[title];
@@ -335,6 +337,7 @@ const questions = await create("Asks questions", "calc");
 const dead = await create("Dead service", "dead");
 const shadow = await create("Shadow never changes", "shadow");
 const budgetDraft = await create("Runs out on a pull request repository", "budgetpr");
+const contradict = await create("Criteria contradict", "calc");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -344,7 +347,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -388,6 +391,18 @@ check(
   "T6c in a repository that lands by pull request, a task at its budget opens what it has as a draft pull request instead of waiting for a person",
   draftBudget.stage === "done" && draftBudget.stopKind === "budget" && draftBudget.spent.rounds === 2 && draftOf("Runs out on a pull request repository")?.draft === true && (draftOf("Runs out on a pull request repository")?.body ?? "").includes("- [ ] Task chưa xong"),
   `stage=${draftBudget.stage} stop=${draftBudget.stopKind} rounds=${draftBudget.spent.rounds} draft=${draftOf("Runs out on a pull request repository")?.draft}`,
+);
+const followUp = orchestrator.listTasks().find((task) => task.title === "Làm nốt: Runs out on a pull request repository");
+check(
+  "T6d what a task stuck at its budget did not meet becomes a held task of its own, with the criteria left; the draft says so",
+  followUp !== undefined && followUp.isHeld && followUp.description.includes("- c3") && followUp.description.includes("- c4") && !followUp.description.includes("- c1\n") && (draftOf("Runs out on a pull request repository")?.body ?? "").includes("Phần còn lại đã thành task"),
+  `followUp=${followUp?.stage} held=${followUp?.isHeld} description=${(followUp?.description ?? "").slice(0, 160).replace(/\n/g, " | ")}`,
+);
+const contradictTask = byId(contradict.id);
+check(
+  "T12 a diagnosis that finds the task's own criteria are the problem opens the work as a draft that asks the person, instead of stopping",
+  contradictTask.stage === "done" && contradictTask.stopKind === "stalled" && draftOf("Criteria contradict")?.draft === true && (draftOf("Criteria contradict")?.body ?? "").includes("say whether the price includes VAT"),
+  `stage=${contradictTask.stage} stop=${contradictTask.stopKind} draft=${draftOf("Criteria contradict")?.draft} reason=${(contradictTask.failureReason ?? "").slice(0, 120)}`,
 );
 const deadTask = byId(dead.id);
 check(

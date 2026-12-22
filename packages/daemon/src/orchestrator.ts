@@ -1194,6 +1194,7 @@ export class RunOrchestrator {
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
       rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
+      runEventsOf: (runId) => this.deps.runLog.read(runId),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId) => this.verifyTask(taskId),
@@ -1565,7 +1566,11 @@ export class RunOrchestrator {
       if (!run?.baseCommit) continue;
       const worktree = run.worktreePath ?? runWorktreePath(this.requireProject(run.projectId).repoPath, run.worktreeName);
       try {
-        active.watchdog.observeWorktree(hashText(await this.deps.computeWorktreeDiff(worktree, run.baseCommit)));
+        const back = active.watchdog.observeWorktree(hashText(await this.deps.computeWorktreeDiff(worktree, run.baseCommit)), now);
+        if (back) {
+          this.tripWatchdog(runId, back);
+          continue;
+        }
       } catch {
         // A worktree being written to may fail to read; the next tick reads it again.
       }
@@ -2117,7 +2122,7 @@ export class RunOrchestrator {
       activeRun.lastEventAt = now;
       const quietWaitMs = quietWaitMsOf(event);
       if (quietWaitMs > 0) activeRun.quietUntil = Math.max(activeRun.quietUntil, now + quietWaitMs);
-      const trip = activeRun.watchdog?.observe(event);
+      const trip = activeRun.watchdog?.observe(event, now);
       if (trip) this.tripWatchdog(runId, trip);
     }
     this.deps.notify({ notification: "run-event", runId, event });

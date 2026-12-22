@@ -113,6 +113,12 @@ The handover point is intake: past it, no person is needed until the pull reques
 
 E2E scripts that test other things and use local landing or no Task Rescue Worker set `handoverGate: false` (stuck, watchdog phases A–D, acceptance, epic, recovery, sweep, pr-review). Checks: unit 177 passed, 1 failed (the same `run-executor` test); `handover-gate.test.ts` 4; `watchdog-check.ts` 15/15 with G1–G5; `stuck-check` 18/18; `rescue-check` 21/21; `pr-review-check` 33/33; `restart-resume-check` and `sweep-check` pass; `acceptance-check` 33/41 and `recovery-check` 20/25 as before; `epic-check` stops at the same missing `fake-prs.json`.
 
+## Addendum: changing code without getting closer
+
+The watchdog counted any change in the worktree as progress, so a developer guessing (each change different, nothing better) ran until the budget. Added (design 5.15): a `no-result` clock (45 minutes after a check failed with no check getting better; changed files do not reset it) and in-run `oscillating` (back to an earlier version twice); between rounds, a second round in a row with only new failures is no progress. On churn: back to the best earlier round, new session, diagnosis first with what was tried read from the runs' events (`tried.ts`); a spec diagnosis opens a draft with the question, an environment or permission one waits and retries; a draft that met some criteria splits what is left into a held task. Tool output summaries now keep their end, where test runners print their counts.
+
+`recovery-check.ts`: the missing-permission check now expects wait-and-retry, as decided on 2026-12-22. `acceptance-check.ts`: the repeated-goal check reads `diagnosesUsed`, since a draft resets `diagnosisCount`. Checks: unit 184 passed, 1 failed (the same); `watchdog-check` 20/20 (W10, W11, W13 new); `stuck-check` 20/20 (T6d split, T12 spec draft); acceptance 33/41 and recovery 20/25 with the same failing checks as before; rescue, restart-resume, sweep, pr-review pass.
+
 ## Follow-ups
 
 - Run one real task per repository with `policy: "shadow"` for a week, then compare `anti-stuck-shadow.md` with what happened, and set the budget and the ladder from that.

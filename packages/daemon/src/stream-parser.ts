@@ -93,11 +93,20 @@ function parseJson(raw: string): unknown {
   }
 }
 
+// A tool's output keeps its start (what ran) and its end, where test runners print their summary
+// ("3 failed, 12 passed"); the watchdog reads both.
+const SUMMARY_TAIL_LENGTH = 200;
+
+function headAndTail(text: string): string {
+  if (text.length <= SUMMARY_MAX_LENGTH + SUMMARY_TAIL_LENGTH) return text;
+  return `${text.slice(0, SUMMARY_MAX_LENGTH)}… ${text.slice(-SUMMARY_TAIL_LENGTH)}`;
+}
+
 function summarizeToolResultContent(content: z.infer<typeof toolResultContentSchema> | undefined): string {
   if (content === undefined) return "";
-  if (typeof content === "string") return truncate(content, SUMMARY_MAX_LENGTH);
+  if (typeof content === "string") return headAndTail(content);
   const text = content.map((block) => ("text" in block ? block.text : `[${block.type}]`)).join(" ");
-  return truncate(text, SUMMARY_MAX_LENGTH);
+  return headAndTail(text);
 }
 
 function handleSystemLine(line: unknown, raw: string): RunEvent[] {

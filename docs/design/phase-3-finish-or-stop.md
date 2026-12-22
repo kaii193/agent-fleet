@@ -313,6 +313,8 @@ The judge (5.3) acts between rounds. A developer that keeps busy on the same fai
 |---|---|---|
 | `repeating` | the same call (tool and target) fails with the same error fingerprint 5 times with no progress in between | calls that succeed (polling a server), different commands failing differently (the agent trying things) |
 | `no-progress` | 30 minutes of work with no change in the worktree and no failing call turning into a passing one | time waiting for a background command or a wake-up (up to 60 minutes, as before), and a foreground call still waiting for its result |
+| `no-result` | once a check has failed, 45 minutes of changes with no check getting better: no failing command passing, no fewer tests failing in the runner's summary line, no build error turning into a test failure. Changing files does not reset it | the time before any check failed (writing new code is not fixing), waiting time |
+| `oscillating` | the worktree goes back to a version it had earlier in the run, twice, with no better result in between | — |
 | `run-cap` | 90 minutes of work in one run, or the run used its `maxTurns` | waiting time, as above |
 | `task-hours` | the task's hours run out during the run | a background command still running: the watchdog waits for it first |
 | `silent` | no event for 20 minutes (the old sweep rule, now also on the guard's timer) | waiting time, as above |
@@ -325,7 +327,20 @@ When it trips: the agent's process tree is ended, the run ends as `succeeded` wi
 
 The guard (`orchestrator.ts` `guard`) runs every minute on its own timer, whether or not the sweep is on: it ends silent runs, ticks every watchdog, reads each running developer's worktree, and tries the tasks whose `nextAttemptAt` has come. In `policy: "shadow"` the watchdog only writes `would end run …` to `anti-stuck-shadow.md`.
 
-Settings, per repository under `antiStuck.watchdog`: `repeatLimit` (5), `noProgressMinutes` (30, 0 = off), `activeMinutes` (90, 0 = off), `maxTurns` (null).
+Settings, per repository under `antiStuck.watchdog`: `repeatLimit` (5), `noProgressMinutes` (30, 0 = off), `noResultMinutes` (45, 0 = off), `activeMinutes` (90, 0 = off), `maxTurns` (null). Tool output kept for the watchdog has its start and its end, where test runners print their summary.
+
+### 5.15 Changing code without getting closer
+
+Detecting a developer that guesses is half of it; the other half is making the next attempt different. Between rounds, a new failure counts as information once: a second round in a row that only finds new failures, with no criterion met and no fewer failing checks, is no progress (`progress.ts`). When the watchdog ends a run as `repeating`, `no-result` or `oscillating`, or the judge sees that random walk:
+
+1. The round's snapshot already holds what the stuck run did (5.10), so nothing is lost.
+2. The code goes back to the best earlier round, if it met at least as much.
+3. The next session is new; it never resumes the stuck one.
+4. What was tried and did not work is read from the runs' own events, not from what the agent says: each set of changed files followed by a check that still failed (`tried.ts`, `LedgerRound.tried`), and listed in `rounds.md`.
+5. A diagnosis runs first, before the ladder narrows or escalates, and reads `rounds.md`. Its verdict decides: code or conflict, a recovery round on its plan; environment or permission, the task waits and is tried again (8 times); spec, the work opens as a draft pull request with the question for the person as a box to tick. A running task is not stopped for a person for any of them.
+6. When a task ends as a draft having met some criteria and not others, what is left becomes a task of its own, held, with the criteria left, what was tried and the diagnosis; the draft says so. The person merges the draft, then starts it.
+
+A task is still done only when the verifier proves every criterion and no gate that passed before fails.
 
 ## 6. Data and settings changes
 

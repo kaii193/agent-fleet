@@ -80,6 +80,54 @@ describe("RunWatchdog", () => {
   });
 });
 
+describe("RunWatchdog: changes that do not make any check better", () => {
+  it("ends a run that keeps changing code after a check failed, with no check getting better", () => {
+    const watchdog = new RunWatchdog(limits, 0);
+    watchdog.observe(call("pnpm test"), 0);
+    watchdog.observe(result(true, "FAIL src/a.test.ts\nTests: 3 failed, 2 passed"), 0);
+    for (let minute = 5; minute <= 40; minute += 5) {
+      watchdog.observeWorktree(`v${minute}`, minute * MINUTE);
+      expect(watchdog.tick(minute * MINUTE, false)).toBeNull();
+    }
+    watchdog.observeWorktree("v46", 46 * MINUTE);
+    expect(watchdog.tick(46 * MINUTE, false)?.kind).toBe("no-result");
+  });
+
+  it("does not start that clock before any check failed: writing new code is not fixing", () => {
+    const watchdog = new RunWatchdog(limits, 0);
+    for (let minute = 5; minute <= 80; minute += 5) {
+      watchdog.observeWorktree(`v${minute}`, minute * MINUTE);
+      expect(watchdog.tick(minute * MINUTE, false)).toBeNull();
+    }
+  });
+
+  it("counts fewer failing tests, and a build error turning into a test failure, as a better result", () => {
+    const watchdog = new RunWatchdog({ ...limits, activeMinutes: 0 }, 0);
+    watchdog.observe(call("pnpm test"), 0);
+    watchdog.observe(result(true, "src/a.ts(3,1): error TS2304: Cannot find name 'x'"), 0);
+    watchdog.observeWorktree("v1", 30 * MINUTE);
+    watchdog.tick(30 * MINUTE, false);
+    watchdog.observe(call("pnpm test"), 40 * MINUTE);
+    watchdog.observe(result(true, "Tests: 4 failed, 1 passed"), 40 * MINUTE);
+    watchdog.observeWorktree("v2", 70 * MINUTE);
+    expect(watchdog.tick(70 * MINUTE, false)).toBeNull();
+    watchdog.observe(call("pnpm test"), 80 * MINUTE);
+    watchdog.observe(result(true, "Tests: 2 failed, 3 passed"), 80 * MINUTE);
+    watchdog.observeWorktree("v3", 120 * MINUTE);
+    expect(watchdog.tick(120 * MINUTE, false)).toBeNull();
+    watchdog.observeWorktree("v4", 126 * MINUTE);
+    expect(watchdog.tick(126 * MINUTE, false)?.kind).toBe("no-result");
+  });
+
+  it("ends a run whose code goes back to an earlier version twice with no better result", () => {
+    const watchdog = new RunWatchdog(limits, 0);
+    expect(watchdog.observeWorktree("A", MINUTE)).toBeNull();
+    expect(watchdog.observeWorktree("B", 2 * MINUTE)).toBeNull();
+    expect(watchdog.observeWorktree("A", 3 * MINUTE)).toBeNull();
+    expect(watchdog.observeWorktree("B", 4 * MINUTE)?.kind).toBe("oscillating");
+  });
+});
+
 describe("processStartedAt", () => {
   it("knows when this process started and that a number no process has is not running", async () => {
     const started = await processStartedAt(process.pid);

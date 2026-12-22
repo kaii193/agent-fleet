@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
@@ -8,6 +8,7 @@ import { bestRoundOf, changedFilesOf, changesDependencies, hashText, judgeProgre
 import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
 import { snapshotRef } from "./snapshot.ts";
 import { handoverGaps } from "./handover-gate.ts";
+import { triedFrom } from "./tried.ts";
 import { plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
@@ -123,6 +124,7 @@ export interface TaskHost {
   verify(taskId: string): Promise<VerificationOutcome>;
   createIssue(projectId: string, title: string, body: string): Promise<number>;
   developerLogOf(taskId: string): Promise<string>;
+  runEventsOf(runId: string): Promise<RunEvent[]>;
   gatesOf(projectId: string): string[];
   testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
@@ -196,6 +198,8 @@ const GRANTED_ROUNDS = 4;
 // instead of waiting for a person; only intake stops a task for a person (2026-12-22 decision).
 const WAIT_RETRIES = 8;
 const WAIT_KINDS: ReadonlySet<StopKind> = new Set(["blocked", "environment", "permission"]);
+const CHURN_KINDS: ReadonlySet<string> = new Set(["repeating", "no-result", "oscillating"]);
+const RANDOM_WALK_REASON = "a second round in a row that only found new failures";
 const INTAKE_STOP_KINDS: ReadonlySet<StopKind> = new Set(["not-ready", "probe", "environment"]);
 const BUDGET_WARNING_SHARE = 0.8;
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing", "landing"]);
@@ -1574,6 +1578,7 @@ export class TaskCoordinator {
       describeFeatureWorktree(task),
       conflicted.length > 0 ? `agent-fleet merged the feature's integration branch into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
       task.diagnosisNote ? `An earlier diagnosis said: ${task.diagnosisNote}. Its approach did not work; find a different one.` : "",
+      task.ledger.length > 0 ? `What each round changed, met and failed, and what the developers tried that did not work, as Agent Fleet recorded it from their runs: ${join(directory, ROUNDS_FILE)}. Do not propose an approach listed there as tried.` : "",
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
       `Write your report to exactly ${diagnosisPath}: the root cause with evidence (file and line, output lines), then a "## Next approach" section with a concrete plan the developer has not tried. Never include secret values.`,
       FAILURE_RULES,
@@ -1603,6 +1608,22 @@ export class TaskCoordinator {
     const summary = summarizeDiagnosis(report);
     const plainSummary = SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? null;
     this.update(taskId, { diagnosisNote: summary || null, failureKind: diagnosis, failureSummary: plainSummary || null });
+    const neededText = needed && !/^nothing\b/i.test(needed) ? needed : null;
+    if (run.status === "succeeded" && this.isEnforcing(task) && task.devRunIds.length > 0 && diagnosis && !FIXABLE_DIAGNOSES.has(diagnosis)) {
+      // A running task is not stopped for a person: a broken environment or a missing permission is
+      // waited out and tried again, and a task whose own criteria are the problem goes out as a
+      // draft that asks the person the question.
+      this.update(taskId, { recovery: null });
+      if (diagnosis === "environment" || diagnosis === "permission") {
+        await this.waitAndRetry(taskId, diagnosis, `The diagnosis found ${diagnosis === "environment" ? "the environment" : "a missing permission"} is the cause: ${summary || recovery.reason}${neededText ? `\nNeeded: ${neededText}` : ""}\n(report: ${diagnosisPath})`, diagnosis, plainSummary || null);
+        return;
+      }
+      if (diagnosis === "spec") {
+        if (neededText) this.update(taskId, { personTodos: withTodos(task.personTodos, [`Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
+        await this.finishAsDraft(taskId, "stalled", `the diagnosis found the task's own criteria are the problem, which no code change fixes: ${summary || recovery.reason}`);
+        return;
+      }
+    }
     if (run.status !== "succeeded" || !diagnosis || !FIXABLE_DIAGNOSES.has(diagnosis)) {
       this.update(taskId, { recovery: null });
       const neededLine = needed && !/^nothing\b/i.test(needed) ? `\nNeeded: ${needed}` : "";
@@ -2035,12 +2056,41 @@ export class TaskCoordinator {
       hasHandoff: hasHandoffFor(handoff, task.spent.rounds),
       judgement: "",
       stuckRun: this.stuckRunOf(task),
+      tried: await this.triedIn(task),
     };
     const earlier = task.ledger.at(-1)?.round === entry.round ? task.ledger.slice(0, -1) : task.ledger;
     const judgement = judgeProgress([...earlier, entry]);
     const judged = { ...entry, judgement: `${judgement.kind}${judgement.streak > 0 ? ` (${judgement.streak} round(s) without progress)` : ""}: ${judgement.reason}` };
     this.update(taskId, { ledger: [...earlier, judged], pendingSnapshots: {} });
     return judgement;
+  }
+
+  private async triedIn(task: Task): Promise<string[]> {
+    const attempts: string[] = [];
+    for (const runId of task.devRunIds) {
+      const events = await this.host.runEventsOf(runId).catch(() => []);
+      attempts.push(...triedFrom(events, `run ${runId.slice(0, 8)}`).map((attempt) => this.host.maskSecrets(attempt)));
+    }
+    return attempts;
+  }
+
+  private churnOf(task: Task, judgement: ProgressJudgement): string | null {
+    const guessing = task.devRunIds.map((runId) => this.host.requireRun(runId).watchdog).find((trip) => trip && CHURN_KINDS.has(trip.kind));
+    if (guessing) return guessing.detail;
+    return judgement.reason.startsWith(RANDOM_WALK_REASON) ? judgement.reason : null;
+  }
+
+  private async restoreBeforeChurn(taskId: string, notes: string[]): Promise<void> {
+    const task = this.requireTask(taskId);
+    const last = task.ledger.at(-1);
+    const before = bestRoundOf(task.ledger.slice(0, -1));
+    if (!last || !before || before.met.length < last.met.length) return;
+    for (const runId of task.devRunIds) {
+      const project = this.host.requireProject(this.host.requireRun(runId).projectId);
+      const commit = before.snapshots[project.name];
+      if (commit) await this.host.restoreRun(runId, commit).catch((error: unknown) => this.host.reportError(`Could not restore ${project.name} to round ${before.round}`, error));
+    }
+    notes.push(`Agent Fleet put the code back to how it was after round ${before.round}, before the developer started changing code without getting closer. What round ${last.round} changed is kept in its snapshot (${Object.values(last.snapshots).join(", ") || "none"}) and its attempts are listed above.`);
   }
 
   private stuckRunOf(task: Task): string | null {
@@ -2075,6 +2125,18 @@ export class TaskCoordinator {
       }
       notes.push(`Agent Fleet put the code back to how it was after round ${best.round}, because ${regressed.map((command) => `\`${command}\``).join(", ")} passed then and fails now. Build on that state.`);
     } else if (best) await this.noteShadow(taskId, `would restore round ${best.round}: ${regressed.join(", ")} passed then and fails now`);
+    // A developer changing code without getting closer is guessing. More rounds of guessing only
+    // spend the budget, so the code goes back to before the guessing and a diagnosis finds the
+    // root cause before anyone changes more code.
+    const churn = this.churnOf(task, judgement);
+    if (churn && !isEnforcing) await this.noteShadow(taskId, `would diagnose first: ${churn}`);
+    if (churn && isEnforcing && task.diagnosesUsed === 0 && task.devRunIds.length > 0) {
+      if (!best) await this.restoreBeforeChurn(taskId, notes);
+      this.update(taskId, { ladderStep: 0, roundNote: notes.join("\n") || null });
+      await this.writeRoundContext(taskId, this.requireTask(taskId).roundNote);
+      await this.recoverOrPark(taskId, "review", `The developer kept changing code without getting closer (${churn}). Find the root cause before anyone changes more code.`);
+      return false;
+    }
     if (judgement.kind === "progress" || !isEnforcing) {
       if (judgement.kind !== "progress") await this.noteShadow(taskId, `would act on ${judgement.kind}: ${judgement.reason}`);
       this.update(taskId, { ladderStep: 0, roundNote: notes.join("\n") || null });
@@ -2124,15 +2186,64 @@ export class TaskCoordinator {
     await this.stopEarly(taskId, kind, reason, null, false);
     const budget = this.budgetOf(task);
     const plain = plainStopLine(kind, this.requireTask(taskId), budget).replace(" Xem stop.md để quyết.", "");
-    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `Task chưa xong: ${plain} Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.`);
+    const followUp = await this.splitRemaining(taskId);
+    const rest = followUp ? ` Phần còn lại đã thành task ${followUp.id.slice(0, 8)} "${followUp.title}", đang giữ: Start nó sau khi merge pull request này.` : " Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.";
+    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `Task chưa xong, mới làm một phần: ${plain}${rest}`);
   }
 
-  private async waitAndRetry(taskId: string, kind: Extract<StopKind, "blocked" | "environment" | "permission">, reason: string, failureKind: FailureKind): Promise<void> {
+  // A task that met some criteria and is stuck on others ships what it met as a draft, and what is
+  // left becomes a task of its own, held, carrying the diagnosis and what was tried, so the stuck
+  // part neither holds back the rest nor is lost.
+  private async splitRemaining(taskId: string): Promise<Task | null> {
+    const task = this.requireTask(taskId);
+    const last = task.ledger.at(-1);
+    if (!last || last.met.length === 0 || last.notMet.length === 0 || task.parentId || task.integrationBranch) return null;
+    const tried = [...new Set(task.ledger.flatMap((round) => round.tried ?? []))].slice(-8);
+    const description = [
+      `Phần còn lại của task "${task.title}" (${task.id.slice(0, 8)}). Phần đã làm được đã mở thành pull request nháp; merge nó trước rồi mới Start task này.`,
+      "",
+      "Done when:",
+      ...last.notMet.map((criterion) => `- ${criterion}`),
+      ...(tried.length > 0 ? ["", "Đã thử, không được (Agent Fleet ghi từ log của các lượt chạy):", ...tried.map((attempt) => `- ${attempt}`)] : []),
+      ...(task.diagnosisNote ? ["", `Chẩn đoán gần nhất: ${task.diagnosisNote}`] : []),
+    ].join("\n");
+    try {
+      return await this.createTask({
+        title: `Làm nốt: ${task.title}`.slice(0, MAX_TITLE_LENGTH),
+        description: this.host.maskSecrets(description).slice(0, MAX_DESCRIPTION_LENGTH),
+        goal: null,
+        acceptance: task.acceptance,
+        mode: task.mode,
+        priority: task.priority,
+        risk: task.risk,
+        dependsOn: [],
+        targetBranch: task.targetBranch,
+        parentId: null,
+        integrationBranch: null,
+        homeProjectId: task.homeProjectId,
+        source: null,
+        hold: true,
+      });
+    } catch (error) {
+      this.host.reportError(`Could not split what is left of task ${taskId} into a task of its own`, error);
+      return null;
+    }
+  }
+
+  // summary: a plain summary a diagnosis wrote for the person; null lets the summarizing model write
+  // one; left out, the summary says what Agent Fleet is waiting for.
+  private async waitAndRetry(taskId: string, kind: Extract<StopKind, "blocked" | "environment" | "permission">, reason: string, failureKind: FailureKind, summary?: string | null): Promise<void> {
     const task = this.requireTask(taskId);
     const canWait = task.retryCount < WAIT_RETRIES;
     await this.stopEarly(taskId, kind, reason, failureKind, !canWait);
     if (!canWait) return;
-    this.update(taskId, { isRetryable: true, nextAttemptAt: this.retryTime(), failureSummary: `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} Agent Fleet tự thử lại sau 15 phút (lần ${task.retryCount + 1}/${WAIT_RETRIES}).` });
+    const waiting = `Agent Fleet tự thử lại sau 15 phút (lần ${task.retryCount + 1}/${WAIT_RETRIES}).`;
+    this.update(taskId, {
+      isRetryable: true,
+      nextAttemptAt: this.retryTime(),
+      failureReason: `${this.requireTask(taskId).failureReason ?? reason}\nTried again on its own every 15 minutes, up to ${WAIT_RETRIES} times (this is try ${task.retryCount + 1}).`,
+      failureSummary: summary === undefined ? `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} ${waiting}` : summary,
+    });
   }
 
   // The handover gate: everything that would make a running task wait for a person is found here,

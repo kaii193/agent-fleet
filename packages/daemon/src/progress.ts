@@ -52,7 +52,7 @@ function sameHashes(left: Record<string, string>, right: Record<string, string>)
   return keys.size > 0 && [...keys].every((key) => left[key] === right[key]);
 }
 
-function roundMadeProgress(earlier: readonly LedgerRound[], round: LedgerRound): { isProgress: boolean; reason: string } {
+function roundMadeProgress(earlier: readonly LedgerRound[], round: LedgerRound): { isProgress: boolean; isInformationOnly?: boolean; reason: string } {
   const previous = earlier.at(-1);
   if (!previous) return { isProgress: true, reason: "first round" };
   if (sameHashes(round.diffHash, previous.diffHash)) return { isProgress: false, reason: "the code did not change since the last round" };
@@ -62,7 +62,7 @@ function roundMadeProgress(earlier: readonly LedgerRound[], round: LedgerRound):
   const seen = new Set(earlier.flatMap((candidate) => candidate.failures));
   const newFailures = round.failures.filter((failure) => !seen.has(failure));
   const keepsEveryOldFailure = previous.failures.length > 0 && previous.failures.every((failure) => round.failures.includes(failure));
-  if (newFailures.length > 0 && !keepsEveryOldFailure) return { isProgress: true, reason: `a failure not seen before: ${newFailures[0]}` };
+  if (newFailures.length > 0 && !keepsEveryOldFailure) return { isProgress: true, isInformationOnly: true, reason: `a failure not seen before: ${newFailures[0]}` };
   if (newFailures.length > 0) return { isProgress: false, reason: `new failures on top of the old ones (breakage, not progress): ${newFailures[0]}` };
   return { isProgress: false, reason: round.failures.length > 0 ? `the same failures again: ${round.failures[0]}` : "no criterion newly met" };
 }
@@ -87,12 +87,20 @@ export function judgeProgress(ledger: readonly LedgerRound[]): ProgressJudgement
   const oscillation = oscillationOf(ledger);
   let streak = 0;
   let reason = "";
+  let wasInformationOnly = false;
   for (let index = 0; index < ledger.length; index++) {
     const round = ledger[index];
     if (!round) continue;
     const verdict = roundMadeProgress(ledger.slice(0, index), round);
-    streak = verdict.isProgress ? 0 : streak + 1;
-    reason = verdict.reason;
+    // A new failure counts as information once. A second round in a row that only finds new
+    // failures, with no criterion met and no fewer failing checks, is an agent trying things at
+    // random: each change breaks something else.
+    const previous = ledger[index - 1];
+    const isRandomWalk = verdict.isInformationOnly === true && wasInformationOnly && previous !== undefined && round.failures.length >= previous.failures.length;
+    const isProgress = verdict.isProgress && !isRandomWalk;
+    streak = isProgress ? 0 : streak + 1;
+    reason = isRandomWalk ? `a second round in a row that only found new failures, with no criterion met and no fewer failing checks: ${verdict.reason.replace(/^a failure not seen before: /, "")}` : verdict.reason;
+    wasInformationOnly = verdict.isInformationOnly === true;
   }
   if (oscillation) return { kind: "oscillating", streak, reason: oscillation };
   return { kind: streak === 0 ? "progress" : "no-progress", streak, reason };

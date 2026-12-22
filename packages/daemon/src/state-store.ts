@@ -57,7 +57,7 @@ const runSchema = z.object({
   extraDirs: z.array(z.string()).default([]),
   model: z.string().nullable().optional(),
   resumeSessionId: z.string().nullable().optional(),
-  watchdog: z.object({ kind: z.enum(["repeating", "no-progress", "run-cap", "task-hours", "silent"]), detail: z.string() }).nullable().optional(),
+  watchdog: z.object({ kind: z.enum(["repeating", "no-progress", "no-result", "oscillating", "run-cap", "task-hours", "silent"]), detail: z.string() }).nullable().optional(),
   pid: z.number().int().nullable().optional(),
   spawnedAt: z.string().nullable().optional(),
 });
@@ -78,6 +78,7 @@ const ledgerRoundSchema = z.object({
   hasHandoff: z.boolean().default(false),
   judgement: z.string().default(""),
   stuckRun: z.string().nullable().optional(),
+  tried: z.array(z.string()).optional(),
 });
 
 const taskQuestionSchema = z.object({
@@ -105,10 +106,11 @@ export const antiStuckSchema = z.object({
     .object({
       repeatLimit: z.number().int().min(2).max(100).default(5),
       noProgressMinutes: z.number().int().min(0).max(24 * 60).default(30),
+      noResultMinutes: z.number().int().min(0).max(24 * 60).default(45),
       activeMinutes: z.number().int().min(0).max(24 * 60).default(90),
       maxTurns: z.number().int().min(1).nullable().default(null),
     })
-    .default({ repeatLimit: 5, noProgressMinutes: 30, activeMinutes: 90, maxTurns: null }),
+    .default({ repeatLimit: 5, noProgressMinutes: 30, noResultMinutes: 45, activeMinutes: 90, maxTurns: null }),
   handoverGate: z.boolean().default(true),
 });
 

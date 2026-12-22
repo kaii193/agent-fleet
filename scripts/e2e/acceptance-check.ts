@@ -463,8 +463,8 @@ const sameGap = byId(sameGapTask.id);
 const sameGapRun = orchestrator.listRuns().find((run) => run.taskId === sameGapTask.id && run.role === "dev");
 check(
   "a goal check that names the same gap two rounds in a row stops the loop at once and hands the task to its recovery, not to a person",
-  sameGapRun?.status === "succeeded" && sameGapRun.goalOutcome === "not-met" && (sameGapRun.goalFeedback ?? "").includes("same gap two rounds in a row") && sameGap.diagnosisCount >= 1 && !sameGap.isStoppedByPerson && sameGap.needsPerson === null,
-  `run=${sameGapRun?.status}/${sameGapRun?.goalOutcome} stage=${sameGap.stage} diagnoses=${sameGap.diagnosisCount} stoppedByPerson=${sameGap.isStoppedByPerson}`,
+  sameGapRun?.status === "succeeded" && sameGapRun.goalOutcome === "not-met" && (sameGapRun.goalFeedback ?? "").includes("same gap two rounds in a row") && sameGap.diagnosesUsed >= 1 && !sameGap.isStoppedByPerson && sameGap.needsPerson === null,
+  `run=${sameGapRun?.status}/${sameGapRun?.goalOutcome} stage=${sameGap.stage} diagnoses=${sameGap.diagnosesUsed} stop=${sameGap.stopKind} stoppedByPerson=${sameGap.isStoppedByPerson}`,
 );
 check(
   "the developer and QC are told that a difference within an eval's own spread is model noise, not a regression",

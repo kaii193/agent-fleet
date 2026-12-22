@@ -257,6 +257,8 @@ export interface LedgerRound {
   judgement: string;
   // What the watchdog ended in this round's developer runs, if anything.
   stuckRun?: string | null | undefined;
+  // What the developers tried that did not work, read from their runs' events.
+  tried?: string[] | undefined;
 }
 
 export interface TaskQuestion {
@@ -301,15 +303,18 @@ export interface WatchdogSettings {
   repeatLimit: number;
   // Minutes of work, not counting waits for background commands, with no change in the worktree.
   noProgressMinutes: number;
+  // Minutes of changes, once a check has failed, with no check getting better (a failing command
+  // passing, fewer tests failing, a build error becoming a test failure). 0 turns it off.
+  noResultMinutes: number;
   // Minutes of work one run may use, not counting waits for background commands.
   activeMinutes: number;
   // Agent turns one run may take; null for no limit.
   maxTurns: number | null;
 }
 
-export type RunWatchdogKind = "repeating" | "no-progress" | "run-cap" | "task-hours" | "silent";
+export type RunWatchdogKind = "repeating" | "no-progress" | "no-result" | "oscillating" | "run-cap" | "task-hours" | "silent";
 
-export const DEFAULT_WATCHDOG: WatchdogSettings = { repeatLimit: 5, noProgressMinutes: 30, activeMinutes: 90, maxTurns: null };
+export const DEFAULT_WATCHDOG: WatchdogSettings = { repeatLimit: 5, noProgressMinutes: 30, noResultMinutes: 45, activeMinutes: 90, maxTurns: null };
 
 export const DEFAULT_EXCLUSIVE_PATHS: readonly string[] = ["**/openapi.yaml", "**/openapi.yml", "**/ERD.md", "**/migrations/**", "**/prisma/schema.prisma", "**/alembic/versions/**"];
 

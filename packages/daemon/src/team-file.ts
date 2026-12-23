@@ -4,6 +4,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { AgentProfile, Project, PullRequestRules, RepositorySettings, TaskRisk, Workflow, Workspace } from "@agent-fleet/shared";
 import { patternOf } from "./pr-metadata.ts";
 import { validateLinkPath } from "./worktree-prep.ts";
+import { antiStuckSchema } from "./state-store.ts";
 import { z } from "zod";
 
 export class TeamFileError extends Error {
@@ -95,6 +96,7 @@ const teamFileSchema = z.object({
             changeRequestFile: z.string().min(1).optional(),
           })
           .optional(),
+        antiStuck: antiStuckSchema.optional(),
       }),
     )
     .default([]),
@@ -199,6 +201,7 @@ export function resolveTeamFile(text: string, filePath: string, projects: readon
         mergeMethod: repository.mergeMethod,
         testAccounts: repository.testAccounts.map((account) => ({ who: account.who, loginEnv: account.login, passwordEnv: account.password })),
         ...(repository.pullRequestRules ? { pullRequestRules: pullRequestRulesOf(repository.pullRequestRules) } : {}),
+        ...(repository.antiStuck ? { antiStuck: repository.antiStuck } : {}),
       };
     } catch (error) {
       if (error instanceof Error) throw new TeamFileError(`Repository ${repository.name}: ${error.message}`);
@@ -253,6 +256,7 @@ export function serializeTeam(
       mergeMethod: repository.mergeMethod,
       ...((repository.testAccounts ?? []).length > 0 ? { testAccounts: (repository.testAccounts ?? []).map((account) => ({ who: account.who, login: account.loginEnv, password: account.passwordEnv })) } : {}),
       ...(repository.pullRequestRules ? { pullRequestRules: serializePullRequestRules(repository.pullRequestRules) } : {}),
+      ...(repository.antiStuck ? { antiStuck: repository.antiStuck } : {}),
     })),
     riskWorkflows: team.riskWorkflows,
   };

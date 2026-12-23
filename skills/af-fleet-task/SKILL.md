@@ -7,7 +7,8 @@ description: 'Hand work to the Agent Fleet agent team through its MCP server and
 
 Agent Fleet runs a team of Claude Code agents in the background: a supervisor, a planner, developers bound to repositories, and a reviewer. They work in git worktrees and, for repositories set to land by pull request, push a branch and open a PR against the repository's target branch. A person merges it. This skill writes good tasks for that team through the `agent-fleet` MCP tools:
 - `list_repositories`, `list_workflows`, `list_agents` (read);
-- `create_task` and `update_task` (write). A new task is checked by the supervisor at once and, when ready, waits in **Queued** to run in priority order. With `hold: true` it waits **On hold**, unchecked, until the user drags it to Queued in the app;
+- `check_task` (read-only): the intake a task would get, run on a draft, so you fix it with the user before handing it over.
+- `create_task` and `update_task` (write). A new task created with the `checked` of `check_task` is queued at once; any other new task is checked by the supervisor at once and, when ready, waits in **Queued** to run in priority order. With `hold: true` it waits **On hold**, unchecked, until the user drags it to Queued in the app;
 - `list_tasks`, `get_task`, `get_sweep_report` (follow);
 - `start_tasks` (start On hold tasks or resume Stopped ones, only when the user asks);
 - `delete_tasks` (delete tasks the user names, for example duplicates or finished ones; GitHub is not touched).
@@ -76,6 +77,20 @@ Name the task's type first. The type sets which "Done when" lines are required a
 | docs, skill, BRD | required content present; format valid | the repository's validator plus a content check | fail / pass |
 | spike (requirement still unclear) | the questions answered; a recommendation | a report; no code is merged | — |
 
+#### Proof templates
+
+Write each "Done when" line as `<behaviour> — Proof: <how> → <what it must show>`, and plan its command (for `check_task`) from the same template. Fill the angle brackets; keep the rest.
+
+| Type | Line template | Planned command |
+|---|---|---|
+| feature-api | `<who> calls <METHOD /path> with <case> and gets <status> with <field = value> — Proof: curl <METHOD /path> as <account> → status <n>, body has <field = value>` | a test or script in the repository (the developer writes it; name its file) that starts and stops the app itself, calls the endpoint and exits 1 unless status and field match |
+| feature-ui | `<who> on <screen>, <state>, sees <text or element> — Proof: screenshot of <screen> in <state>, plus a Playwright check → the page shows <text>` | the repository's Playwright test for that screen, asserting the text; `(kiểm tay)` only for how it looks |
+| llm-behavior | `asking <input> gives <expected answer or block> — Proof: eval <file or cases> on the real model, <n> runs → at least <threshold>` | the eval command with its threshold, exiting 1 below it |
+| bugfix | `<the steps of the report> no longer <wrong result>; it <right result> — Proof: script reproducing the report → prints <right result>` | that script, exiting 1 while the bug is there |
+| feature-cli | `running <command> <args> <does what> — Proof: run it with <flags> in a temp folder → prints <line>, leaves <file>` | a script that runs it non-interactively and checks the output and the files |
+| data | `<migration> applies and running it again changes nothing — Proof: run it twice on the test database → <query> returns <n>` | a script that runs it twice and checks the query |
+| refactor, maintenance | `<structural goal or CI step> — Proof: <command> → <its summary line>` | that command |
+
 "On today's code" is what each line's proof must show before the change. A proof of new behaviour that already passes on today's code measures nothing. A proof that errors (unknown flag, missing service, import error) is broken, not failing. Use a **spike** when the end state cannot yet be written as behaviour: its report becomes the next, real task, instead of a developer guessing the requirement while coding.
 
 ## 4. Write the task
@@ -92,6 +107,7 @@ The rules below for acceptance criteria (AC) and proof are the **default**. When
     - Each line names its proof and what that proof shows on today's code, for example "— proof: `scripts/check_journey_warmup.py` prints `8 candidates · PASS`; today it prints `0 candidates · FAIL`".
     - Every line's proof must be one the workspace context says agents can produce in that repository. A line whose proof needs a service, an account or a screen the context does not list, or lists as out of reach, is not a "Done when" line: put it under "Manual checks when merging", or ask the user to make the environment ready first.
     - Nothing that only a person or a real environment can check (a production database, a real phone, a live third-party service). Put that under **"Manual checks when merging"** in the description; it never goes into the goal. Model output is not one of these: follow the model-output rules under Goal.
+    - Agent Fleet checks every line at intake, before the task is handed over: it plans one command per line and runs it on the target branch, where it must fail. A line with no command that can check it stops the task at intake; if the person accepts checking it by hand on the pull request, end the line with `(kiểm tay)`. A command that already passes there also stops it: the line does not say what must change.
     - Each "Manual checks when merging" line becomes a box in the pull request, and the PR Reviewer Worker waits for those boxes before merging. List only checks that truly need a person or a real server; write `- none` when there are none.
   - The issue number (`#123`) or link, if there is one.
 - **Target branch** (`target_branch`): leave empty for the repository's default, set in `repositories` of gofind-method's `agent-fleet/team.json` (today: mvp `main`, also `dev`; gf-assistant-server `dev`; gofind-brd and gofind-method `main`). Set it only when the repository allows more than one and the user names one, for example `dev` for mvp. A branch the repository does not allow is refused.
@@ -189,7 +205,23 @@ Manual checks when merging:
 Rounds: 4
 ```
 
-## 5. Confirm, then create
+## 5. Check at intake, with the user, before handing over
+
+The user is here only now: after `create_task`, nobody can fix the task itself, and a problem found later ends as a draft pull request with a question. So do the supervisor's check yourself, here, and let Agent Fleet run its own:
+
+1. **Review each task as the supervisor would**, reading the workspace context and the repository where you can:
+   - every "Done when" line ends with `— Proof: <a request, a screen or a script, and what it must show>`, or with `(kiểm tay)` when the user will check it on the pull request;
+   - nothing the request asks for is left without a line;
+   - no line contradicts another, the goal or an acceptance command;
+   - nothing it assumes about the code is false (a field, a screen, an endpoint, a file it names exists);
+   - the work can be done on this machine (no production key or service missing from the context);
+   - no open decision that changes what the user gets (a format, an audience, which screen) is left unanswered.
+
+   Ask the user about every problem in one message, and fix the task with their answers.
+2. **Plan one proof command per "Done when" line**: run from the repository root, it checks that line and exits non-zero while the feature is missing (an existing test, a test or script the developer will write, with its file named, or a short inline `node -e`). It starts and stops any server it needs itself, and uses no `$(…)` and no redirect to a file, which Agent Fleet refuses to run. `null` for a `(kiểm tay)` line.
+3. **Call `check_task`** with the task and those `proofs`, and with `commit_title` in the repository's format. Agent Fleet checks the handover conditions and the services, and runs every proof on the target branch, where each must fail. It can take a few minutes; say so. Fix each gap with the user and call it again until `ready` is true. A proof marked `unwritten` is fine: its file is not there yet and the developer writes it. Read its file name once more, because a typo looks the same.
+
+## 6. Confirm, then create
 
 A created task is checked at once and runs as soon as a slot is free. That costs real agent runs and opens real pull requests, so show the plan first. Mark every task the user says is **not for now** (a later sprint, "chưa làm") with `hold: true`. A task that depends on a held task must be held too, or the daemon refuses it:
 
@@ -199,9 +231,9 @@ A created task is checked at once and runs as soon as a slot is free. That costs
 - **Interactive:** ask once to create them all, or to adjust. Create only after a yes.
 - **Running unattended:** create only if the caller explicitly asked you to. Otherwise return the table as a draft.
 
-Then call `create_task` once per task, in dependency order, passing earlier task ids in `depends_on`. For a grouped feature, create the parent first and pass its id as `parent` on every sub-task. Show the parent as its own row with its integration branch.
+Then call `create_task` once per task, in dependency order, passing earlier task ids in `depends_on`, and the `checked` that `check_task` returned for it: the task then skips the supervisor and is queued at once. If you changed the description after the check, check it again first. For a grouped feature, create the parent first and pass its id as `parent` on every sub-task. Show the parent as its own row with its integration branch.
 
-## 6. Report and follow
+## 7. Report and follow
 
 For each created task give: title, `taskId` (first 8 characters), workflow, and what happens next (the tool returns it).
 
@@ -215,6 +247,8 @@ When asked for status later, call `get_sweep_report` first. The daemon sweeps ev
 - pull requests open for more than 24 hours or with failing checks.
 
 Say when the sweep ran. If it ran long ago, or never since the daemon started, say so and rely on the task list. Then use `list_tasks` (optionally by stage), and `get_task` for detail.
+
+A task that ended early (its `stopKind` is set) has a `stop.md` in its task folder: what is met, what it spent, why, and the options. Read it before suggesting anything. Once running, a task is never stopped for a person: a stall or an exhausted budget opens a draft pull request with what is left (review that pull request); a blocker waits and retries every 15 minutes on its own. Only intake stops a task for the user (a service not ready, an acceptance command that cannot run), so make the environment and the proof right before creating the task. A stall usually means the goal or a criterion needs rewriting, not more rounds.
 
 Lead with what needs a person:
 - tasks waiting for approval, and tasks the sweep lists as waiting;

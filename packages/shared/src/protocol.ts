@@ -1,4 +1,4 @@
-import type { AgentProfile, IssueSource, Project, PullRequestReview, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
+import type { PlannedProof, AgentProfile, IssueSource, Project, PullRequestReview, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -12,6 +12,8 @@ export interface TaskDocument {
 }
 
 export interface TaskDocuments {
+  // One page with where the task stands, written by Agent Fleet from its state.
+  summary?: TaskDocument | null;
   plan: TaskDocument | null;
   review: TaskDocument | null;
   diagnosis: TaskDocument | null;
@@ -37,8 +39,31 @@ export interface TaskDraftParams {
   integrationBranch: string | null;
 }
 
+// What a task's author and Claude settled at intake, in the chat where the task was written, with
+// check_task: the task then skips the supervisor's own check when it is created.
+export interface TaskIntakeCheck {
+  commitTitle: string | null;
+  // The command planned to prove criterion n (index n - 1), or null for none.
+  proofs: (string | null)[];
+  checkedAt: string;
+}
+
 export interface CreateTaskParams extends TaskDraftParams {
   hold?: boolean;
+  checked?: TaskIntakeCheck | null;
+}
+
+export interface CheckTaskParams extends TaskDraftParams {
+  proofs: (string | null)[];
+}
+
+export interface TaskCheckResult {
+  // True when the task can be handed over: nothing below stops it at intake.
+  ready: boolean;
+  gaps: string[];
+  proofPlan: PlannedProof[];
+  needsIssue: boolean;
+  checkedAt: string;
 }
 
 export interface SkillSummary {
@@ -62,6 +87,7 @@ export interface DaemonMethods {
   pollIssueSource: { params: { projectId: string }; result: IssueSource };
   listTasks: { params: Record<string, never>; result: Task[] };
   createTask: { params: CreateTaskParams; result: Task };
+  checkTask: { params: CheckTaskParams; result: TaskCheckResult };
   updateTask: { params: { taskId: string; draft: Omit<TaskDraftParams, "homeProjectId"> }; result: Task };
   resubmitTask: { params: { taskId: string }; result: Task };
   startTasks: { params: { taskIds: string[] }; result: Task[] };
@@ -189,6 +215,7 @@ export const DAEMON_METHOD_NAMES = [
   "pollIssueSource",
   "listTasks",
   "createTask",
+  "checkTask",
   "updateTask",
   "resubmitTask",
   "startTasks",

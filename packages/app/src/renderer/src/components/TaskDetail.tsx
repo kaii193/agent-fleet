@@ -207,6 +207,27 @@ export function TaskDetail(props: TaskDetailProps) {
         </p>
       )}
       <TaskCriteria task={task} review={documents?.review?.content ?? null} images={documents?.images ?? {}} />
+      {task.budget && task.spent.rounds > 0 && (
+        <p className="muted" data-testid="task-budget">
+          <strong>Rounds:</strong> {task.spent.rounds}/{task.budget.rounds + task.spent.granted} · {task.spent.runs} agent runs · ${task.spent.costUsd.toFixed(2)}
+          {task.spent.rounds >= Math.ceil((task.budget.rounds + task.spent.granted) * 0.8) && <span className="failure"> · close to its budget</span>}
+        </p>
+      )}
+      {task.questions.some((question) => question.status === "open") && (
+        <div className="task-decisions" data-testid="task-questions">
+          <strong>Questions waiting for you:</strong>
+          <ul>
+            {task.questions
+              .filter((question) => question.status === "open")
+              .map((question) => (
+                <li key={question.id}>
+                  {question.question} <span className="muted">(the developer assumed: {question.assumed})</span>
+                </li>
+              ))}
+          </ul>
+          <span className="muted">Answer through Claude (answer_task); the task then goes on.</span>
+        </div>
+      )}
       {task.decisions.length > 0 && (
         <div className="task-decisions" data-testid="task-decisions">
           <strong>Decisions:</strong>

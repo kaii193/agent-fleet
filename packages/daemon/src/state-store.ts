@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, WorkerSettings, Workflow, Workspace } from "@agent-fleet/shared";
+import { DEFAULT_EXCLUSIVE_PATHS } from "@agent-fleet/shared";
 import { z } from "zod";
 
 export interface DaemonState {
@@ -54,6 +55,70 @@ const runSchema = z.object({
   goalFeedback: z.string().nullable().default(null),
   usageLimitResetAt: z.string().nullable().optional(),
   extraDirs: z.array(z.string()).default([]),
+  model: z.string().nullable().optional(),
+  resumeSessionId: z.string().nullable().optional(),
+  watchdog: z.object({ kind: z.enum(["repeating", "no-progress", "no-result", "oscillating", "run-cap", "task-hours", "silent"]), detail: z.string() }).nullable().optional(),
+  pid: z.number().int().nullable().optional(),
+  spawnedAt: z.string().nullable().optional(),
+  modelUsed: z.string().nullable().optional(),
+  sleptMs: z.number().optional(),
+});
+
+const reviewVerdictSchema = z.enum(["blocking", "clear"]);
+
+const ledgerRoundSchema = z.object({
+  round: z.number(),
+  at: z.string(),
+  diffHash: z.record(z.string(), z.string()).default({}),
+  files: z.record(z.string(), z.array(z.string())).default({}),
+  failures: z.array(z.string()).default([]),
+  passing: z.array(z.string()).default([]),
+  met: z.array(z.string()).default([]),
+  notMet: z.array(z.string()).default([]),
+  verdict: reviewVerdictSchema.nullable().default(null),
+  snapshots: z.record(z.string(), z.string()).default({}),
+  hasHandoff: z.boolean().default(false),
+  judgement: z.string().default(""),
+  stuckRun: z.string().nullable().optional(),
+  tried: z.array(z.string()).optional(),
+});
+
+const taskQuestionSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  assumed: z.string(),
+  impact: z.enum(["low", "high"]),
+  status: z.enum(["assumed", "open", "answered"]),
+  answer: z.string().nullable().default(null),
+  round: z.number().default(0),
+});
+
+const taskBudgetSchema = z.object({ rounds: z.number().int().min(1).max(100), hours: z.number().positive().max(168), costUsd: z.number().positive().nullable().default(null) });
+
+export const antiStuckSchema = z.object({
+  policy: z.enum(["enforce", "shadow"]).default("enforce"),
+  budget: taskBudgetSchema.default({ rounds: 8, hours: 6, costUsd: null }),
+  readyChecks: z.array(z.object({ command: z.string().min(1), start: z.string().min(1).nullable().default(null), waitSeconds: z.number().int().min(1).max(600).default(60) })).default([]),
+  escalationModel: z.string().min(1).nullable().default(null),
+  exclusivePaths: z.array(z.string().min(1)).default([...DEFAULT_EXCLUSIVE_PATHS]),
+  installCommand: z.string().min(1).nullable().default(null),
+  resumeSessions: z.boolean().default(false),
+  probeAcceptance: z.boolean().default(true),
+  watchdog: z
+    .object({
+      repeatLimit: z.number().int().min(2).max(100).default(5),
+      noProgressMinutes: z.number().int().min(0).max(24 * 60).default(30),
+      noResultMinutes: z.number().int().min(0).max(24 * 60).default(45),
+      activeMinutes: z.number().int().min(0).max(24 * 60).default(90),
+      maxTurns: z.number().int().min(1).nullable().default(null),
+    })
+    .default({ repeatLimit: 5, noProgressMinutes: 30, noResultMinutes: 45, activeMinutes: 90, maxTurns: null }),
+  handoverGate: z.boolean().default(true),
+  rerunAcceptance: z.boolean().default(true),
+  requireProofFiles: z.boolean().default(true),
+  protectedPaths: z.array(z.string().min(1).max(200)).max(50).default([]),
+  codeReview: z.boolean().default(true),
+  codeReviewModel: z.string().min(1).nullable().default(null),
 });
 
 const workspaceSchema = z.object({
@@ -129,6 +194,8 @@ const taskSchema = z.object({
         note: z.string().nullable(),
         openedAt: z.string().nullable().default(null),
         settledAt: z.string().nullable().default(null),
+        agentHead: z.string().nullable().optional(),
+        changedByPerson: z.boolean().nullable().optional(),
       }),
     )
     .default([]),
@@ -150,16 +217,42 @@ const taskSchema = z.object({
   needsPerson: z.string().nullable().default(null),
   criteria: z.array(z.string()).default([]),
   personTodos: z.array(z.string()).default([]),
+  proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string(), files: z.array(z.string()).optional() })).optional(),
+  suspectChanges: z.array(z.string()).optional(),
+  reopenedAt: z.string().nullable().optional(),
+  proofPlan: z.array(z.object({ criterion: z.string(), command: z.string().nullable(), status: z.enum(["fails", "passes", "cannot-run", "none", "manual", "unwritten", "broken"]), detail: z.string() })).optional(),
+  specEscape: z.object({ at: z.string(), reason: z.string() }).nullable().optional(),
+  qcCarried: z.array(z.string()).optional(),
+  qcFinalPass: z.boolean().optional(),
+  codeReviewRunId: z.string().nullable().optional(),
+  codeReviewed: z.boolean().optional(),
+  codeReviewBlocks: z.number().int().optional(),
+  missingReports: z.object({ codeReview: z.number().int(), qc: z.number().int() }).optional(),
+  isCodeUnreviewed: z.boolean().optional(),
+  preChecked: z.object({ commitTitle: z.string().nullable(), proofs: z.array(z.string().nullable()), checkedAt: z.string() }).nullable().optional(),
   isChecking: z.boolean().default(false),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),
-  verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number() }).nullable().default(null),
+  verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number(), fingerprints: z.array(z.string()).optional(), passing: z.array(z.string()).optional() }).nullable().default(null),
   decisions: z.array(z.object({ by: z.enum(["person", "rescue-worker", "evaluator", "planner"]), note: z.string(), reason: z.string().nullable().default(null), at: z.string() })).default([]),
   failureReason: z.string().nullable(),
   isRetryable: z.boolean().default(false),
   retryCount: z.number().int().min(0).default(0),
   isChecked: z.boolean().default(false),
   isHeld: z.boolean().default(false),
+  spent: z.object({ rounds: z.number(), runs: z.number(), costUsd: z.number(), activeMs: z.number(), granted: z.number() }).default({ rounds: 0, runs: 0, costUsd: 0, activeMs: 0, granted: 0 }),
+  budget: taskBudgetSchema.nullable().default(null),
+  ledger: z.array(ledgerRoundSchema).default([]),
+  diagnosesUsed: z.number().int().min(0).default(0),
+  ladderStep: z.number().int().min(0).default(0),
+  nextAttemptAt: z.string().nullable().optional(),
+  stopKind: z.enum(["budget", "stalled", "oscillating", "blocked", "environment", "permission", "question", "probe", "not-ready"]).nullable().default(null),
+  questions: z.array(taskQuestionSchema).default([]),
+  claims: z.array(z.string()).default([]),
+  roundNote: z.string().nullable().default(null),
+  todayCheck: z.string().nullable().default(null),
+  pendingSnapshots: z.record(z.string(), z.string()).default({}),
+  installedWorktrees: z.array(z.string()).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -196,6 +289,7 @@ const stateSchema = z.object({
             changeRequestFile: z.string().nullable().default(null),
           })
           .optional(),
+        antiStuck: antiStuckSchema.optional(),
       }),
     )
     .default([]),

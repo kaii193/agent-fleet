@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 
 const TASKKILL_PROCESS_NOT_FOUND_EXIT_CODE = 128;
 
@@ -33,4 +34,41 @@ export async function killProcessTree(pid: number): Promise<void> {
     return;
   }
   killPosixProcess(pid);
+}
+
+function run(executable: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve) => {
+    execFile(executable, args, { windowsHide: true, timeout: 15_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim()));
+  });
+}
+
+async function linuxStartedAt(pid: number): Promise<Date | null> {
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const startTicks = Number(fields[19]);
+    const bootSeconds = Number(/^btime (\d+)$/m.exec(await readFile("/proc/stat", "utf8"))?.[1]);
+    if (!Number.isFinite(startTicks) || !Number.isFinite(bootSeconds)) return null;
+    const ticksPerSecond = Number(await run("getconf", ["CLK_TCK"])) || 100;
+    return new Date((bootSeconds + startTicks / ticksPerSecond) * 1000);
+  } catch {
+    return null;
+  }
+}
+
+// When the process with this number was started, or null when no such process is running. Used to
+// tell an agent a crashed daemon left running from a later process that reuses its number.
+export async function processStartedAt(pid: number): Promise<Date | null> {
+  if (process.platform === "win32") {
+    const output = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`]);
+    const parsed = Date.parse(output);
+    return output && Number.isFinite(parsed) ? new Date(parsed) : null;
+  }
+  if (process.platform === "linux") {
+    const fromProc = await linuxStartedAt(pid);
+    if (fromProc) return fromProc;
+  }
+  const output = await run("ps", ["-o", "lstart=", "-p", String(pid)]);
+  const parsed = Date.parse(output);
+  return output && Number.isFinite(parsed) ? new Date(parsed) : null;
 }

@@ -11,6 +11,7 @@ import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
 import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
 import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
 import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const WORK = join(tmpdir(), "agent-fleet-recovery-check");
@@ -167,7 +168,7 @@ const orchestrator = await RunOrchestrator.create({
   store: {
     load: async () => ({
       workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
-      repositorySettings: [{ projectId: "p1", linkPaths: [".env"], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash" }],
+      repositorySettings: [{ projectId: "p1", linkPaths: [".env"], reviewRounds: 1, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false } }],
     }),
     save: async () => undefined,
   },
@@ -250,7 +251,7 @@ check("a merge conflict into the feature branch is diagnosed and resolved", Bool
 const shared = git(REPO, "show", "origin/feat/conflicting:shared.txt");
 check("the feature branch keeps both sides of the conflict", shared.includes("one") && shared.includes("two"), JSON.stringify(shared));
 const permissionTask = byId(permission.id);
-check("a missing permission names the command and gets exactly one more automatic try", permissionTask.stage === "failed" && permissionTask.isRetryable && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Retried once more in 15 minutes"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
+check("a missing permission names the command, and the running task waits and is tried again on its own instead of stopping for a person", permissionTask.stage === "failed" && permissionTask.isRetryable && permissionTask.stopKind === "permission" && permissionTask.failureKind === "permission" && (permissionTask.failureReason ?? "").includes("Needed: allow the command `make migrate`") && (permissionTask.failureReason ?? "").includes("Tried again on its own every 15 minutes"), JSON.stringify(permissionTask.failureReason?.slice(0, 200)));
 check("no task was moved to On hold by the system", orchestrator.listTasks().every((task) => task.stage !== "on-hold" || task.isHeld === false), orchestrator.listTasks().filter((task) => task.stage === "on-hold").map((task) => task.title).join(", "));
 check("the feature still ends in one pull request", byId(feature.id).stage === "done" && byId(feature.id).landings[0]?.state === "open");
 const summaryDeadline = Date.now() + 10_000;

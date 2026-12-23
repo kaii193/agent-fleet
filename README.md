@@ -124,6 +124,46 @@ Agent dev chỉ chạy được các lệnh trong `allowedCommands` của nó. *
 | gofind-method | `method-dev` | `node tools/validate-skills.js` |
 | gofind-brd | `brd-writer` | (không có, goal phải kiểm được bằng cách đọc file) |
 
+### Chống kẹt: task xong, hoặc dừng sớm kèm báo cáo
+
+![Chống kẹt: cổng giao việc chặn task chưa đủ điều kiện; qua cổng, mỗi vòng developer làm dưới mắt watchdog, Agent Fleet tự kiểm, ghi sổ và chấm; có tiến triển thì vòng sau, không tiến triển thì thu hẹp và đổi model, đoán mò thì về bản tốt nhất và chẩn đoán trước; kết cục là PR xong, PR nháp, tự chờ rồi thử lại, hoặc dừng ở cổng](docs/images/anti-stuck.svg)
+
+Thiết kế ở `docs/design/phase-3-finish-or-stop.md`. Mỗi vòng (làm + kiểm), daemon tự ghi lại từ bên ngoài: code có đổi không, tiêu chí nào đạt, lỗi nào lặp lại. Developer vẫn được chạy mọi lệnh trong worktree của nó.
+
+**Nguyên tắc: chỉ dừng trước khi giao, đã chạy thì không dừng chờ người.** Task bị dừng chờ bạn chỉ ở bước nhận (cổng giao việc). Task chỉ qua cổng khi:
+
+- có ít nhất một tiêu chí dưới "Done when:" (hoặc có goal);
+- lệnh nghiệm thu chạy được trên nhánh đích, service sẵn sàng (`readyChecks`);
+- repo merge bằng PR, để khi hết ngân sách phần đã làm thành PR nháp thay vì chờ bạn;
+- Task Rescue Worker đang bật ở chế độ merge;
+- developer của repo được phép chạy các lệnh nghiệm thu.
+
+Thiếu điều nào thì task dừng ở cổng, `stop.md` ghi rõ thiếu gì; sửa xong bấm Start là task qua cổng lại. Repo chấp nhận việc task chờ người sau khi giao (ví dụ repo merge thẳng không qua PR) thì đặt `antiStuck.handoverGate: false`. Khi đã chạy:
+
+- **Ngân sách cả task**: mặc định 8 vòng, 6 giờ. Retry, chẩn đoán hay rescue đều không reset bộ đếm. Hết ngân sách thì phần đã làm được mở thành **PR nháp**, kèm ô "Task chưa xong" ghi rõ còn thiếu gì. Repo không dùng PR thì task dừng chờ bạn; bấm Start là được thêm 4 vòng.
+- **Phát hiện kẹt**: vòng chỉ tính là tiến triển khi có tiêu chí mới đạt hoặc gặp lỗi mới. Vòng đầu không tiến triển: vòng sau chỉ làm một tiêu chí. Vòng thứ hai: đổi model (nếu đặt `escalationModel`). Rồi chẩn đoán một lần, rồi mở PR nháp. Code quay về trạng thái cũ cũng vậy.
+- **Bị chặn khi đang chạy** (developer báo `Goal: blocked — …`, service chết, lệnh bị từ chối): task tạm chờ và tự thử lại mỗi 15 phút, tối đa 8 lần, rồi mới chờ bạn. Lỗi tạm thời (`ECONNREFUSED`, 429) thì chạy lại ngay trong vòng.
+- **Agent kẹt ngay trong lượt chạy** (watchdog): cùng một lệnh lỗi giống nhau 5 lần, 30 phút làm mà code không đổi, quá 90 phút một lượt, hoặc im 20 phút thì lượt đó bị kết thúc. Task không dừng: vòng đó tính là không tiến triển, vòng sau mở phiên mới và được báo phiên trước kẹt ở đâu. Thời gian chờ lệnh chạy nền không bị tính. Cấu hình ở `antiStuck.watchdog`.
+- **Sửa code liên tục mà không tiến gần hơn**: sau khi một test fail, 45 phút sửa mà không check nào tốt lên (không lệnh nào từ fail thành pass, số test fail không giảm, lỗi build không chuyển thành lỗi test) thì lượt bị cắt, dù file vẫn đổi. Code quay lại bản cũ hai lần cũng vậy. Giữa các vòng, hai vòng liền chỉ ra lỗi mới mà không đạt thêm tiêu chí cũng tính là không tiến triển. Khi đó: code về bản tốt nhất, chẩn đoán chạy trước (chỉ đọc, tìm nguyên nhân gốc), vòng sau đọc danh sách "đã thử, không được" mà daemon tự rút từ log. Chẩn đoán ra lỗi đề bài thì mở PR nháp kèm câu hỏi; lỗi môi trường thì chờ rồi thử lại. Task đạt một phần thì phần đạt thành PR nháp, phần còn lại thành task mới đang giữ.
+- **Không phụ thuộc sweep**: một bộ canh chạy mỗi phút, tự kết thúc lượt kẹt và tự thử lại task đến hạn, kể cả khi tắt sweep. Daemon khởi động lại thì agent mà daemon cũ bỏ lại bị kết thúc trước, nên không có hai agent cùng sửa một worktree.
+- **Câu hỏi** (`Question: … — assumed: … — impact: low|high`) không bao giờ làm task dừng: developer đi theo giả định, PR liệt kê trong "Assumptions to confirm"; câu `high` thành một ô bạn phải tích trước khi merge.
+- **Giữ ngữ cảnh giữa các vòng**: `rounds.md` (sự thật daemon ghi) và `handoff.md` (ghi chú bàn giao của developer) trong thư mục task. Verifier không đọc hai file này.
+- **Giữ bản tốt nhất**: gate từng pass nay fail thì code được đưa về vòng tốt nhất trước đó.
+- **Trước khi chạy**: lệnh nghiệm thu được chạy thử trên nhánh đích; không chạy được thì task dừng ngay, đã pass sẵn thì chỉ ghi chú cho developer và verifier.
+- **Tránh giẫm nhau**: hai task cùng sửa `openapi.yaml`, `ERD.md` hay migration thì task sau chờ task trước xong.
+
+**Thế nào là xong.** Task chỉ được báo xong khi: QC ghi Đạt cho từng tiêu chí kèm một lệnh, và Agent Fleet tự chạy lại lệnh đó thấy pass (không lệnh hoặc không chạy lại được thì PR có ô "Kiểm tay" cho bạn); lệnh nghiệm thu do chính Agent Fleet chạy (script đo khai báo trong `antiStuck.protectedPaths` mà developer sửa sẽ bị đặt lại như trên nhánh đích; file khác mà lệnh nghiệm thu nhắc tới thì giữ nguyên và thành ô để bạn xem); gate không hỏng; test, CI hay fixture có sẵn bị sửa, hoặc thêm mock/fake, thì PR có ô để bạn xem; và ở cổng, yêu cầu có phần nào không tiêu chí nào phủ thì task dừng ở cổng. Chỉ task chứng minh đủ mới được tự merge. Sau khi merge, báo cáo sweep đếm trong 7 ngày: PR merge nguyên như Agent Fleet để lại, PR bạn phải thêm commit, task bị mở lại.
+
+**Cổng nằm ngay trong chat giao việc.** Khi bạn giao việc qua Claude, Claude soát đề bài cùng bạn (mỗi tiêu chí phải kèm `— Proof: …` hoặc `(kiểm tay)`), lên lệnh chứng minh, rồi gọi `check_task`: Agent Fleet chạy phần kiểm của nó trên bản nháp, chưa tạo gì. Có thiếu sót thì Claude hỏi bạn ngay trong chat; sạch rồi mới `create_task`, và task vào hàng đợi luôn, không chờ supervisor. Nghiệm thu: QC chạy Proof của từng tiêu chí, lưu nguyên đầu ra thật thành tệp trong thư mục `qc/` của task và chấm trên tệp đó; tiêu chí QC ghi Đạt mà không có tệp thì tính là chưa đạt.
+
+**Bớt lãng phí, thêm review code.** Vòng nào gate hay lệnh nghiệm thu fail thì bỏ qua QC, đưa lỗi thẳng cho developer. QC chỉ kiểm lại tiêu chí chưa đạt hoặc có lệnh chứng minh chạy lại không còn pass, rồi kiểm đủ một lần cuối trước khi xong. Lệnh trùng trong một vòng chỉ chạy một lần. QC đạt hết thì có một lượt review code (nên dùng model khác developer, `antiStuck.codeReviewModel`) trước khi mở PR. Mỗi task có trang **Tóm tắt** trong app: đang ở đâu, đã dùng bao nhiêu, từng tiêu chí, còn việc gì cho bạn.
+
+**Lỗi đề bài sửa ở cổng.** Người chỉ có mặt lúc giao việc, nên lỗi đề bài phải bị bắt trước khi giao. Ở cổng, supervisor đọc repo và soát đề bài: tiêu chí không kiểm được, tiêu chí mâu thuẫn nhau hoặc với lệnh nghiệm thu, đề bài giả định sai về code, việc máy này không làm được, quyết định lớn chưa ai trả lời. Mỗi tiêu chí được lên sẵn một lệnh chứng minh và chạy thử trên nhánh đích: lệnh phải chạy được và fail (vì tính năng chưa có). Tiêu chí không có lệnh, hoặc lệnh pass sẵn, thì task dừng ở cổng, trừ khi bạn thêm `(kiểm tay)` ở cuối dòng. Mọi câu hỏi gom trong một `stop.md`; bạn trả lời hoặc sửa task là nó tự qua cổng lại. Lỗi đề bài nào vẫn lọt qua cổng được báo cáo sweep đếm, để siết cổng.
+
+Đo lời hứa "đã giao thì không dừng": `node scripts/handover-report.ts` liệt kê task đang chờ người sau khi giao, theo lý do; lý do ngoài danh sách cho phép làm lệnh trả về lỗi. Để PR nháp không bị merge khi còn việc dở, chép `templates/github/agent-fleet-person-todos.yml` vào `.github/workflows/` của repo và đặt check "Agent Fleet: việc cần người" là bắt buộc trong branch protection.
+
+Khi kết thúc sớm, task có `stop.md`: tiêu chí đạt/chưa, đã tiêu bao nhiêu, vì sao dừng, bạn làm gì tiếp. Cấu hình theo từng repo trong `team.json`, mục `antiStuck` (xem ví dụ trong design doc). `"policy": "shadow"` chỉ ghi lại "lẽ ra làm gì" vào `anti-stuck-shadow.md` mà không dừng thật.
+
 ### Sweep: đợt quét mỗi 5 phút
 
 Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn tiền:

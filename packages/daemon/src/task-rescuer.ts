@@ -140,7 +140,9 @@ export class TaskRescuer {
   }
 
   private isStoppedOnItsOwn(task: Task): boolean {
-    if (task.stage !== "failed" || task.steps.length === 0 || task.isStoppedByPerson) return false;
+    // A task stopped early for a person, or waiting to be tried again on its own (blocked,
+    // environment, permission), is left alone; the rescuer may still take any other stop.
+    if (task.stage !== "failed" || task.steps.length === 0 || task.isStoppedByPerson || (task.stopKind !== null && (task.needsPerson !== null || task.isRetryable))) return false;
     if (this.rescues[task.id]?.handledStopAt === task.updatedAt) return false;
     return this.host.now().getTime() - Date.parse(task.updatedAt) >= SETTLE_MS;
   }

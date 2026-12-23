@@ -1,9 +1,11 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
   CreateTaskParams,
+  CheckTaskParams,
+  TaskCheckResult,
   StorageClearResult,
   StorageTarget,
   StorageUsage,
@@ -35,6 +37,7 @@ import type {
   WorkspaceContext,
   WorktreeDeletionResult,
 } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK, type AntiStuckSettings } from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
 import { describeRunActivity, describeRunEnd } from "./run-activity.ts";
@@ -46,19 +49,24 @@ import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
 import { TaskRescuer, type RescueWriter, type TaskRescuerHost } from "./task-rescuer.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
-import { TaskCoordinator, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
+import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
 import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { describeComparisons, describeResult, isCheckCommand, isFailure, runChecks, UTF8_ENV, type CheckComparison } from "./check-compare.ts";
+import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
+import { checkName, fingerprintFailure, matchingPaths } from "./progress.ts";
+import { probeOutcomeOf } from "./handover-gate.ts";
+import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
+import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
+import { killProcessTree, processStartedAt } from "./process-tree.ts";
 import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
-import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport } from "./task-sweep.ts";
+import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
 import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
@@ -113,6 +121,17 @@ export interface OrchestratorDependencies {
   now: () => Date;
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
+  // How long to wait before re-running a check that failed for a passing reason, and how often to
+  // poll a service a "Ready when" start command is bringing up (phase 3).
+  checkRetryDelaysMs?: readonly number[];
+  readyPollMs?: number;
+  // How often the guard looks at running developers (watchdog, silent runs) and at tasks waiting to
+  // be tried again. It runs whether or not the sweep is on. 0 turns it off (tests drive it).
+  guardIntervalMs?: number;
+  // Restart safety: when the agent process a run recorded was started, to tell it from a process
+  // that only reuses its number; and how to end it.
+  processStartedAt?: (pid: number) => Promise<Date | null>;
+  killProcessTree?: (pid: number) => Promise<void>;
   writeFixTask?: FixTaskWriter;
   rescueTask?: RescueWriter;
   pullRequests?: PullRequestReviewSettings;
@@ -139,6 +158,9 @@ interface ActiveRun {
   stopReason: string | null;
   usageLimitResetAt: Date | null;
   isGoalRepeated?: boolean;
+  watchdog?: RunWatchdog | null;
+  watchdogTrip?: WatchdogTrip | null;
+  watchdogNoted?: Set<string>;
 }
 
 const MAX_QUIET_WAIT_MS = 60 * 60_000;
@@ -162,6 +184,16 @@ const SHORT_ID_LENGTH = 8;
 const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
+const DEFAULT_GUARD_INTERVAL_MS = 60_000;
+const SLEEP_GAP_BEATS = 4;
+const SLEEP_GAP_MIN_MS = 3 * 60_000;
+const SNAPSHOT_PRUNE_INTERVAL_MS = 60 * 60_000;
+// Another data folder may use the same repository: snapshots of a task this daemon does not know are
+// left alone until they are old.
+const UNKNOWN_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60_000;
+// A process started this close to when the run spawned its agent is that agent; a process whose
+// start cannot be read is never ended.
+const ORPHAN_START_TOLERANCE_MS = 10_000;
 const STOP_SETTLE_ATTEMPTS = 20;
 const STOP_SETTLE_INTERVAL_MS = 250;
 
@@ -176,6 +208,8 @@ const MAX_CONCURRENT_RUNS = 16;
 const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
 const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
 const DEFAULT_REVIEW_ROUNDS = 20;
+const DEFAULT_CHECK_RETRY_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
+const DEFAULT_READY_POLL_MS = 3000;
 const DEFAULT_TARGET_BRANCH = "main";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
 const TEAM_FILE_POLL_MS = 2000;
@@ -282,6 +316,11 @@ export class RunOrchestrator {
   private readonly projects: Project[];
   private readonly runs: Map<string, Run>;
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly guardStops: SweepStoppedRun[] = [];
+  private readonly guardRetries: SweepTaskNote[] = [];
+  private guardInFlight: Promise<void> | null = null;
+  private lastBeatAt = 0;
+  private lastPruneAt = 0;
   private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
@@ -602,6 +641,8 @@ export class RunOrchestrator {
         : {}),
     };
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
+    orchestrator.lastBeatAt = deps.now().getTime();
+    await orchestrator.endOrphanedAgents();
     await orchestrator.markActiveRunsInterrupted();
     orchestrator.taskCoordinator.markInterruptedTasks();
     await orchestrator.persist();
@@ -612,6 +653,8 @@ export class RunOrchestrator {
     if (deps.sweep.intervalMinutes > 0) {
       setInterval(() => orchestrator.runSweep().catch((error: unknown) => deps.reportError("The sweep failed", error)), deps.sweep.intervalMinutes * MS_PER_MINUTE).unref();
     }
+    const guardIntervalMs = deps.guardIntervalMs ?? DEFAULT_GUARD_INTERVAL_MS;
+    if (guardIntervalMs > 0) setInterval(() => orchestrator.runGuard().catch((error: unknown) => deps.reportError("The guard failed", error)), guardIntervalMs).unref();
     orchestrator.pumpTasks();
     if (orchestrator.pullRequestReviewer) {
       await orchestrator.pullRequestReviewer.load();
@@ -780,6 +823,13 @@ export class RunOrchestrator {
     }
   }
 
+  async checkTask(input: CheckTaskParams): Promise<TaskCheckResult> {
+    if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
+    this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
+    const { proofs, ...draft } = input;
+    return this.taskCoordinator.checkDraft(draft, proofs);
+  }
+
   async createTask(input: CreateTaskParams): Promise<Task> {
     if (input.mode.kind === "workflow") this.team.requireWorkflow(input.mode.workflowId);
     this.assertTargetBranchAllowed(input.homeProjectId, input.targetBranch);
@@ -910,6 +960,17 @@ export class RunOrchestrator {
     return wanted && allowed.includes(wanted) ? wanted : (allowed[0] ?? DEFAULT_TARGET_BRANCH);
   }
 
+  // A heuristic: rules whose pull request body must mention an issue ("#123", "Closes", "issue").
+  private requiresIssue(projectId: string): boolean {
+    const pattern = this.repositorySettings.get(projectId)?.pullRequestRules?.bodyPattern ?? "";
+    return /#|issue|closes|fixes|resolves/i.test(pattern);
+  }
+
+  private rescuerActsOn(projectId: string): boolean {
+    const settings = this.workerSettings.get(TASK_RESCUER_ID);
+    return Boolean(this.taskRescuer && settings?.isEnabled && settings.mode === "merge" && (settings.projectIds.length === 0 || settings.projectIds.includes(projectId)));
+  }
+
   private landsByPullRequest(projectId: string): boolean {
     const landing = this.repositorySettings.get(projectId)?.landing ?? "local";
     return landing !== "local";
@@ -968,30 +1029,63 @@ export class RunOrchestrator {
     }
   }
 
+  private async runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]> {
+    const task = this.findTask(taskId);
+    const run = task?.devRunIds.map((runId) => this.requireRun(runId)).find((candidate) => candidate.projectId === task.homeProjectId);
+    if (!run?.worktreePath || commands.length === 0) return [];
+    return this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
+  }
+
+  // Measuring scripts a repository declared (antiStuck.protectedPaths) that the developer changed are
+  // put back before the checks run. Nothing else is: a file a command merely names may be the
+  // product itself, or a test the task has to extend.
+  private async restoreProtected(run: Run): Promise<string[]> {
+    const { policy, protectedPaths } = this.antiStuckOf(run.projectId);
+    const worktree = run.worktreePath;
+    const base = run.baseCommit;
+    if (policy !== "enforce" || !worktree || !base || protectedPaths.length === 0) return [];
+    const changed = (await runGit(["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--diff-filter=MD", base], worktree)).split("\n").map((line) => line.trim()).filter(Boolean);
+    const restored = matchingPaths(changed, protectedPaths);
+    if (restored.length > 0) await runGit(["checkout", base, "--", ...restored], worktree);
+    return restored;
+  }
+
   private async verifyTask(taskId: string): Promise<VerificationOutcome> {
     const task = this.findTask(taskId);
     if (!task) return { ran: false, passed: true, report: "", failures: [] };
     const sections: string[] = [];
     const failures: string[] = [];
+    const fingerprints: string[] = [];
+    const passing: string[] = [];
+    let blocking: VerificationOutcome["blocking"] = null;
     for (const runId of task.devRunIds) {
       const run = this.requireRun(runId);
-      const commands = this.gatesOf(run.projectId);
+      const acceptance = run.projectId === task.homeProjectId && this.antiStuckOf(run.projectId).rerunAcceptance ? task.acceptance : [];
+      const commands = [...new Set([...this.gatesOf(run.projectId), ...acceptance])];
       if (!run.worktreePath || commands.length === 0) continue;
       const project = this.requireProject(run.projectId);
-      const results = await runChecks(commands, run.worktreePath);
+      const restored = await this.restoreProtected(run);
+      if (restored.length > 0) sections.push(`## ${project.name}: measuring scripts put back\n\nThe developer changed ${restored.map((file) => `\`${file}\``).join(", ")}, which this repository protects (antiStuck.protectedPaths), so Agent Fleet put them back as they are on the target branch before running the commands.`);
+      const results = await this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
       const gates = new Set(this.gatesOf(run.projectId));
       const failingGates = results.filter((result) => gates.has(result.command) && isFailure(result)).map((result) => result.command);
       const failingAtBase = await this.gatesFailingAtBase(project, run.baseCommit, failingGates);
       const lines = results.map((result) => {
-        if (!isFailure(result)) return describeResult(result);
+        if (!isFailure(result)) {
+          passing.push(checkName(project.name, result.command));
+          return describeResult(result);
+        }
         if (failingAtBase.has(result.command)) return `${describeResult(result)}\n\nThis gate fails the same way at the base commit, without the task's changes, so it is an existing failure and does not count against this task.`;
         failures.push(`${project.name}: \`${result.command}\``);
+        fingerprints.push(fingerprintFailure(checkName(project.name, result.command), result.tail));
+        const kind = classifyCheckFailure(result);
+        if (!blocking && (kind === "environment" || kind === "permission")) blocking = { kind, detail: `${project.name}: \`${result.command}\` — ${firstMatchingLine(result)}` };
         return describeResult(result);
       });
       sections.push([`## ${project.name}`, "", ...lines].join("\n"));
     }
     if (sections.length === 0) return { ran: false, passed: true, report: "", failures: [] };
-    return { ran: true, passed: failures.length === 0, report: sections.join("\n\n"), failures };
+    return { ran: true, passed: failures.length === 0, report: sections.join("\n\n"), failures, fingerprints, passing, blocking };
   }
 
   private async prepareConflictResolution(taskId: string): Promise<string[]> {
@@ -1053,23 +1147,24 @@ export class RunOrchestrator {
       if (problems.length > 0) throw new PullRequestRulesError(`The pull request would fail ${project.name}'s pull request checks, so it was not pushed: ${problems.join("; ")}`);
     }
     await this.deps.landingGit.pushBranch(run.worktreePath, request.branch);
+    const agentHead = await runGit(["rev-parse", "HEAD"], run.worktreePath).then((output) => output.trim(), () => null);
     if (integrationBranch) {
       await this.deps.landingGit.mergeIntoBranch(run.worktreePath, integrationBranch, `Merge ${request.branch}: ${request.title}`);
       return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
     }
     const base = this.targetBranchFor(project.id, run.taskId);
-    const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile });
-    const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed;
+    const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile, draft: request.isDraft === true });
+    const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
       const note = settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
-      return { prUrl, autoMerge: false, state: "open", note };
+      return { agentHead, prUrl, autoMerge: false, state: "open", note };
     }
     try {
       await this.deps.landingGit.enableAutoMerge(project.repoPath, prUrl, settings.mergeMethod);
-      return { prUrl, autoMerge: true, state: "open", note: "Merges by itself once CI passes" };
+      return { agentHead, prUrl, autoMerge: true, state: "open", note: "Merges by itself once CI passes" };
     } catch (error) {
       if (!(error instanceof LandingError)) throw error;
-      return { prUrl, autoMerge: false, state: "open", note: `Auto-merge could not be turned on: ${error.message}` };
+      return { agentHead, prUrl, autoMerge: false, state: "open", note: `Auto-merge could not be turned on: ${error.message}` };
     }
   }
 
@@ -1148,6 +1243,11 @@ export class RunOrchestrator {
       maxReviewRounds: (projectId) => this.repositorySettings.get(projectId)?.reviewRounds ?? DEFAULT_REVIEW_ROUNDS,
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
+      rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
+      requiresIssue: (projectId) => this.requiresIssue(projectId),
+      probeOnTarget: (projectId, targetBranch, acceptance, extraCommands) => this.probeOnTarget(projectId, targetBranch, acceptance, extraCommands),
+      runEventsOf: (runId) => this.deps.runLog.read(runId),
+      runInHomeWorktree: (taskId, commands) => this.runInHomeWorktree(taskId, commands),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId) => this.verifyTask(taskId),
@@ -1158,6 +1258,7 @@ export class RunOrchestrator {
       maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
+      pullRequestHead: (projectId, prUrl) => this.deps.landingGit.pullRequestHead?.(this.requireProject(projectId).repoPath, prUrl) ?? Promise.resolve(null),
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
@@ -1172,9 +1273,117 @@ export class RunOrchestrator {
       notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
       reportError: (message, error) => this.deps.reportError(message, error),
       summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
+      antiStuckOf: (projectId) => this.antiStuckOf(projectId),
+      checkEnvironment: (projectId) => this.checkEnvironment(projectId),
+      snapshotRun: async (runId, ref, message) => {
+        const path = this.requireRun(runId).worktreePath;
+        return path && existsSync(path) ? snapshotWorktree(path, ref, message) : null;
+      },
+      restoreRun: async (runId, commit) => {
+        const path = this.requireRun(runId).worktreePath;
+        return path && existsSync(path) ? restoreSnapshot(path, commit) : [];
+      },
+      installInWorktree: (runId, command) => this.installInWorktree(runId, command),
+      probeAcceptance: (taskId, extraCommands) => this.probeAcceptance(taskId, extraCommands ?? []),
       now: () => this.deps.now(),
       createId: () => this.deps.createId(),
     };
+  }
+
+  private antiStuckOf(projectId: string): AntiStuckSettings {
+    return { ...DEFAULT_ANTI_STUCK, ...this.repositorySettings.get(projectId)?.antiStuck };
+  }
+
+  private async rerunPassingFailures(results: CheckResult[], cwd: string): Promise<CheckResult[]> {
+    const delays = this.deps.checkRetryDelaysMs ?? DEFAULT_CHECK_RETRY_DELAYS_MS;
+    const settled: CheckResult[] = [];
+    for (const result of results) {
+      let latest = result;
+      for (const delay of delays) {
+        if (!isFailure(latest) || classifyCheckFailure(latest) !== "transient") break;
+        await new Promise((done) => setTimeout(done, delay));
+        latest = await runCheck(latest.command, cwd);
+      }
+      settled.push(latest);
+    }
+    return settled;
+  }
+
+  private async checkEnvironment(projectId: string): Promise<EnvironmentCheck> {
+    const project = this.requireProject(projectId);
+    for (const check of this.antiStuckOf(projectId).readyChecks) {
+      let latest = await runCheck(check.command, project.repoPath);
+      if (!isFailure(latest)) continue;
+      if (check.start) {
+        startDetached(check.start, project.repoPath);
+        const deadline = Date.now() + check.waitSeconds * 1000;
+        while (isFailure(latest) && Date.now() < deadline) {
+          await new Promise((done) => setTimeout(done, this.deps.readyPollMs ?? DEFAULT_READY_POLL_MS));
+          latest = await runCheck(check.command, project.repoPath);
+        }
+      }
+      if (isFailure(latest)) return { ok: false, detail: `\`${check.command}\` fails${check.start ? ` even after \`${check.start}\` and ${check.waitSeconds} s of waiting` : ""}: ${firstMatchingLine(latest)}` };
+    }
+    return { ok: true, detail: "" };
+  }
+
+  // A task that changes its dependencies must not change them for every other worktree through the
+  // shared junction, so its worktree gets its own install (phase 3, 5.13).
+  private async installInWorktree(runId: string, command: string): Promise<string> {
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    if (!run.worktreePath || !existsSync(run.worktreePath)) return `${project.name}: no worktree to install into.`;
+    for (const linkPath of this.repositorySettings.get(project.id)?.linkPaths ?? []) {
+      const target = join(run.worktreePath, linkPath);
+      const stats = await lstat(target).catch(() => null);
+      if (stats?.isSymbolicLink()) await rm(target, { force: true });
+    }
+    const result = await runCheck(command, run.worktreePath);
+    return isFailure(result)
+      ? `Agent Fleet tried to install the dependencies of ${project.name} in this worktree with \`${command}\`, because the last round changed them, and it failed: ${firstMatchingLine(result)}`
+      : `The last round changed the dependencies of ${project.name}, so Agent Fleet installed them in this worktree with \`${command}\`; it no longer shares them with the main checkout.`;
+  }
+
+  // Runs the task's acceptance commands on the target branch before any agent works on it: one that
+  // cannot run here would make every round fail, and one that already passes proves nothing (5.7).
+  private async probeAcceptance(taskId: string, extraCommands: readonly string[] = []): Promise<AcceptanceProbe> {
+    const task = this.findTask(taskId);
+    if (!task) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
+    return this.probeOnTarget(task.homeProjectId, task.targetBranch, task.acceptance, extraCommands);
+  }
+
+  private async probeOnTarget(projectId: string, targetBranch: string | null, acceptanceCommands: readonly string[], extraCommands: readonly string[]): Promise<AcceptanceProbe> {
+    const commands = [...new Set([...acceptanceCommands, ...extraCommands])];
+    if (commands.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
+    const task = { acceptance: acceptanceCommands };
+    const project = this.requireProject(projectId);
+    const settings = this.repositorySettings.get(project.id);
+    const branch = targetBranch ?? settings?.targetBranch ?? null;
+    let baseRef = "HEAD";
+    if (branch) {
+      await runGit(["fetch", "--quiet", "origin", branch], project.repoPath).catch(() => "");
+      baseRef = await runGit(["rev-parse", "--verify", "--quiet", `origin/${branch}`], project.repoPath).then((sha) => sha.trim() || "HEAD", () => "HEAD");
+    }
+    const name = `probe-${this.deps.createId()}`;
+    const path = runWorktreePath(project.repoPath, name);
+    try {
+      await this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []);
+      const results = await this.rerunPassingFailures(await runChecks(commands, path), path);
+      const outcomes = new Map(results.map((result) => [result.command, probeOutcomeOf(result, (file) => existsSync(join(path, file)))]));
+      // A script the developer will write is missing with "not found", which is no reason to stop.
+      const cannotRun = (result: CheckResult) => outcomes.get(result.command)?.outcome !== "unwritten" && isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result)));
+      const acceptance = new Set(task.acceptance);
+      const blocked = results.find((result) => acceptance.has(result.command) && cannotRun(result));
+      return {
+        ran: true,
+        report: results.map(describeResult).join("\n"),
+        cannotRun: blocked ? `The acceptance command \`${blocked.command}\` cannot run here (${classifyCheckFailure(blocked)}): ${firstMatchingLine(blocked)}` : null,
+        alreadyPasses: results.filter((result) => acceptance.has(result.command) && outcomes.get(result.command)?.outcome === "passes").map((result) => result.command),
+        results: results.map((result) => ({ command: result.command, ...(outcomes.get(result.command) ?? { outcome: "cannot-run" as const, detail: "" }) })),
+      };
+    } finally {
+      await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: path, worktreeName: name }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the probe worktree ${name}`, error));
+    }
   }
 
   private workspaceProjectsOf(projectId: string): Project[] {
@@ -1204,6 +1413,8 @@ export class RunOrchestrator {
       goalRounds: spec.goalRounds,
       role: spec.role,
       extraDirs: spec.extraDirs,
+      model: spec.model ?? null,
+      resumeSessionId: spec.resumeSessionId ?? null,
     });
     this.runs.set(id, run);
     this.deps.notify({ notification: "run-updated", run });
@@ -1323,9 +1534,9 @@ export class RunOrchestrator {
 
   private async sweep(): Promise<SweepReport> {
     const errors: string[] = [];
-    const stoppedRuns = await this.stopStuckRuns(errors);
+    const stoppedRuns = [...this.guardStops.splice(0), ...(await this.stopStuckRuns(errors))];
     const closedTasks = await this.closeFixTasksOfSettledPullRequests(errors);
-    const retriedTasks = [...closedTasks, ...(await this.taskCoordinator.retryFailedTasks())];
+    const retriedTasks = [...closedTasks, ...this.guardRetries.splice(0), ...(await this.taskCoordinator.retryFailedTasks())];
     const stalePullRequests = await this.findStalePullRequests(errors);
     const now = this.deps.now();
     const tasks = this.taskCoordinator.listTasks();
@@ -1337,6 +1548,7 @@ export class RunOrchestrator {
       waitingTasks: findWaitingTasks(tasks, now, WAITING_FOR_PERSON_LIMIT_MS),
       stalePullRequests,
       errors,
+      outcomes: taskOutcomesOf(tasks, now),
     };
     const hasFindings = [stoppedRuns, retriedTasks, report.blockedTasks, report.waitingTasks, stalePullRequests, errors].some((items) => items.length > 0);
     this.latestSweep = { ...report, reportPath: hasFindings ? await this.writeSweepReport(report) : null };
@@ -1344,7 +1556,25 @@ export class RunOrchestrator {
     return this.latestSweep;
   }
 
+  // The guard beats every minute. A much longer gap means the machine slept (or the daemon was
+  // frozen): the agents did nothing in it, so no clock that ends a run may count it.
+  private absorbSleep(): void {
+    const now = this.deps.now().getTime();
+    const interval = this.deps.guardIntervalMs ?? DEFAULT_GUARD_INTERVAL_MS;
+    const gap = now - this.lastBeatAt;
+    this.lastBeatAt = now;
+    if (interval <= 0 || gap < Math.max(interval * SLEEP_GAP_BEATS, SLEEP_GAP_MIN_MS)) return;
+    const slept = gap - interval;
+    for (const [runId, active] of this.activeRuns) {
+      active.lastEventAt = Math.min(now, active.lastEventAt + slept);
+      if (active.quietUntil > 0) active.quietUntil += slept;
+      active.watchdog?.skip(slept);
+      this.updateRun(runId, { sleptMs: (this.requireRun(runId).sleptMs ?? 0) + slept });
+    }
+  }
+
   private async stopStuckRuns(errors: string[]): Promise<SweepStoppedRun[]> {
+    this.absorbSleep();
     const now = this.deps.now().getTime();
     const limitMs = this.deps.sweep.stuckMinutes * MS_PER_MINUTE;
     const stuck = [...this.activeRuns].filter(([, active]) => active.handle && !active.isStopRequested && now - active.lastEventAt >= limitMs && now >= active.quietUntil);
@@ -1353,7 +1583,8 @@ export class RunOrchestrator {
       const idleMinutes = Math.floor((now - active.lastEventAt) / MS_PER_MINUTE);
       const run = this.requireRun(runId);
       active.isStopRequested = true;
-      active.stopReason = `No activity for ${idleMinutes} minutes; stopped by the sweep`;
+      if (this.isWatchedRun(run) && this.antiStuckOf(run.projectId).policy === "enforce") active.watchdogTrip = { kind: "silent", detail: `the agent showed no activity for ${idleMinutes} minutes` };
+      else active.stopReason = `No activity for ${idleMinutes} minutes; stopped by the sweep`;
       try {
         await active.handle?.stop();
       } catch (error) {
@@ -1364,6 +1595,115 @@ export class RunOrchestrator {
       stopped.push({ runId, taskId: run.taskId, title, idleMinutes });
     }
     return stopped;
+  }
+
+  // Developer runs of a task are watched while they run; other runs (plan, review, diagnosis,
+  // workers) are short and judged by their own steps.
+  private isWatchedRun(run: Run): boolean {
+    return run.role === "dev" && Boolean(run.taskId) && !run.resolvesRunId;
+  }
+
+  private watchdogFor(run: Run): RunWatchdog | null {
+    if (!this.isWatchedRun(run)) return null;
+    const settings = this.antiStuckOf(run.projectId);
+    const task = run.taskId ? this.findTask(run.taskId) : undefined;
+    const hours = (task?.budget ?? settings.budget).hours;
+    const wallMinutes = task ? Math.max(5, Math.floor(hours * 60 - task.spent.activeMs / MS_PER_MINUTE)) : null;
+    const checkCommands = [...this.gatesOf(run.projectId), ...(task?.acceptance ?? []), ...(task?.proofPlan ?? []).flatMap((proof) => (proof.command ? [proof.command] : []))];
+    return new RunWatchdog({ ...settings.watchdog, wallMinutes, checkCommands }, this.deps.now().getTime());
+  }
+
+  private tripWatchdog(runId: string, trip: WatchdogTrip): void {
+    const active = this.activeRuns.get(runId);
+    if (!active?.handle || active.isStopRequested) return;
+    const run = this.requireRun(runId);
+    if (this.antiStuckOf(run.projectId).policy !== "enforce") {
+      active.watchdogNoted ??= new Set();
+      if (active.watchdogNoted.has(trip.kind) || !run.taskId) return;
+      active.watchdogNoted.add(trip.kind);
+      this.taskCoordinator.noteWatchdog(run.taskId, `would end run ${shortId(runId)} (${trip.kind}): ${trip.detail}`).catch((error: unknown) => this.deps.reportError(`Noting the watchdog of run ${runId}`, error));
+      return;
+    }
+    active.isStopRequested = true;
+    active.watchdogTrip = trip;
+    const title = this.taskCoordinator.listTasks().find((task) => task.id === run.taskId)?.title ?? summarizeForCommit(run.prompt);
+    this.guardStops.push({ runId, taskId: run.taskId, title, idleMinutes: 0, reason: `ended by the watchdog (${trip.kind}): ${trip.detail}` });
+    this.updateRun(runId, { lastActivity: `Ending: ${trip.detail}` });
+    active.handle.stop().catch((error: unknown) => this.deps.reportError(`Stopping run ${runId} for the watchdog`, error));
+  }
+
+  // The guard runs on its own timer, whether or not the sweep is on: a stuck developer is ended and
+  // a task waiting to be tried again is tried, without anyone pressing anything.
+  runGuard(): Promise<void> {
+    this.guardInFlight ??= this.guard().finally(() => {
+      this.guardInFlight = null;
+    });
+    return this.guardInFlight;
+  }
+
+  private async guard(): Promise<void> {
+    const errors: string[] = [];
+    this.guardStops.push(...(await this.stopStuckRuns(errors)));
+    for (const error of errors) this.deps.reportError(error, new Error("guard"));
+    const now = this.deps.now().getTime();
+    for (const [runId, active] of this.activeRuns) {
+      if (!active.watchdog || !active.handle || active.isStopRequested) continue;
+      const run = this.runs.get(runId);
+      if (!run?.baseCommit) continue;
+      const worktree = run.worktreePath ?? runWorktreePath(this.requireProject(run.projectId).repoPath, run.worktreeName);
+      try {
+        const back = active.watchdog.observeWorktree(hashText(await this.deps.computeWorktreeDiff(worktree, run.baseCommit)), now);
+        if (back) {
+          this.tripWatchdog(runId, back);
+          continue;
+        }
+      } catch {
+        // A worktree being written to may fail to read; the next tick reads it again.
+      }
+      const trip = active.watchdog.tick(now, now < active.quietUntil);
+      if (trip) this.tripWatchdog(runId, trip);
+    }
+    this.guardRetries.push(...(await this.taskCoordinator.retryFailedTasks()));
+    this.pumpTasks();
+    if (now - this.lastPruneAt >= SNAPSHOT_PRUNE_INTERVAL_MS) {
+      this.lastPruneAt = now;
+      await this.pruneTaskSnapshots();
+    }
+  }
+
+  // Snapshots of a task's rounds are needed while the task may still go back to one of them. Once it
+  // is settled (archived, or done with no open pull request) or deleted, they only fill the repository.
+  private async pruneTaskSnapshots(): Promise<void> {
+    const inUse = new Set(
+      this.taskCoordinator
+        .listTasks()
+        .filter((task) => !task.archivedAt && (task.stage !== "done" || task.landings.some((landing) => landing.state === "open")))
+        .map((task) => task.id.slice(0, 8)),
+    );
+    const known = new Set(this.taskCoordinator.listTasks().map((task) => task.id.slice(0, 8)));
+    for (const project of this.projects.values()) {
+      await pruneSnapshots(project.repoPath, (taskKey, ageMs) => (known.has(taskKey) ? !inUse.has(taskKey) : ageMs > UNKNOWN_SNAPSHOT_AGE_MS), this.deps.now().getTime()).catch((error: unknown) => this.deps.reportError(`Could not remove old snapshots of ${project.name}`, error));
+    }
+  }
+
+  // A daemon that crashed may leave its agents running. Each one is ended before its task is put
+  // back in the queue, so a task never has two developers writing to the same worktree. A process
+  // that only reuses the number (started at another time) is left alone.
+  private async endOrphanedAgents(): Promise<void> {
+    const startedAtOf = this.deps.processStartedAt ?? processStartedAt;
+    const kill = this.deps.killProcessTree ?? killProcessTree;
+    for (const run of this.listRuns()) {
+      if (run.status !== "running" || !run.pid || !run.spawnedAt) continue;
+      const startedAt = await startedAtOf(run.pid).catch(() => null);
+      if (!startedAt || Math.abs(startedAt.getTime() - Date.parse(run.spawnedAt)) > ORPHAN_START_TOLERANCE_MS) continue;
+      try {
+        await kill(run.pid);
+        this.updateRun(run.id, { lastActivity: `Ended the agent (process ${run.pid}) the previous daemon left running` });
+        this.guardStops.push({ runId: run.id, taskId: run.taskId, title: this.findTask(run.taskId)?.title ?? summarizeForCommit(run.prompt), idleMinutes: 0, reason: `the previous daemon left its agent (process ${run.pid}) running; ended it before the task went on` });
+      } catch (error) {
+        this.deps.reportError(`Could not end process ${run.pid} the previous daemon left running for run ${run.id}`, error);
+      }
+    }
   }
 
   private async findStalePullRequests(errors: string[]): Promise<SweepPullRequest[]> {
@@ -1824,7 +2164,7 @@ export class RunOrchestrator {
 
     const { agent } = this.deps;
     const profile = this.team.listAgents().find((candidate) => candidate.id === run.agentId);
-    const model = ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
+    const model = run.model ?? ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
     const bashRules = bashRulesFor(profile?.commandAllowlist ?? []);
     const workspace = findWorkspaceOfProject(this.workspaces, project.id);
     const linkPaths = settings?.linkPaths ?? [];
@@ -1847,9 +2187,10 @@ export class RunOrchestrator {
       deniedTools: bashRules.denied,
       addDirs: run.extraDirs,
       claudeMdExcludes: [...(workspace?.claudeMdExcludes ?? []), join(project.repoPath, "CLAUDE.md"), join(project.repoPath, ".claude", "CLAUDE.md")],
-      maxTurns: agent.maxTurns,
+      maxTurns: this.isWatchedRun(run) ? (this.antiStuckOf(project.id).watchdog.maxTurns ?? agent.maxTurns) : agent.maxTurns,
       maxBudgetUsd: agent.maxBudgetUsd,
       ...(model ? { model } : {}),
+      ...(run.resumeSessionId ? { resumeSessionId: run.resumeSessionId } : {}),
       ...(contextFile ? { appendSystemPromptFile: contextFile } : {}),
     });
     active.handle = this.deps.startRun({
@@ -1860,6 +2201,11 @@ export class RunOrchestrator {
       env: run.goalRounds === null ? { ...UTF8_ENV } : { ...UTF8_ENV, [GOAL_ROUND_CAP_ENV]: String(run.goalRounds) },
       onEvent: (event) => this.recordEvent(runId, event),
     });
+    active.watchdog = this.watchdogFor(this.requireRun(runId));
+    if (active.handle.pid !== undefined) {
+      this.updateRun(runId, { pid: active.handle.pid, spawnedAt: this.deps.now().toISOString() });
+      await this.persist();
+    }
 
     await this.finishRun(runId, await active.handle.finished);
   }
@@ -1881,6 +2227,8 @@ export class RunOrchestrator {
       activeRun.lastEventAt = now;
       const quietWaitMs = quietWaitMsOf(event);
       if (quietWaitMs > 0) activeRun.quietUntil = Math.max(activeRun.quietUntil, now + quietWaitMs);
+      const trip = activeRun.watchdog?.observe(event, now);
+      if (trip) this.tripWatchdog(runId, trip);
     }
     this.deps.notify({ notification: "run-event", runId, event });
 
@@ -1888,7 +2236,7 @@ export class RunOrchestrator {
     const patch: Partial<Run> = activity ? { lastActivity: activity } : {};
 
     if (event.kind === "session-started") {
-      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd });
+      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd, modelUsed: event.model });
       this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save state for run ${runId}`, error));
       return;
     }
@@ -1938,6 +2286,20 @@ export class RunOrchestrator {
 
     const limitResetAt = active.usageLimitResetAt;
     if (limitResetAt) this.pauseForUsageLimit(limitResetAt);
+    const run = this.requireRun(runId);
+    if (!limitResetAt && !active.watchdogTrip && active.reportedResult?.subtype === "error_max_turns" && this.isWatchedRun(run) && this.antiStuckOf(run.projectId).policy === "enforce") {
+      active.watchdogTrip = { kind: "run-cap", detail: `the run used all ${this.antiStuckOf(run.projectId).watchdog.maxTurns ?? this.deps.agent.maxTurns ?? "its"} turns one run may take` };
+    }
+    const trip = limitResetAt ? null : (active.watchdogTrip ?? null);
+    if (trip) {
+      // A stuck developer is not a failed task: the run ends as a round without progress and the
+      // task goes on, judged and laddered like any other round, with a new session.
+      this.updateRun(runId, { status: "succeeded", failureReason: null, watchdog: trip, lastActivity: `Ended by the watchdog: ${trip.detail}`, finishedAt: this.deps.now().toISOString() });
+      await this.persist();
+      this.startQueuedRuns();
+      this.continueGathering(runId);
+      return;
+    }
     const outcome = limitResetAt
       ? { status: "failed" as const, failureReason: `Claude usage limit reached; agents wait until ${limitResetAt.toLocaleTimeString()}` }
       : active.stopReason

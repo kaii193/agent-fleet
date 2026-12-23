@@ -6,9 +6,9 @@ Every skill Agent Fleet's agents use, kept here as the source of truth. Copied f
 
 | Skill | Used by | Origin | Changed here |
 |---|---|---|---|
-| `af-setup` | Whoever sets up Agent Fleet for a product (a Claude session) | written here | New: install the skills, register the workspace and its repositories, write how the product runs, fill team.json, prove it with preflight and a smoke task; reviewer on a different model from the developers |
+| `af-setup` | Whoever sets up Agent Fleet for a product (a Claude session) | written here | New: install the skills, register the workspace and its repositories, write how the product runs, fill team.json, prove it with preflight and a smoke task; reviewer on a different model from the developers; `antiStuck` settings (ready checks, install command) |
 | `af-brainstorm` | Whoever turns a raw request into work for the fleet (a Claude session) | written here | New: problem, two to four approaches, decisions, expected output as examples, readiness check, then hand over to `af-fleet-task` |
-| `af-fleet-task` | Whoever creates tasks (a Claude session with the `agent-fleet` MCP tools) | gofind-method `src/gf-skills/4-implementation` | Yes: task types (including feature-cli), required acceptance commands, result on today's code, size limit per task |
+| `af-fleet-task` | Whoever creates tasks (a Claude session with the `agent-fleet` MCP tools) | gofind-method `src/gf-skills/4-implementation` | Yes: task types (including feature-cli), required acceptance commands, result on today's code, size limit per task, reading a task's stop report |
 | `af-write-requirement` | Supervisor | gofind-method `src/core-skills` | Yes: three kinds of check, "Today" column, real path |
 | `af-planning` | Planner | gofind-method `src/gf-skills/4-implementation` | No |
 | `af-review-adversarial-general` | Planner | gofind-method `src/core-skills` | No |

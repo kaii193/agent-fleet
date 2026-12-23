@@ -1,4 +1,4 @@
-import type { PullRequestChecks, SweepReport, SweepTaskNote, Task } from "@agent-fleet/shared";
+import type { PullRequestChecks, SweepReport, SweepTaskNote, Task, TaskOutcomes } from "@agent-fleet/shared";
 
 const MS_PER_HOUR = 3_600_000;
 const WAITING_STAGE_LABELS: Partial<Record<Task["stage"], string>> = {
@@ -55,6 +55,24 @@ export function formatHours(hours: number): string {
   return hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`;
 }
 
+const MS_PER_DAY = 24 * 3_600_000;
+
+// Success measured after the fact: a pull request merged without a person adding commits, and a task
+// nobody reopened, did what was asked; the rest did not, whatever its checks said.
+export function taskOutcomesOf(tasks: readonly Task[], now: Date, days = 7): TaskOutcomes {
+  const since = now.getTime() - days * MS_PER_DAY;
+  const recent = (at: string | null | undefined) => Boolean(at) && Date.parse(at ?? "") >= since;
+  const merged = tasks.flatMap((task) => task.landings).filter((landing) => landing.state === "merged" && landing.prUrl && recent(landing.settledAt));
+  return {
+    days,
+    merged: merged.length,
+    mergedAsIs: merged.filter((landing) => landing.changedByPerson === false).length,
+    changedByPerson: merged.filter((landing) => landing.changedByPerson === true).length,
+    reopened: tasks.filter((task) => recent(task.reopenedAt)).length,
+    specEscapes: tasks.filter((task) => recent(task.specEscape?.at)).map((task) => ({ title: task.title, reason: task.specEscape?.reason ?? "" })),
+  };
+}
+
 export function renderSweepReport(report: Omit<SweepReport, "reportPath">): string {
   const section = (title: string, lines: readonly string[]) => [`## ${title} (${lines.length})`, ...(lines.length > 0 ? lines : ["- none"]), ""];
   return [
@@ -62,7 +80,7 @@ export function renderSweepReport(report: Omit<SweepReport, "reportPath">): stri
     "",
     ...section(
       "Stopped runs",
-      report.stoppedRuns.map((run) => `- ${run.title} · run ${run.runId.slice(0, 8)} · no activity for ${run.idleMinutes} min`),
+      report.stoppedRuns.map((run) => `- ${run.title} · run ${run.runId.slice(0, 8)} · ${run.reason ?? `no activity for ${run.idleMinutes} min`}`),
     ),
     ...section("Retried tasks", report.retriedTasks.map((task) => `- ${task.title} · ${task.note}`)),
     ...section("Blocked tasks", report.blockedTasks.map((task) => `- ${task.title} · ${task.note}`)),
@@ -72,5 +90,8 @@ export function renderSweepReport(report: Omit<SweepReport, "reportPath">): stri
       report.stalePullRequests.map((pr) => `- ${pr.title} · ${pr.prUrl} · open ${formatHours(pr.ageHours)} · checks ${pr.checks}`),
     ),
     ...section("Sweep errors", report.errors.map((error) => `- ${error}`)),
+    ...(report.outcomes
+      ? [`## Finished tasks, last ${report.outcomes.days} days`, `- Pull requests merged: ${report.outcomes.merged} (as Agent Fleet left them: ${report.outcomes.mergedAsIs}; a person added commits first: ${report.outcomes.changedByPerson}; unknown: ${report.outcomes.merged - report.outcomes.mergedAsIs - report.outcomes.changedByPerson})`, `- Tasks reopened: ${report.outcomes.reopened}`, `- Problems with the task itself found only after it was handed over: ${report.outcomes.specEscapes.length}`, ...report.outcomes.specEscapes.map((escape) => `  - ${escape.title}: ${escape.reason}`), ""]
+      : []),
   ].join("\n");
 }

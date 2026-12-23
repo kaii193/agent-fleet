@@ -37,7 +37,9 @@ const taskDraftShape = {
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().max(200).nullable().default(null),
 };
-const createTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape, hold: z.boolean().default(false) });
+const intakeCheckSchema = z.object({ commitTitle: z.string().max(200).nullable(), proofs: z.array(z.string().max(500).nullable()).max(50), checkedAt: z.string() });
+const createTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape, hold: z.boolean().default(false), checked: intakeCheckSchema.nullable().default(null) });
+const checkTaskSchema = z.object({ homeProjectId: z.string(), ...taskDraftShape, proofs: z.array(z.string().max(500).nullable()).max(50).default([]) });
 const updateTaskSchema = z.object({ taskId: z.string(), draft: z.object(taskDraftShape) });
 const agentRoleSchema = z.enum(["plan", "dev", "review"]);
 const MAX_SKILLS_PER_AGENT = 50;
@@ -144,6 +146,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async listTasks(params) {
       parseParams("listTasks", noParamsSchema, params);
       return orchestrator.listTasks();
+    },
+    async checkTask(params) {
+      return orchestrator.checkTask(parseParams("checkTask", checkTaskSchema, params));
     },
     async createTask(params) {
       return orchestrator.createTask(parseParams("createTask", createTaskSchema, params));

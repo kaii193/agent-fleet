@@ -123,6 +123,30 @@ export interface Task {
   needsPerson: string | null;
   criteria: string[];
   personTodos: string[];
+  proofChecks?: ProofCheck[] | undefined;
+  // Changes a person must look at before merging: existing tests, CI or fixtures changed, or a
+  // mock or fake service added. Set, they keep the task from merging on its own.
+  suspectChanges?: string[] | undefined;
+  reopenedAt?: string | null | undefined;
+  // At intake, how each criterion will be proven: the command planned for it and what it did on the
+  // target branch, before any change (it should fail there).
+  proofPlan?: PlannedProof[] | undefined;
+  // Settled in the chat where the task was written (check_task); intake then skips the supervisor.
+  preChecked?: { commitTitle: string | null; proofs: (string | null)[]; checkedAt: string } | null | undefined;
+  // Criteria QC did not test again this round, because Agent Fleet reran their last proof and it
+  // still passed; a last full QC pass runs before the task is done.
+  qcCarried?: string[] | undefined;
+  qcFinalPass?: boolean | undefined;
+  // The code review that runs once QC passed, before the pull request.
+  codeReviewRunId?: string | null | undefined;
+  codeReviewed?: boolean | undefined;
+  codeReviewBlocks?: number | undefined;
+  // How often the code review or QC ended without writing its report, and whether the code review
+  // never came through at all (a person must read the code).
+  missingReports?: { codeReview: number; qc: number } | undefined;
+  isCodeUnreviewed?: boolean | undefined;
+  // A problem with the task itself found only after it was handed over: intake should have caught it.
+  specEscape?: { at: string; reason: string } | null | undefined;
   isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
@@ -133,6 +157,20 @@ export interface Task {
   retryCount: number;
   isChecked: boolean;
   isHeld: boolean;
+  spent: TaskSpent;
+  budget: TaskBudget | null;
+  ledger: LedgerRound[];
+  diagnosesUsed: number;
+  ladderStep: number;
+  // When a task waiting to be tried again on its own is tried; the guard checks it every minute.
+  nextAttemptAt?: string | null | undefined;
+  stopKind: StopKind | null;
+  questions: TaskQuestion[];
+  claims: string[];
+  roundNote: string | null;
+  todayCheck: string | null;
+  pendingSnapshots: Record<string, string>;
+  installedWorktrees: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -189,6 +227,7 @@ export interface RepositorySettings {
   mergeMethod: MergeMethod;
   testAccounts?: TestAccount[];
   pullRequestRules?: PullRequestRules | undefined;
+  antiStuck?: AntiStuckSettings | undefined;
 }
 
 export type FailureKind = "code" | "conflict" | "environment" | "permission" | "spec";
@@ -205,7 +244,137 @@ export interface TaskVerification {
   at: string;
   failures: string[];
   repeats: number;
+  fingerprints?: string[] | undefined;
+  passing?: string[] | undefined;
 }
+
+// Phase 3: a task finishes, or stops early with a report (docs/design/phase-3-finish-or-stop.md).
+export type StopKind = "budget" | "stalled" | "oscillating" | "blocked" | "environment" | "permission" | "question" | "probe" | "not-ready";
+
+export interface TaskSpent {
+  rounds: number;
+  runs: number;
+  costUsd: number;
+  activeMs: number;
+  granted: number;
+}
+
+export interface TaskBudget {
+  rounds: number;
+  hours: number;
+  costUsd: number | null;
+}
+
+// One pass of developing and checking, as Agent Fleet saw it from outside.
+export interface LedgerRound {
+  round: number;
+  at: string;
+  diffHash: Record<string, string>;
+  files: Record<string, string[]>;
+  failures: string[];
+  passing: string[];
+  met: string[];
+  notMet: string[];
+  verdict: ReviewVerdict | null;
+  snapshots: Record<string, string>;
+  hasHandoff: boolean;
+  judgement: string;
+  // What the watchdog ended in this round's developer runs, if anything.
+  stuckRun?: string | null | undefined;
+  // What the developers tried that did not work, read from their runs' events.
+  tried?: string[] | undefined;
+}
+
+export interface TaskQuestion {
+  id: string;
+  question: string;
+  assumed: string;
+  impact: "low" | "high";
+  status: "assumed" | "open" | "answered";
+  answer: string | null;
+  round: number;
+}
+
+export interface ReadyCheck {
+  command: string;
+  start: string | null;
+  waitSeconds: number;
+}
+
+export interface AntiStuckSettings {
+  policy: "enforce" | "shadow";
+  budget: TaskBudget;
+  readyChecks: ReadyCheck[];
+  escalationModel: string | null;
+  exclusivePaths: string[];
+  installCommand: string | null;
+  resumeSessions: boolean;
+  // Run the acceptance commands on the target branch at intake. Off for repositories whose
+  // acceptance commands are slow or costly (real model evals).
+  probeAcceptance: boolean;
+  // Ends a developer run that is stuck while it is still running; the task goes on with a new
+  // session in its next round.
+  watchdog: WatchdogSettings;
+  // Checks at intake that the task can run to its pull request with no person: it has criteria,
+  // the repository lands by pull request, the Task Rescue Worker acts, and the developer may run the
+  // acceptance commands. A task that fails one waits at intake. Off only for repositories that
+  // accept a task waiting for a person after the handover.
+  handoverGate: boolean;
+  // Each criterion QC passes must name a file of its own output (a response, a screenshot, a
+  // script's output) in the task's qc folder, or it counts as not met.
+  requireProofFiles: boolean;
+  // Files a developer may not change to make a check pass (globs, such as "scripts/accept/**"):
+  // Agent Fleet puts them back before it runs the checks. Name only measuring scripts, never product
+  // code or tests a task may have to extend. A changed file an acceptance command names, but not
+  // listed here, is a box on the pull request instead.
+  protectedPaths: string[];
+  // Once QC passed every criterion, one code review of the diff before the pull request, on
+  // codeReviewModel when set (a model other than the developer's).
+  codeReview: boolean;
+  codeReviewModel: string | null;
+  // Agent Fleet runs the task's acceptance commands itself after each round, as it does the gates,
+  // instead of trusting the verifier's report of them. Off for acceptance commands too slow or
+  // costly to run twice (a long eval).
+  rerunAcceptance: boolean;
+}
+
+export interface WatchdogSettings {
+  // The same call failing the same way this many times, with no progress in between.
+  repeatLimit: number;
+  // Minutes of work, not counting waits for background commands, with no change in the worktree.
+  noProgressMinutes: number;
+  // Minutes of changes, once a check has failed, with no check getting better (a failing command
+  // passing, fewer tests failing, a build error becoming a test failure). 0 turns it off.
+  noResultMinutes: number;
+  // Minutes of work one run may use, not counting waits for background commands.
+  activeMinutes: number;
+  // Agent turns one run may take; null for no limit.
+  maxTurns: number | null;
+}
+
+export type RunWatchdogKind = "repeating" | "no-progress" | "no-result" | "oscillating" | "run-cap" | "task-hours" | "silent";
+
+export const DEFAULT_WATCHDOG: WatchdogSettings = { repeatLimit: 5, noProgressMinutes: 30, noResultMinutes: 45, activeMinutes: 90, maxTurns: null };
+
+export const DEFAULT_EXCLUSIVE_PATHS: readonly string[] = ["**/openapi.yaml", "**/openapi.yml", "**/ERD.md", "**/migrations/**", "**/prisma/schema.prisma", "**/alembic/versions/**"];
+
+export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
+  policy: "enforce",
+  budget: { rounds: 8, hours: 6, costUsd: null },
+  readyChecks: [],
+  escalationModel: null,
+  exclusivePaths: [...DEFAULT_EXCLUSIVE_PATHS],
+  installCommand: null,
+  resumeSessions: false,
+  probeAcceptance: true,
+  watchdog: { ...DEFAULT_WATCHDOG },
+  handoverGate: true,
+  rerunAcceptance: true,
+  requireProofFiles: true,
+  protectedPaths: [],
+  codeReview: true,
+  codeReviewModel: null,
+};
 
 export interface TaskDecision {
   by: "person" | "rescue-worker" | "evaluator" | "planner";
@@ -223,6 +392,32 @@ export interface TaskLanding {
   note: string | null;
   openedAt?: string | null;
   settledAt?: string | null;
+  // The last commit Agent Fleet pushed, and, once merged, whether a person added commits first.
+  agentHead?: string | null | undefined;
+  changedByPerson?: boolean | null | undefined;
+}
+
+// How Agent Fleet checked one criterion the verifier passed: it ran the verifier's command again
+// and it passed ("rerun"); there was no command it could run again ("weak": a person checks it); or
+// it ran it and it failed ("failed": the criterion is not met).
+export interface PlannedProof {
+  criterion: string;
+  command: string | null;
+  // fails: fails on the target branch, as it should before the change; passes: already passes, so it
+  // proves nothing; cannot-run: it cannot run here; none: no command; manual: the person accepted
+  // checking it by hand ("(kiểm tay)" on the criterion); unwritten: it runs a test or script the
+  // developer will write; broken: the command itself is wrong.
+  status: "fails" | "passes" | "cannot-run" | "none" | "manual" | "unwritten" | "broken";
+  detail: string;
+}
+
+export interface ProofCheck {
+  criterion: string;
+  strength: "rerun" | "weak" | "failed";
+  command: string | null;
+  detail: string;
+  // QC's own output files for this criterion, relative to the task's folder.
+  files?: string[] | undefined;
 }
 
 export interface StorageUsage {
@@ -292,6 +487,7 @@ export interface SweepStoppedRun {
   taskId: string | null;
   title: string;
   idleMinutes: number;
+  reason?: string;
 }
 
 export interface SweepPullRequest {
@@ -311,6 +507,19 @@ export interface SweepReport {
   waitingTasks: SweepTaskNote[];
   stalePullRequests: SweepPullRequest[];
   errors: string[];
+  // Whether finished tasks really did what was asked, over the last days: merged as Agent Fleet
+  // left them, or a person added commits first, or reopened.
+  outcomes?: TaskOutcomes | undefined;
+}
+
+export interface TaskOutcomes {
+  days: number;
+  merged: number;
+  mergedAsIs: number;
+  changedByPerson: number;
+  reopened: number;
+  // Tasks whose own problem was found only after they were handed over.
+  specEscapes: { title: string; reason: string }[];
 }
 
 export interface TeamFileStatus {
@@ -349,4 +558,14 @@ export interface Run {
   goalOutcome: GoalOutcome | null;
   goalFeedbackCount: number;
   goalFeedback: string | null;
+  model?: string | null | undefined;
+  resumeSessionId?: string | null | undefined;
+  // Set when the watchdog ended the run because it was stuck while running.
+  watchdog?: { kind: RunWatchdogKind; detail: string } | null | undefined;
+  // The model the session really ran on, and time the machine slept during the run.
+  modelUsed?: string | null | undefined;
+  sleptMs?: number | undefined;
+  // The agent's process, so a restarted daemon can end one the old daemon left running.
+  pid?: number | null | undefined;
+  spawnedAt?: string | null | undefined;
 }

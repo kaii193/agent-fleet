@@ -18,6 +18,7 @@ import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
 import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts";
 import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
 import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
+import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const WORK = join(tmpdir(), "agent-fleet-acceptance-check");
@@ -192,7 +193,7 @@ const orchestrator = await RunOrchestrator.create({
   store: {
     load: async () => ({
       workspaces: [], projects: [{ id: "p1", name: "calc", repoPath: REPO }], runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null,
-      repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [GATE, LEGACY_GATE], reviewRounds: 20, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", testAccounts: [{ who: "Consumer (khách thuê)", loginEnv: "EVAL_CONSUMER_PHONE", passwordEnv: "EVAL_PASSWORD" }] }],
+      repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [GATE, LEGACY_GATE], reviewRounds: 20, landing: "pr", targetBranch: "dev", allowedTargetBranches: [], mergeMethod: "squash", antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false, codeReview: false }, testAccounts: [{ who: "Consumer (khách thuê)", loginEnv: "EVAL_CONSUMER_PHONE", passwordEnv: "EVAL_PASSWORD" }] }],
     }),
     save: async () => undefined,
   },
@@ -462,8 +463,8 @@ const sameGap = byId(sameGapTask.id);
 const sameGapRun = orchestrator.listRuns().find((run) => run.taskId === sameGapTask.id && run.role === "dev");
 check(
   "a goal check that names the same gap two rounds in a row stops the loop at once and hands the task to its recovery, not to a person",
-  sameGapRun?.status === "succeeded" && sameGapRun.goalOutcome === "not-met" && (sameGapRun.goalFeedback ?? "").includes("same gap two rounds in a row") && sameGap.diagnosisCount >= 1 && !sameGap.isStoppedByPerson && sameGap.needsPerson === null,
-  `run=${sameGapRun?.status}/${sameGapRun?.goalOutcome} stage=${sameGap.stage} diagnoses=${sameGap.diagnosisCount} stoppedByPerson=${sameGap.isStoppedByPerson}`,
+  sameGapRun?.status === "succeeded" && sameGapRun.goalOutcome === "not-met" && (sameGapRun.goalFeedback ?? "").includes("same gap two rounds in a row") && sameGap.diagnosesUsed >= 1 && !sameGap.isStoppedByPerson && sameGap.needsPerson === null,
+  `run=${sameGapRun?.status}/${sameGapRun?.goalOutcome} stage=${sameGap.stage} diagnoses=${sameGap.diagnosesUsed} stop=${sameGap.stopKind} stoppedByPerson=${sameGap.isStoppedByPerson}`,
 );
 check(
   "the developer and QC are told that a difference within an eval's own spread is model noise, not a regression",

@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1100" viewBox="0 0 800 1100" role="img" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Chống kẹt và nghiệm thu: ai làm từng bước</title>
+  <desc>Bạn giao việc trong chat; Claude và daemon kiểm ở cổng. Planner lập kế hoạch, Developer làm dưới mắt watchdog của daemon, QC chấm theo Proof trên tệp đầu ra, Reviewer đọc code, daemon ghi sổ và chấm vòng. Kẹt thì Diagnostician chẩn đoán. Xong thì daemon mở PR, PR Reviewer review, bạn merge.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#5E5E5E" stroke-width="1.5"/>
+    </marker>
+    <style>
+      .p rect{fill:#EEEDFE;stroke:#534AB7} .p .h,.p .hl{fill:#3C3489} .p .s,.p .sl,.p .tag{fill:#534AB7}
+      .t rect{fill:#E1F5EE;stroke:#0F6E56} .t .h,.t .hl{fill:#085041} .t .s,.t .sl,.t .tag{fill:#0F6E56}
+      .g rect{fill:#EFEFEF;stroke:#5E5E5E} .g .h,.g .hl{fill:#444444} .g .s,.g .sl,.g .tag{fill:#5E5E5E}
+      .w rect{fill:#FAEEDA;stroke:#854F0B} .w .h,.w .hl{fill:#633806} .w .s,.w .sl,.w .tag{fill:#854F0B}
+      rect{stroke-width:0.8}
+      .h{font-size:14px;font-weight:600;text-anchor:middle;dominant-baseline:central}
+      .hl{font-size:14px;font-weight:600;text-anchor:start;dominant-baseline:central}
+      .s{font-size:12px;text-anchor:middle;dominant-baseline:central}
+      .sl{font-size:12px;text-anchor:start;dominant-baseline:central}
+      .tag{font-size:11px;font-weight:600;font-style:italic;dominant-baseline:central}
+      .l{font-size:12px;fill:#444444;dominant-baseline:central}
+      line,path{stroke:#5E5E5E;stroke-width:1.2;fill:none}
+      .d{stroke-dasharray:4 3}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="800" height="1100" fill="#FFFFFF" stroke="none"/>
+  <g class="p"><rect x="250" y="16" width="280" height="74" rx="8"/>
+    <text class="h" x="390.0" y="34">Bạn giao việc, trong chat</text>
+    <text class="s" x="390.0" y="56">mỗi tiêu chí kèm Proof</text>
+    <text class="tag" x="390.0" y="77" text-anchor="middle">Bạn + Claude (chat)</text></g>
+  <line x1="390" y1="90" x2="390" y2="110" marker-end="url(#a)"/>
+  <g class="t"><rect x="150" y="112" width="452" height="124" rx="8"/>
+    <text class="h" x="376.0" y="130">Cổng giao việc · ngay trong chat</text>
+    <text class="s" x="376.0" y="152">Claude soát đề bài cùng bạn: kiểm được? mâu thuẫn? giả định sai?</text>
+    <text class="s" x="376.0" y="171">check_task: đủ điều kiện · service · quyền chạy lệnh</text>
+    <text class="s" x="376.0" y="190">mỗi tiêu chí có lệnh chứng minh, chạy trên nhánh đích phải fail</text>
+    <text class="tag" x="376.0" y="223" text-anchor="middle">Claude (chat) · Daemon · Supervisor nếu task tạo ngoài chat</text></g>
+  <line x1="602" y1="174" x2="618" y2="174" marker-end="url(#a)"/>
+  <g class="p"><rect x="620" y="118" width="160" height="112" rx="8"/>
+    <text class="h" x="700.0" y="136">Chưa sẵn sàng</text>
+    <text class="s" x="700.0" y="158">Claude hỏi bạn luôn</text>
+    <text class="s" x="700.0" y="177">sửa xong kiểm lại</text>
+    <text class="s" x="700.0" y="196">task khác: stop.md</text>
+    <text class="tag" x="700.0" y="217" text-anchor="middle">Bạn</text></g>
+  <line x1="376" y1="236" x2="376" y2="264" marker-end="url(#a)"/>
+  <text class="l" x="386" y="250">tạo task: không cần người tới PR</text>
+  <g class="t"><rect x="200" y="266" width="360" height="74" rx="8"/>
+    <text class="h" x="380.0" y="284">Lập kế hoạch</text>
+    <text class="s" x="380.0" y="306">làm rõ, tự quyết việc nhỏ, chia việc theo repo</text>
+    <text class="tag" x="380.0" y="327" text-anchor="middle">Planner · task rủi ro cao: bạn duyệt plan</text></g>
+  <line x1="380" y1="340" x2="380" y2="366" marker-end="url(#a)"/>
+  <g class="t"><rect x="200" y="368" width="360" height="74" rx="8"/>
+    <text class="h" x="380.0" y="386">Developer làm một lượt</text>
+    <text class="s" x="380.0" y="408">làm cho lệnh chứng minh pass · đọc rounds.md, đã thử</text>
+    <text class="tag" x="380.0" y="429" text-anchor="middle">Developer (mỗi repo một developer)</text></g>
+  <g class="w"><rect x="590" y="362" width="190" height="196" rx="8"/>
+    <text class="hl" x="602" y="380">Watchdog, mỗi phút</text>
+    <text class="sl" x="602" y="402">cắt lượt khi:</text>
+    <text class="sl" x="602" y="421">· cùng một lỗi 5 lần</text>
+    <text class="sl" x="602" y="440">· 30' code không đổi</text>
+    <text class="sl" x="602" y="459">· 45' không check tốt lên</text>
+    <text class="sl" x="602" y="478">· quay lại bản cũ 2 lần</text>
+    <text class="sl" x="602" y="497">· im 20' · quá 90' / turn</text>
+    <text class="sl" x="602" y="516">· hết giờ của task</text>
+    <text class="tag" x="602" y="545" text-anchor="start">Daemon</text></g>
+  <line class="d" x1="590" y1="396" x2="562" y2="396" marker-end="url(#a)"/>
+  <line x1="380" y1="442" x2="380" y2="468" marker-end="url(#a)"/>
+  <g class="t"><rect x="200" y="470" width="360" height="74" rx="8"/>
+    <text class="h" x="380.0" y="488">Nghiệm thu</text>
+    <text class="s" x="380.0" y="510">gate fail thì bỏ qua QC · QC chấm theo Proof trên tệp</text>
+    <text class="tag" x="380.0" y="531" text-anchor="middle">QC · Daemon (gate, chạy lại lệnh QC)</text></g>
+  <line x1="380" y1="544" x2="380" y2="570" marker-end="url(#a)"/>
+  <g class="t"><rect x="200" y="572" width="360" height="74" rx="8"/>
+    <text class="h" x="380.0" y="590">Ghi sổ và chấm vòng</text>
+    <text class="s" x="380.0" y="612">tiêu chí mới đạt? lỗi mới? hay đoán mò, quay vòng?</text>
+    <text class="tag" x="380.0" y="633" text-anchor="middle">Daemon</text></g>
+  <path d="M380 646 V662 H125 V676" marker-end="url(#a)"/>
+  <path d="M380 662 H307 V676" marker-end="url(#a)"/>
+  <path d="M380 662 H489 V676" marker-end="url(#a)"/>
+  <path d="M380 662 H671 V676" marker-end="url(#a)"/>
+  <g class="g"><rect x="40" y="678" width="170" height="74" rx="8"/>
+    <text class="h" x="125.0" y="696">Có tiến triển</text>
+    <text class="s" x="125.0" y="718">vòng sau</text>
+    <text class="tag" x="125.0" y="739" text-anchor="middle">Daemon</text></g>
+  <g class="g"><rect x="222" y="678" width="170" height="74" rx="8"/>
+    <text class="h" x="307.0" y="696">Không tiến triển</text>
+    <text class="s" x="307.0" y="718">thu hẹp → đổi model</text>
+    <text class="tag" x="307.0" y="739" text-anchor="middle">Daemon</text></g>
+  <g class="g"><rect x="404" y="678" width="170" height="74" rx="8"/>
+    <text class="h" x="489.0" y="696">Đoán mò, quay vòng</text>
+    <text class="s" x="489.0" y="718">về bản tốt nhất</text>
+    <text class="tag" x="489.0" y="739" text-anchor="middle">Daemon</text></g>
+  <g class="t"><rect x="586" y="678" width="170" height="74" rx="8"/>
+    <text class="h" x="671.0" y="696">Đạt hết → review code</text>
+    <text class="s" x="671.0" y="718">bug, bảo mật, hợp đồng API</text>
+    <text class="tag" x="671.0" y="739" text-anchor="middle">Reviewer (model khác)</text></g>
+  <line x1="489" y1="752" x2="489" y2="778" marker-end="url(#a)"/>
+  <line x1="671" y1="752" x2="671" y2="778" marker-end="url(#a)"/>
+  <g class="g"><rect x="404" y="780" width="170" height="74" rx="8"/>
+    <text class="h" x="489.0" y="798">Chẩn đoán trước</text>
+    <text class="s" x="489.0" y="820">chỉ đọc, tìm nguyên nhân</text>
+    <text class="tag" x="489.0" y="841" text-anchor="middle">Diagnostician</text></g>
+  <g class="t"><rect x="586" y="780" width="170" height="74" rx="8"/>
+    <text class="h" x="671.0" y="798">Mở PR, xong</text>
+    <text class="s" x="671.0" y="820">còn ô kiểm tay: bạn merge</text>
+    <text class="tag" x="671.0" y="841" text-anchor="middle">Daemon</text></g>
+  <path d="M489 854 V866 H307 V880" marker-end="url(#a)"/>
+  <path d="M489 866 V880" marker-end="url(#a)"/>
+  <path d="M489 866 H671 V880" marker-end="url(#a)"/>
+  <g class="g"><rect x="222" y="882" width="170" height="74" rx="8"/>
+    <text class="h" x="307.0" y="900">Lỗi code</text>
+    <text class="s" x="307.0" y="922">vòng sửa theo kế hoạch</text>
+    <text class="tag" x="307.0" y="943" text-anchor="middle">Developer</text></g>
+  <g class="p"><rect x="404" y="882" width="170" height="74" rx="8"/>
+    <text class="h" x="489.0" y="900">Lỗi đề bài lọt cổng</text>
+    <text class="s" x="489.0" y="922">PR nháp kèm câu hỏi</text>
+    <text class="tag" x="489.0" y="943" text-anchor="middle">Daemon → bạn</text></g>
+  <g class="g"><rect x="586" y="882" width="170" height="74" rx="8"/>
+    <text class="h" x="671.0" y="900">Môi trường, quyền</text>
+    <text class="s" x="671.0" y="922">chờ, tự thử lại 8 × 15'</text>
+    <text class="tag" x="671.0" y="943" text-anchor="middle">Daemon</text></g>
+  <path d="M125 752 V768 H20"/>
+  <path d="M307 752 V768 H125"/>
+  <path d="M222 919 H20 V405 H198" marker-end="url(#a)"/>
+  <text class="l" x="28" y="390">vòng sau · phiên mới khi kẹt</text>
+  <g class="g"><rect x="40" y="980" width="716" height="74" rx="8"/>
+    <text class="h" x="398.0" y="998">Ngân sách cả task: 8 vòng, 6 giờ</text>
+    <text class="s" x="398.0" y="1020">hết thì phần đã làm thành PR nháp, phần chưa đạt thành task "Làm nốt" đang giữ</text>
+    <text class="tag" x="398.0" y="1041" text-anchor="middle">Daemon · Task Rescue Worker cứu task lỗi</text></g>
+  <text class="l" x="40" y="1080">Xanh: agent tự chạy · Xám: tự xử lý khi kẹt · Cam: canh trong lượt · Tím: chỗ cần bạn · dòng nghiêng cuối ô: ai làm</text>
+</svg>

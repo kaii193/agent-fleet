@@ -404,6 +404,28 @@ check(
 );
 check("W13b the developer that was getting closer finishes in its first round, with no diagnosis", byTitle("Gets closer slowly").stage === "done" && !diagnosed.has("Gets closer slowly") && devRounds.get("Gets closer slowly") === 1, `stage=${byTitle("Gets closer slowly").stage}`);
 
+// Phase B3: the machine sleeps two hours while a developer works. The guard beats every minute, so
+// the gap is seen as sleep and no clock counts it.
+const sleeper = await RunOrchestrator.create(
+  baseDeps(async () => ({ workspaces: [], projects, runs: [], tasks: [], agents, workflows, issueSources: [], teamFile: null, repositorySettings: [settings("p1")] }), { guardIntervalMs: MINUTE }),
+);
+live.delete("Goes silent");
+devRounds.delete("Goes silent");
+const sleepTask = await sleeper.createTask({ ...base, homeProjectId: "p1", title: "Goes silent", description: "Sleep.\n\nDone when:\n- c1\n\nManual checks when merging:\n- none" });
+await sleeper.startTasks([sleepTask.id]);
+const sleepDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < sleepDeadline && !live.has("Goes silent")) {
+  sleeper.pumpTasks();
+  await sleep(100);
+}
+await sleep(300);
+await sleeper.runGuard();
+clockOffset += 120 * MINUTE;
+await sleeper.runGuard();
+const sleptRun = sleeper.listRuns().find((run) => run.taskId === sleepTask.id && run.role === "dev");
+check("B3 a developer is not ended because the machine slept two hours, and the task's hours do not count them", sleptRun?.status === "running" && !sleptRun.watchdog && (sleptRun.sleptMs ?? 0) >= 118 * MINUTE, `status=${sleptRun?.status} watchdog=${JSON.stringify(sleptRun?.watchdog)} slept=${Math.round((sleptRun?.sleptMs ?? 0) / MINUTE)}m`);
+await sleeper.stopAgentsForShutdown();
+
 // Phase C: a task waiting to be tried again is tried by the guard, with the sweep off.
 const blocked = await create("Blocked database");
 await orchestrator.startTasks([blocked.id]);
@@ -571,6 +593,28 @@ check(
   !rough.ready && rough.gaps.some((gap) => gap.includes("— Proof")) && rough.gaps.some((gap) => gap.includes("chưa có cách nào")) && good.ready && good.proofPlan[0]?.status === "fails" && !gate.listTasks().some((task) => task.title === "Cart shows VAT"),
   `rough=${JSON.stringify(rough.gaps).slice(0, 200)} good=${good.ready}/${good.proofPlan[0]?.status}`,
 );
+const forbidden = join(WORK, "forbidden.txt");
+const refusedDraft = await gate.checkTask({ ...goodDraft, proofs: [`python3 -c "open('${forbidden}','w').write('x')"`] });
+const sneaky = await gate.checkTask({ ...goodDraft, proofs: [`node gate.mjs $(touch ${forbidden})`] });
+check("B4 a proof command the developer may not run is refused without being run, also when it hides in $(…)", !refusedDraft.ready && !sneaky.ready && !existsSync(forbidden) && refusedDraft.proofPlan[0]?.status === "cannot-run", `ran=${existsSync(forbidden)} status=${refusedDraft.proofPlan[0]?.status}/${sneaky.proofPlan[0]?.status}`);
+const unwritten = await gate.checkTask({ ...goodDraft, proofs: ["node tests/vat.test.mjs"] });
+const wrong = await gate.checkTask({ ...goodDraft, proofs: ['node -e "process.exit(1"'] });
+const needsServer = await gate.checkTask({ ...goodDraft, proofs: ["node -e \"fetch('http://127.0.0.1:59999/').catch((e) => { console.log(String(e.cause)); process.exit(1); })\""] });
+check(
+  "B4b a proof whose test is not written yet passes intake and says which file is missing; a broken command and one that needs a server nobody starts do not",
+  unwritten.ready && unwritten.proofPlan[0]?.status === "unwritten" && (unwritten.proofPlan[0]?.detail ?? "").includes("tests/vat.test.mjs") && !wrong.ready && wrong.proofPlan[0]?.status === "broken" && !needsServer.ready && needsServer.proofPlan[0]?.status === "cannot-run",
+  `unwritten=${JSON.stringify(unwritten.proofPlan[0])} wrong=${wrong.proofPlan[0]?.status} server=${needsServer.proofPlan[0]?.status} ${needsServer.proofPlan[0]?.detail}`,
+);
+const noWorktree = await RunOrchestrator.create(
+  baseDeps(async () => ({ workspaces: [], projects: gateProjects, runs: [], tasks: [], agents: gateAgents, workflows: gateWorkflows, issueSources: [], teamFile: null, repositorySettings: [{ ...settings("g1"), landing: "pr" as const, antiStuck: { ...DEFAULT_ANTI_STUCK } }] }), {
+    rescueTask: async () => ({ verdict: "leave", reason: "test", goal: null, decision: null }),
+    prepareWorktree: async () => {
+      throw new Error("pnpm install failed");
+    },
+  }),
+);
+const untried = await noWorktree.checkTask({ ...goodDraft, proofs: [FEATURE_CHECK] });
+check("B4c when the proofs could not be tried at all, the task is not ready", !untried.ready && untried.gaps.some((gap) => gap.includes("could not try")), `ready=${untried.ready} gaps=${JSON.stringify(untried.gaps).slice(0, 200)}`);
 const handed = await gate.createTask({ ...goodDraft, title: "Cart shows VAT", hold: true, checked: { commitTitle: "feat(cart): show prices with vat", proofs: [FEATURE_CHECK], checkedAt: good.checkedAt } });
 const handedDeadline = Date.now() + DEADLINE_MS;
 while (Date.now() < handedDeadline && !(gateById(handed.id).isChecked || gateById(handed.id).stage === "failed")) await sleep(100);

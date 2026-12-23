@@ -327,6 +327,8 @@ When it trips: the agent's process tree is ended, the run ends as `succeeded` wi
 
 The guard (`orchestrator.ts` `guard`) runs every minute on its own timer, whether or not the sweep is on: it ends silent runs, ticks every watchdog, reads each running developer's worktree, and tries the tasks whose `nextAttemptAt` has come. In `policy: "shadow"` the watchdog only writes `would end run …` to `anti-stuck-shadow.md`.
 
+What counts (corrected on 2026-12-23): only a command that checks something is a check (a test, build or lint command, or one of the task's own gates, acceptance or proof commands), never a `grep` that finds nothing; each check is followed on its own; the `no-result` clock stands still once every check passes again; an edit resets `repeating`, and a different number of failing tests is a different failure. A gap of several guard beats is read as machine sleep: nothing is counted for it, and `Run.sleptMs` keeps it out of the task's hours (`absorbSleep`).
+
 Settings, per repository under `antiStuck.watchdog`: `repeatLimit` (5), `noProgressMinutes` (30, 0 = off), `noResultMinutes` (45, 0 = off), `activeMinutes` (90, 0 = off), `maxTurns` (null). Tool output kept for the watchdog has its start and its end, where test runners print their summary.
 
 ### 5.15 Changing code without getting closer
@@ -347,7 +349,7 @@ A task is still done only when the verifier proves every criterion and no gate t
 A task is reported done only when:
 
 1. **Every criterion works, shown by a command Agent Fleet ran again itself.** The verifier gives, for each criterion it passes, one command that checks it (`<sub>Lệnh: \`…\`</sub>`). Agent Fleet runs that command again in the home worktree (`checkProofs`): it passes, the proof is `rerun`; it fails, the criterion is not met and the work goes back; there is no command, the command is not one the developer may run, or it cannot run here (a server, a key, a time-out), the proof is `weak` and the pull request gets a box "Kiểm tay tiêu chí …" for the person. The pull request lists each criterion with how it was checked (`## Agent Fleet tự kiểm lại`).
-2. **The task's acceptance commands pass when Agent Fleet runs them itself**, after each round, with the gates (`verifyTask`; `antiStuck.rerunAcceptance`, on by default, off for a command too costly to run twice). Before running them, a file they run that the developer changed is put back as it is on the target branch (`restoreYardsticks`): the acceptance commands are the task's yardstick.
+2. **The task's acceptance commands pass when Agent Fleet runs them itself**, after each round, with the gates (`verifyTask`; `antiStuck.rerunAcceptance`, on by default, off for a command too costly to run twice). Files matching `antiStuck.protectedPaths` (measuring scripts the repository names; empty by default) that the developer changed are put back first (`restoreProtected`). Any other file an acceptance command names and the developer changed is left as it is and becomes a box on the pull request: it may be the product itself, or a test the task extends.
 3. **No gate that passed on the target branch fails.**
 4. **Nothing that can make checks pass without the product working is left unseen**: an existing test, snapshot, fixture or CI file changed or deleted, or a mock, fake or stub added outside the tests (`suspect-changes.ts`), is a box on the pull request for the person.
 5. **The criteria cover the request.** At intake the supervisor names any concrete outcome the request asks for that no "Done when:" line checks (`Uncovered:`); the handover gate stops such a task at intake (R10), while its author can still add the criterion.
@@ -388,6 +390,15 @@ Acceptance is QC's, on its own output, and needs proof: for each criterion QC ru
 - **One page per task**: the app's first tab, `summary.md`, written from the task's state: where it stands, what it used, each criterion and how it was checked, what is left for the person, and where the details are.
 
 Settings to review after the shadow week, and drop if nobody needs to change them: `watchdog.repeatLimit`, `watchdog.activeMinutes`, `watchdog.maxTurns`, `resumeSessions`, `rerunAcceptance`, `requireProofFiles`, `codeReviewModel`, `probeAcceptance`, `exclusivePaths`, `installCommand`.
+
+### 5.20 Corrections from the review of 2026-12-23
+
+- **Checks belong to a repository.** `passing` and `failures` name a check as `<repository>: <command>` (`checkName`), so the same gate passing in one repository no longer makes its failure in another look like a regression. Going back after a regression picks only a round where the regressed check passed.
+- **Proof commands at intake.** A command is checked against the developer's allowlist before it runs, by a parser that respects quotes and refuses `$(…)`, backticks and redirects to files (`command-parts.ts`). What it did on the target branch is one of: `fails` (good), `unwritten` (its test or script does not exist yet; good, and named), `passes`, `broken` (the command itself is wrong) or `cannot-run` (a server nobody starts, a missing package, a refused command). When nothing could be tried, the task is not ready.
+- **A missing report is not a verdict.** Old QC and code review reports are put aside before a new run. QC that writes nothing runs again once; so does the code review, and after a second silence the code is left for a person (`isCodeUnreviewed`) and never merges on its own.
+- **`(kiểm tay)` stays with the person**, whatever command QC gives, and also when a planner rewrote the criteria (`manualCriteriaOf`).
+- **The code review runs on a model the developers did not use**: `codeReviewModel`, else `escalationModel`, else `opus` or `sonnet`, whichever differs from the model the developers' sessions reported (`Run.modelUsed`).
+- **A reopened task** starts with fresh QC and code review state. **Snapshots** of settled or deleted tasks are removed from the repository every hour (`pruneSnapshots`). When every criterion was kept from the last round, QC goes straight to its last full pass.
 
 ## 6. Data and settings changes
 
@@ -436,7 +447,7 @@ Settings to review after the shadow week, and drop if nobody needs to change the
 | Less waste, code review, summary (5.19) | `task-coordinator.ts` `skipQc`, `carriedCriteria`, `mergeCarried`, `checkProofs`, `startCodeReview`, `finishCodeReview`, `summaryOf`; app `TaskDocumentTabs.tsx` |
 | Intake in the chat, proof files (5.18) | `mcp/src/tools.ts` `check_task`, `create_task` `checked`; `orchestrator.ts` `checkTask`, `probeOnTarget`, `requiresIssue`; `task-coordinator.ts` `checkDraft`, `finishPreCheckedIntake`, `checkProofs`; `handover-gate.ts` `planProofs`, `criteriaWithoutProof`; `acceptance-proof.ts` (files) |
 | Task problems at intake (5.17) | `task-scheduler.ts` `readReadinessVerdict` (`Spec:`, `Proof n:`); `task-coordinator.ts` `startReadinessCheck`, `judgeProofPlan`, `describeProofPlan`, `updateTask`; `orchestrator.ts` `probeAcceptance`; `task-sweep.ts` `taskOutcomesOf` |
-| What done means (5.16) | `task-coordinator.ts` `checkProofs`, `suspectChangesIn`, `isProven`, `changedByPerson`; `orchestrator.ts` `verifyTask`, `restoreYardsticks`, `runInHomeWorktree`; `suspect-changes.ts`; `task-sweep.ts` `taskOutcomesOf`; `task-landing.ts` `pullRequestHead` |
+| What done means (5.16) | `task-coordinator.ts` `checkProofs`, `suspectChangesIn`, `isProven`, `changedByPerson`; `orchestrator.ts` `verifyTask`, `restoreProtected`, `runInHomeWorktree`; `suspect-changes.ts`; `task-sweep.ts` `taskOutcomesOf`; `task-landing.ts` `pullRequestHead` |
 | Handover gate (R1–R9) | `handover-gate.ts`; `task-coordinator.ts` `runIntakeChecks`, `checkReadyForHandover`, re-check on Start in `startTogether`; `orchestrator.ts` `rescuerActsOn` |
 | Settings | `shared/src/domain.ts` (`AntiStuckSettings`, `DEFAULT_ANTI_STUCK`), `state-store.ts` (`antiStuckSchema`), `team-file.ts` |
 

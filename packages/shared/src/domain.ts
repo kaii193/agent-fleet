@@ -141,6 +141,10 @@ export interface Task {
   codeReviewRunId?: string | null | undefined;
   codeReviewed?: boolean | undefined;
   codeReviewBlocks?: number | undefined;
+  // How often the code review or QC ended without writing its report, and whether the code review
+  // never came through at all (a person must read the code).
+  missingReports?: { codeReview: number; qc: number } | undefined;
+  isCodeUnreviewed?: boolean | undefined;
   // A problem with the task itself found only after it was handed over: intake should have caught it.
   specEscape?: { at: string; reason: string } | null | undefined;
   isChecking?: boolean;
@@ -319,6 +323,11 @@ export interface AntiStuckSettings {
   // Each criterion QC passes must name a file of its own output (a response, a screenshot, a
   // script's output) in the task's qc folder, or it counts as not met.
   requireProofFiles: boolean;
+  // Files a developer may not change to make a check pass (globs, such as "scripts/accept/**"):
+  // Agent Fleet puts them back before it runs the checks. Name only measuring scripts, never product
+  // code or tests a task may have to extend. A changed file an acceptance command names, but not
+  // listed here, is a box on the pull request instead.
+  protectedPaths: string[];
   // Once QC passed every criterion, one code review of the diff before the pull request, on
   // codeReviewModel when set (a model other than the developer's).
   codeReview: boolean;
@@ -362,6 +371,7 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   handoverGate: true,
   rerunAcceptance: true,
   requireProofFiles: true,
+  protectedPaths: [],
   codeReview: true,
   codeReviewModel: null,
 };
@@ -395,8 +405,9 @@ export interface PlannedProof {
   command: string | null;
   // fails: fails on the target branch, as it should before the change; passes: already passes, so it
   // proves nothing; cannot-run: it cannot run here; none: no command; manual: the person accepted
-  // checking it by hand ("(kiểm tay)" on the criterion).
-  status: "fails" | "passes" | "cannot-run" | "none" | "manual";
+  // checking it by hand ("(kiểm tay)" on the criterion); unwritten: it runs a test or script the
+  // developer will write; broken: the command itself is wrong.
+  status: "fails" | "passes" | "cannot-run" | "none" | "manual" | "unwritten" | "broken";
   detail: string;
 }
 
@@ -551,6 +562,9 @@ export interface Run {
   resumeSessionId?: string | null | undefined;
   // Set when the watchdog ended the run because it was stuck while running.
   watchdog?: { kind: RunWatchdogKind; detail: string } | null | undefined;
+  // The model the session really ran on, and time the machine slept during the run.
+  modelUsed?: string | null | undefined;
+  sleptMs?: number | undefined;
   // The agent's process, so a restarted daemon can end one the old daemon left running.
   pid?: number | null | undefined;
   spawnedAt?: string | null | undefined;

@@ -106,14 +106,23 @@ export function judgeProgress(ledger: readonly LedgerRound[]): ProgressJudgement
   return { kind: streak === 0 ? "progress" : "no-progress", streak, reason };
 }
 
-// The round whose state is best to go back to: the most criteria met, the latest on a tie.
-export function bestRoundOf(ledger: readonly LedgerRound[]): LedgerRound | null {
+// The round whose state is best to go back to: the most criteria met, the latest on a tie. With
+// mustPass, only a round where each of those checks passed: going back to one where the check was
+// already broken would keep the breakage.
+export function bestRoundOf(ledger: readonly LedgerRound[], mustPass: readonly string[] = []): LedgerRound | null {
   let best: LedgerRound | null = null;
   for (const round of ledger) {
     if (Object.keys(round.snapshots).length === 0) continue;
+    if (!mustPass.every((check) => round.passing.includes(check))) continue;
     if (!best || round.met.length >= best.met.length) best = round;
   }
   return best;
+}
+
+// A check of one repository, as the ledger names it: two repositories often run the same command,
+// and one passing says nothing about the other.
+export function checkName(repository: string, command: string): string {
+  return `${repository}: ${command}`;
 }
 
 // A stable check (a gate Agent Fleet runs itself) that passed in an earlier round and fails now.

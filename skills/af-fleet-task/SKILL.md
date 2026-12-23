@@ -83,7 +83,7 @@ Write each "Done when" line as `<behaviour> — Proof: <how> → <what it must s
 
 | Type | Line template | Planned command |
 |---|---|---|
-| feature-api | `<who> calls <METHOD /path> with <case> and gets <status> with <field = value> — Proof: curl <METHOD /path> as <account> → status <n>, body has <field = value>` | a script under the task's folder that starts nothing by hand, calls the endpoint and exits 1 unless status and field match |
+| feature-api | `<who> calls <METHOD /path> with <case> and gets <status> with <field = value> — Proof: curl <METHOD /path> as <account> → status <n>, body has <field = value>` | a test or script in the repository (the developer writes it; name its file) that starts and stops the app itself, calls the endpoint and exits 1 unless status and field match |
 | feature-ui | `<who> on <screen>, <state>, sees <text or element> — Proof: screenshot of <screen> in <state>, plus a Playwright check → the page shows <text>` | the repository's Playwright test for that screen, asserting the text; `(kiểm tay)` only for how it looks |
 | llm-behavior | `asking <input> gives <expected answer or block> — Proof: eval <file or cases> on the real model, <n> runs → at least <threshold>` | the eval command with its threshold, exiting 1 below it |
 | bugfix | `<the steps of the report> no longer <wrong result>; it <right result> — Proof: script reproducing the report → prints <right result>` | that script, exiting 1 while the bug is there |
@@ -218,8 +218,8 @@ The user is here only now: after `create_task`, nobody can fix the task itself, 
    - no open decision that changes what the user gets (a format, an audience, which screen) is left unanswered.
 
    Ask the user about every problem in one message, and fix the task with their answers.
-2. **Plan one proof command per "Done when" line**: run from the repository root, it checks that line and exits non-zero while the feature is missing (an existing test, a test the developer will write with its file named, a curl against the app the repository's scripts start, a short script). `null` for a `(kiểm tay)` line.
-3. **Call `check_task`** with the task and those `proofs`, and with `commit_title` in the repository's format. Agent Fleet checks the handover conditions and the services, and runs every proof on the target branch, where each must fail. It can take a few minutes; say so. Fix each gap with the user and call it again until `ready` is true.
+2. **Plan one proof command per "Done when" line**: run from the repository root, it checks that line and exits non-zero while the feature is missing (an existing test, a test or script the developer will write, with its file named, or a short inline `node -e`). It starts and stops any server it needs itself, and uses no `$(…)` and no redirect to a file, which Agent Fleet refuses to run. `null` for a `(kiểm tay)` line.
+3. **Call `check_task`** with the task and those `proofs`, and with `commit_title` in the repository's format. Agent Fleet checks the handover conditions and the services, and runs every proof on the target branch, where each must fail. It can take a few minutes; say so. Fix each gap with the user and call it again until `ready` is true. A proof marked `unwritten` is fine: its file is not there yet and the developer writes it. Read its file name once more, because a typo looks the same.
 
 ## 6. Confirm, then create
 

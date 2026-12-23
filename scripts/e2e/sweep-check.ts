@@ -94,6 +94,8 @@ const deps: OrchestratorDependencies = {
     clearDaemonLog: async () => undefined,
   },
   sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir },
+  // The check moves the clock itself; with a beating guard such a jump would read as machine sleep.
+  guardIntervalMs: 0,
   landingGit: {
     fetchTarget: async () => "origin/main",
     commitAll: async () => false,

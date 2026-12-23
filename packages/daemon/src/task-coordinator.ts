@@ -1,16 +1,16 @@
 import { existsSync } from "node:fs";
-import { appendFile, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
-import { bestRoundOf, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
+import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
 import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
 import { snapshotRef } from "./snapshot.ts";
-import { handoverGaps, planProofs } from "./handover-gate.ts";
+import { criterionKey, filesNamedIn, handoverGaps, isManualCriterion, planProofs, type ProbedCommand, type ProbeOutcome } from "./handover-gate.ts";
 import { triedFrom } from "./tried.ts";
-import { classifyCheckFailure, isFailure, type CheckResult } from "./check-compare.ts";
+import { classifyCheckFailure, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
@@ -26,12 +26,24 @@ import { BLOCKING_RULES } from "./review-rules.ts";
 // reproduced every completion criterion itself and showed it met with its own evidence (a
 // screenshot, a request and response, a script's or a command's output). Agent Fleet's own run of
 // the repository's gates is not proof of the task: it only shows nothing else broke.
+function isCleanPass(result: CheckResult | undefined): boolean {
+  return result !== undefined && !isFailure(result) && !hasNoTests(result);
+}
+
+// The criteria the person who gave the task chose to check by hand, from the task as they wrote it:
+// a planner that rewrites the list cannot drop them.
+export function manualCriteriaOf(task: Task): string[] {
+  const byKey = new Map<string, string>();
+  for (const criterion of [...criteriaOf(task.description), ...task.criteria]) if (isManualCriterion(criterion) && !byKey.has(criterionKey(criterion))) byKey.set(criterionKey(criterion), criterion);
+  return [...byKey.values()];
+}
+
 export function isProven(task: Task): boolean {
   const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
   // Proven means every criterion was shown to work by a command Agent Fleet ran again itself, and
   // nothing in the change needs a person's eye; anything less waits for a person to merge.
   const isRerunEverywhere = (task.proofChecks ?? []).every((check) => check.strength === "rerun");
-  return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && (task.suspectChanges ?? []).length === 0;
+  return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && manualCriteriaOf(task).length === 0 && !task.isCodeUnreviewed && (task.suspectChanges ?? []).length === 0;
 }
 
 export class TaskError extends Error {
@@ -63,7 +75,7 @@ export interface AcceptanceProbe {
   cannotRun: string | null;
   alreadyPasses: string[];
   // Every command run on the target branch, acceptance commands and planned proofs alike.
-  results?: { command: string; outcome: "fails" | "passes" | "cannot-run"; detail: string }[];
+  results?: { command: string; outcome: ProbeOutcome; detail: string }[];
 }
 
 export interface LandingRequest {
@@ -187,6 +199,12 @@ const QC_DIRECTORY = "qc";
 const PREVIOUS_REVIEW_FILE = "review-previous.md";
 const CODE_REVIEW_FILE = "code-review.md";
 const SUMMARY_FILE = "summary.md";
+const PREVIOUS_CODE_REVIEW_FILE = "code-review-previous.md";
+const MANUAL_DETAIL = "bạn đã chọn tự kiểm tiêu chí này (kiểm tay) lúc giao việc.";
+const PROBE_FAILED = "Agent Fleet could not try the commands on the target branch: the worktree for it could not be made (see the daemon log). A developer's worktree would fail the same way.";
+const MAX_MISSING_REPORTS = 1;
+// Claude Code model aliases, strongest first.
+const CODE_REVIEW_MODELS = ["opus", "sonnet"];
 const QC_SKIPPED_MARKER = "<!-- agent-fleet: qc skipped -->";
 const MAX_CODE_REVIEW_BLOCKS = 2;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -247,7 +265,22 @@ const STOPPED_BY_PERSON_SUMMARY = "Bạn đã dừng task này; không có lỗi
 const MAX_AUTOMATIC_RETRIES = 3;
 const RETRY_DELAY_MS = 15 * 60 * 1000;
 const PERSON_ONLY_RETRIES = 1;
+// What QC and the code review found, for work that starts over or is reopened: new code is reviewed
+// again, and nothing is taken over from the review of the old code.
+const FRESH_REVIEW = {
+  proofChecks: [],
+  suspectChanges: [],
+  qcCarried: [],
+  qcFinalPass: false,
+  codeReviewRunId: null,
+  codeReviewed: false,
+  codeReviewBlocks: 0,
+  missingReports: { codeReview: 0, qc: 0 },
+  isCodeUnreviewed: false,
+} satisfies Partial<Task>;
+
 const FRESH_PROGRESS = {
+  ...FRESH_REVIEW,
   workflowName: "",
   steps: [],
   stepIndex: 0,
@@ -784,6 +817,7 @@ export class TaskCoordinator {
       stopKind: null,
       ladderStep: 0,
       spent: { ...task.spent, granted: task.spent.granted + Math.max(0, task.spent.rounds - task.spent.granted) },
+      ...FRESH_REVIEW,
     });
     await this.host.persist();
     await this.startDevStep(taskId);
@@ -868,7 +902,7 @@ export class TaskCoordinator {
       "Spec: none | <each problem with the task itself, written as one question its author can answer, separated by \" ; \">",
       ...(task.criteria.length > 0 ? task.criteria : criteriaOf(task.description)).map((criterion, index) => `Proof ${index + 1}: \`<command>\` | none   (for: ${criterion})`),
       "For Spec, name only these problems: a criterion that cannot be checked (no who, case or expected result, such as 'faster' or 'nicer'); criteria that contradict each other or an acceptance command; something the task assumes that the repository shows is false (a field, screen, endpoint, file or command it names does not exist); work this machine cannot do (a production key or service missing from .env and the workspace context); an open decision that changes what the user gets (a format, an audience, which screen) that neither the task nor a decision above answers. Small choices are not problems: the planner makes them. When in doubt, none.",
-      "For each Proof line, give one command, run from the repository root, that checks that criterion and exits non-zero while the feature is missing: an existing test, a test command for a test the developer will write (name the file), a curl against the app the repository's own scripts start, or a short node or python script under the task's folder. It must need nothing started by hand. Write none when no command can check it (a look, a feeling, a production-only effect).",
+      "For each Proof line, give one command, run from the repository root, that checks that criterion and exits non-zero while the feature is missing: an existing test, a test or script the developer will write in the repository (name its file; it may not exist yet), or a short inline `node -e` or `python -c`. It must start and stop any server it needs itself, and use no $(…) and no redirect to a file. Write none when no command can check it (a look, a feeling, a production-only effect).",
       "For Uncovered, read the request (the description above its \"Done when:\" list) and name only a concrete outcome it asks for (a screen, a field, an answer, a case, a number) that no \"Done when:\" line would check. Background, motivation and how to build it are not outcomes. When in doubt, write none: this is the one thing that sends a task back to its author.",
     ].join("\n");
     const run = await this.startRun({
@@ -926,10 +960,21 @@ export class TaskCoordinator {
     const gaps = handoverGaps(pseudo, { landsByPullRequest: this.host.landsByPullRequest(input.homeProjectId), rescuerActs: this.host.rescuerActsOn(input.homeProjectId), developerCommands: developer?.commandAllowlist ?? null });
     const environment = await this.host.checkEnvironment(input.homeProjectId);
     if (!environment.ok) gaps.push(`${this.host.requireProject(input.homeProjectId).name} is not ready: ${environment.detail}`);
-    const planned = proofs.filter((command): command is string => Boolean(command));
-    const probe = settings.probeAcceptance ? await this.host.probeOnTarget(input.homeProjectId, draft.targetBranch, draft.acceptance ?? [], planned).catch(() => null) : null;
+    const allowed = developer?.commandAllowlist ?? [];
+    const planned = proofs.filter((command): command is string => command !== null && isCommandAllowed(command, allowed));
+    const acceptance = (draft.acceptance ?? []).filter((command) => isCommandAllowed(command, allowed));
+    let probed: readonly ProbedCommand[] | null = null;
+    let probe: AcceptanceProbe | null = null;
+    if (settings.probeAcceptance) {
+      probe = await this.host.probeOnTarget(input.homeProjectId, draft.targetBranch, acceptance, planned).catch((error: unknown) => {
+        this.host.reportError("check_task could not try the commands on the target branch", error);
+        gaps.push(PROBE_FAILED);
+        return null;
+      });
+      probed = probe?.results ?? [];
+    }
     if (probe?.cannotRun) gaps.push(probe.cannotRun);
-    const { proofPlan, problems } = planProofs(criteria, proofs, probe?.results ?? null, developer?.commandAllowlist ?? []);
+    const { proofPlan, problems } = planProofs(criteria, proofs, probed, allowed);
     gaps.push(...problems);
     return { ready: gaps.length === 0, gaps, proofPlan, needsIssue: this.host.requiresIssue(input.homeProjectId), checkedAt: this.host.now().toISOString() };
   }
@@ -1454,10 +1499,14 @@ export class TaskCoordinator {
       await this.skipQc(taskId, reviewPath);
       return;
     }
-    const carried = this.isEnforcing(task) && !task.qcFinalPass ? await this.carriedCriteria(taskId) : [];
-    this.update(taskId, { qcCarried: carried });
-    if (existsSync(reviewPath)) await copyFile(reviewPath, join(directory, PREVIOUS_REVIEW_FILE));
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    let carried = this.isEnforcing(task) && !task.qcFinalPass ? await this.carriedCriteria(taskId) : [];
+    // Nothing left to test but what still passes: this is the last full pass already.
+    const isAllCarried = criteria.length > 0 && carried.length >= criteria.length;
+    if (isAllCarried) carried = [];
+    this.update(taskId, { qcCarried: carried, ...(isAllCarried ? { qcFinalPass: true } : {}) });
+    // The old report goes aside: a QC run that writes nothing must not be judged by it.
+    await this.setReviewAside(taskId);
     // With completion criteria the step is a verification by an agent with no context of the work;
     // a task without criteria falls back to a review of the diff, and is never counted as proven.
     const isVerifier = criteria.length > 0;
@@ -1531,9 +1580,21 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  // Keeps QC's last real report, whose sections later rounds may take over; the note of a round where
+  // QC did not run is not one.
+  private async setReviewAside(taskId: string): Promise<void> {
+    const directory = this.taskDirectory(taskId);
+    const reviewPath = join(directory, REVIEW_FILE);
+    const current = await readOptional(reviewPath);
+    if (current === null) return;
+    if (current.includes(QC_SKIPPED_MARKER)) await rm(reviewPath, { force: true });
+    else await rename(reviewPath, join(directory, PREVIOUS_REVIEW_FILE));
+  }
+
   private async skipQc(taskId: string, reviewPath: string): Promise<void> {
     const task = this.requireTask(taskId);
     const failures = task.verification?.failures ?? [];
+    await this.setReviewAside(taskId);
     await writeFile(reviewPath, [
       QC_SKIPPED_MARKER,
       "# Agent Fleet: kiểm thật fail, QC chưa chạy vòng này",
@@ -1554,12 +1615,14 @@ export class TaskCoordinator {
   private async carriedCriteria(taskId: string): Promise<string[]> {
     const task = this.requireTask(taskId);
     const last = task.ledger.at(-1);
-    const strong = (task.proofChecks ?? []).filter((check) => check.strength === "rerun" && check.command && last?.met.includes(check.criterion));
+    const strong = (task.proofChecks ?? []).filter((check) => check.strength === "rerun" && check.command && last?.met.some((criterion) => criterionKey(criterion) === criterionKey(check.criterion)));
     if (strong.length === 0) return [];
-    const ranThisRound = new Set(task.verification?.passing ?? []);
+    const ranThisRound = this.homeChecksPassed(task);
     const toRun = [...new Set(strong.map((check) => check.command ?? "").filter((command) => !ranThisRound.has(command)))];
     const results = new Map((await this.host.runInHomeWorktree(taskId, toRun).catch(() => [])).map((result) => [result.command, result]));
-    return strong.filter((check) => ranThisRound.has(check.command ?? "") || (results.has(check.command ?? "") && !isFailure(results.get(check.command ?? "") as CheckResult))).map((check) => check.criterion);
+    const stillPassing = new Set(strong.filter((check) => ranThisRound.has(check.command ?? "") || isCleanPass(results.get(check.command ?? ""))).map((check) => criterionKey(check.criterion)));
+    // By the task's own wording: QC may have shortened a criterion in its heading.
+    return (task.criteria.length > 0 ? task.criteria : criteriaOf(task.description)).filter((criterion) => stillPassing.has(criterionKey(criterion)));
   }
 
   // QC wrote sections only for the criteria it tested; the kept ones come back from its last report.
@@ -1569,11 +1632,18 @@ export class TaskCoordinator {
     const current = await readOptional(reviewPath);
     const previous = await readOptional(join(this.taskDirectory(taskId), PREVIOUS_REVIEW_FILE));
     if (!current || !previous || current.includes(QC_SKIPPED_MARKER)) return;
-    const blocks = (acceptanceProofOf(previous) ?? "").split(/^(?=###\s)/m).filter((block) => carried.some((criterion) => block.split("\n")[0]?.includes(criterion)));
+    const keptKeys = new Set(carried.map(criterionKey));
+    const blocks = (acceptanceProofOf(previous) ?? "").split(/^(?=###\s)/m).filter((block) => keptKeys.has(criterionKey((block.split("\n")[0] ?? "").replace(/^###\s*/, ""))));
     if (blocks.length === 0) return;
     const kept = blocks.map((block) => `${block.trimEnd()}\n\n_(giữ từ vòng trước: Agent Fleet chạy lại lệnh của QC và vẫn pass)_\n`).join("\n");
     const heading = current.indexOf(PROOF_SECTION_HEADING);
-    if (heading < 0) return;
+    if (heading < 0) {
+      // QC left the section out: put it in before its summary, so what was kept is not lost.
+      const end = current.search(/^\s*\**(?:Summary|Verdict)\s*:/m);
+      const before = end < 0 ? current.length : end;
+      await writeFile(reviewPath, `${current.slice(0, before).trimEnd()}\n\n${PROOF_SECTION_HEADING}\n\n${kept}\n${current.slice(before)}`, "utf8");
+      return;
+    }
     const next = current.slice(heading + PROOF_SECTION_HEADING.length).search(/^## /m);
     const at = next < 0 ? current.length : heading + PROOF_SECTION_HEADING.length + next;
     await writeFile(reviewPath, `${current.slice(0, at).trimEnd()}\n\n${kept}\n${current.slice(at)}`, "utf8");
@@ -1600,10 +1670,22 @@ export class TaskCoordinator {
       `Write your report to exactly ${path} in Vietnamese for the task's owner: each blocking finding with its file and line, then \`## Gợi ý\`. End with \`Summary: <one or two plain sentences>\` and \`Verdict: clear|blocking\`.`,
       "Do not change any code. You run unattended: never ask questions.",
     ].join("\n");
-    const run = await this.startRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: reviewStep.agentId, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...worktrees], model: settings.codeReviewModel });
+    if (existsSync(path)) await rename(path, join(directory, PREVIOUS_CODE_REVIEW_FILE));
+    const run = await this.startRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: reviewStep.agentId, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...worktrees], model: this.codeReviewModelOf(task) });
     this.update(taskId, { stage: "reviewing", codeReviewRunId: run.id });
     await this.host.persist();
     return true;
+  }
+
+  // A second pair of eyes should not be the same model that wrote the code: the model set for it,
+  // else one that differs from what the developers really ran on.
+  private codeReviewModelOf(task: Task): string | null {
+    const settings = this.antiStuckOf(task);
+    if (settings.codeReviewModel) return settings.codeReviewModel;
+    const used = task.devRunIds.map((runId) => this.host.requireRun(runId)).map((run) => (run.modelUsed ?? run.model ?? "").toLowerCase()).filter(Boolean);
+    if (used.length === 0) return null;
+    const candidates = [settings.escalationModel, ...CODE_REVIEW_MODELS].filter((model): model is string => Boolean(model));
+    return candidates.find((candidate) => used.every((model) => !model.includes(candidate.toLowerCase()))) ?? null;
   }
 
   private async finishCodeReview(taskId: string): Promise<void> {
@@ -1612,6 +1694,17 @@ export class TaskCoordinator {
     const verdict = readReviewVerdict(report);
     const task = this.requireTask(taskId);
     this.update(taskId, { codeReviewRunId: null });
+    if (verdict === null) {
+      // No report or no verdict is not a pass: review again once, then leave the code to a person.
+      const missing = task.missingReports ?? { codeReview: 0, qc: 0 };
+      if (missing.codeReview < MAX_MISSING_REPORTS) {
+        this.update(taskId, { missingReports: { ...missing, codeReview: missing.codeReview + 1 } });
+        if (await this.startCodeReview(taskId)) return;
+      }
+      this.update(taskId, { codeReviewed: true, isCodeUnreviewed: true, personTodos: withTodos(task.personTodos, ["Đọc code trước khi merge: lượt review code kết thúc hai lần mà không có kết luận, nên chưa ai review code này."]) });
+      await this.finishStep(taskId);
+      return;
+    }
     if (verdict !== "blocking") {
       this.update(taskId, { codeReviewed: true });
       await this.finishStep(taskId);
@@ -1662,6 +1755,16 @@ export class TaskCoordinator {
     const reviewPath = join(this.taskDirectory(taskId), REVIEW_FILE);
     await this.mergeCarried(taskId, reviewPath);
     const review = await this.readMasked(reviewPath);
+    if (!review?.trim() && this.isEnforcing(this.requireTask(taskId))) {
+      const missing = this.requireTask(taskId).missingReports ?? { codeReview: 0, qc: 0 };
+      if (missing.qc < MAX_MISSING_REPORTS) {
+        // QC ended without a report: that says nothing about the work, so QC runs again, once.
+        this.update(taskId, { missingReports: { ...missing, qc: missing.qc + 1 } });
+        await this.startReview(taskId);
+        return;
+      }
+    }
+    if (review?.trim()) this.update(taskId, { missingReports: { codeReview: this.requireTask(taskId).missingReports?.codeReview ?? 0, qc: 0 } });
     const reviewVerdict = review ? readReviewVerdict(review) : null;
     const reviewSummary = review ? (SUMMARY_PATTERN.exec(review)?.[1]?.trim() ?? null) : null;
     const verification = this.requireTask(taskId).verification;
@@ -1687,6 +1790,9 @@ export class TaskCoordinator {
     if (verdict === "clear") {
       const weak = proofChecks.filter((check) => check.strength === "weak");
       if (weak.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
+      const weakKeys = new Set(weak.map((check) => criterionKey(check.criterion)));
+      const unlisted = manualCriteriaOf(this.requireTask(taskId)).filter((criterion) => !weakKeys.has(criterionKey(criterion)));
+      if (unlisted.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, unlisted.map((criterion) => `Kiểm tay tiêu chí "${criterion}": ${MANUAL_DETAIL}`)) });
       const suspects = this.requireTask(taskId).suspectChanges ?? [];
       if (suspects.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
       // Some criteria were kept from earlier rounds: QC tests everything once more, in full, before
@@ -1808,6 +1914,7 @@ export class TaskCoordinator {
     if (!agent) throw new TaskError(`Task ${taskId} has no developer to diagnose with`);
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
     const diagnosisPath = join(directory, DIAGNOSIS_FILE);
+    await rm(diagnosisPath, { force: true });
     const verificationPath = await this.writeVerification(taskId, await this.host.verify(taskId));
     const developerLogPath = join(directory, DEVELOPER_LOG_FILE);
     await writeFile(developerLogPath, `# What the developer's last run did, newest last\n\n${this.host.maskSecrets(await this.host.developerLogOf(taskId))}\n`, "utf8");
@@ -2174,7 +2281,7 @@ export class TaskCoordinator {
     if (this.spentRuns.has(run.id)) return;
     this.spentRuns.add(run.id);
     const spent = this.requireTask(taskId).spent;
-    const activeMs = run.startedAt && run.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : 0;
+    const activeMs = run.startedAt && run.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt) - (run.sleptMs ?? 0)) : 0;
     this.update(taskId, { spent: { ...spent, costUsd: spent.costUsd + (run.totalCostUsd ?? 0), activeMs: spent.activeMs + activeMs } });
   }
 
@@ -2358,6 +2465,12 @@ export class TaskCoordinator {
     notes.push(`Agent Fleet put the code back to how it was after round ${before.round}, before the developer started changing code without getting closer. What round ${last.round} changed is kept in its snapshot (${Object.values(last.snapshots).join(", ") || "none"}) and its attempts are listed above.`);
   }
 
+  // Commands Agent Fleet ran this round in the task's home repository, and that passed.
+  private homeChecksPassed(task: Task): Set<string> {
+    const prefix = checkName(this.host.requireProject(task.homeProjectId).name, "");
+    return new Set((task.verification?.passing ?? []).filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length)));
+  }
+
   // The verifier's word that a criterion works is checked: Agent Fleet runs the command it gave for
   // that criterion again itself. A command that passes is strong proof; one that fails means the
   // criterion is not met; no command, or one that cannot run here (a server, a key), leaves it to a
@@ -2368,23 +2481,28 @@ export class TaskCoordinator {
     if (proofs.length === 0) return [];
     const allowed = this.developerOf(task)?.commandAllowlist ?? [];
     // A command Agent Fleet already ran this round (a gate or an acceptance command) is not run again.
-    const ranThisRound = new Set(task.verification?.passing ?? []);
-    const carried = new Set(task.qcCarried ?? []);
-    const earlier = new Map((task.proofChecks ?? []).map((check) => [check.criterion, check]));
-    const runnable = [...new Set(proofs.filter((proof) => !carried.has(proof.criterion)).map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed) && !ranThisRound.has(command ?? "")))];
+    const ranThisRound = this.homeChecksPassed(task);
+    const carried = new Set((task.qcCarried ?? []).map(criterionKey));
+    const manual = new Set(manualCriteriaOf(task).map(criterionKey));
+    const earlier = new Map((task.proofChecks ?? []).map((check) => [criterionKey(check.criterion), check]));
+    const runnable = [...new Set(proofs.filter((proof) => !carried.has(criterionKey(proof.criterion))).map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed) && !ranThisRound.has(command ?? "")))];
     const results = new Map((await this.host.runInHomeWorktree(taskId, runnable).catch(() => [])).map((result) => [result.command, result]));
     for (const command of ranThisRound) if (!results.has(command)) results.set(command, { command, exitCode: 0, tail: "", isTimedOut: false });
     const requireFiles = this.antiStuckOf(task).requireProofFiles;
     const directory = this.taskDirectory(taskId);
     return proofs.map((proof): ProofCheck => {
-      const kept = carried.has(proof.criterion) ? earlier.get(proof.criterion) : undefined;
+      const key = criterionKey(proof.criterion);
+      const kept = carried.has(key) ? earlier.get(key) : undefined;
       if (kept) return kept;
       const command = proof.command ?? null;
       const files = (proof.files ?? []).filter((file) => existsSync(join(directory, file)));
+      // The person chose to check this one: no command an agent offers stands in for that.
+      if (manual.has(key)) return { criterion: proof.criterion, strength: "weak", command, files, detail: MANUAL_DETAIL };
       if (requireFiles && files.length === 0) return { criterion: proof.criterion, strength: "failed", command, detail: "QC ghi Đạt nhưng không lưu tệp đầu ra nào cho tiêu chí này, nên chưa có bằng chứng" };
       if (!command) return { criterion: proof.criterion, strength: "weak", command: null, files, detail: "QC không ghi lệnh nào để chạy lại; bằng chứng chỉ là ảnh hoặc mô tả." };
       const result = results.get(command);
       if (!result) return { criterion: proof.criterion, strength: "weak", command, files, detail: "lệnh của QC nằm ngoài các lệnh developer được chạy, Agent Fleet không chạy lại." };
+      if (hasNoTests(result)) return { criterion: proof.criterion, strength: "failed", command, files, detail: "lệnh không tìm thấy test nào để chạy, nên không chứng minh được gì" };
       if (!isFailure(result)) return { criterion: proof.criterion, strength: "rerun", command, files, detail: "Agent Fleet chạy lại và lệnh pass." };
       const kind = classifyCheckFailure(result);
       const tail = result.tail.trim().split(/\r?\n/).slice(-3).join(" / ").slice(0, 300);
@@ -2399,7 +2517,8 @@ export class TaskCoordinator {
     for (const runId of task.devRunIds) {
       const project = this.host.requireProject(this.host.requireRun(runId).projectId);
       const diff = (await readOptional(join(this.taskDirectory(taskId), DIFF_DIRECTORY, `${project.name}.diff`))) ?? "";
-      lines.push(...suspectChangesOf(diff, project.name));
+      const measuring = project.id === task.homeProjectId ? task.acceptance.flatMap(filesNamedIn) : [];
+      lines.push(...suspectChangesOf(diff, project.name, measuring));
     }
     return lines;
   }
@@ -2427,7 +2546,7 @@ export class TaskCoordinator {
     const stuck = task.ledger.at(-1)?.stuckRun;
     if (stuck) notes.push(`Agent Fleet ended the last developer run while it was still running, because it was stuck: ${stuck}. This round starts a new session: read ${ROUNDS_FILE} and do something different.`);
     const regressed = regressedChecks(task.ledger);
-    const best = regressed.length > 0 ? bestRoundOf(task.ledger.slice(0, -1)) : null;
+    const best = regressed.length > 0 ? bestRoundOf(task.ledger.slice(0, -1), regressed) : null;
     if (best && isEnforcing) {
       for (const runId of task.devRunIds) {
         const project = this.host.requireProject(this.host.requireRun(runId).projectId);
@@ -2647,16 +2766,22 @@ export class TaskCoordinator {
   private async probeAcceptance(taskId: string, plan: readonly (string | null)[] | null): Promise<void> {
     const task = this.requireTask(taskId);
     const isProbing = this.antiStuckOf(task).probeAcceptance;
-    const planned = (plan ?? []).filter((command): command is string => Boolean(command));
+    // Only commands the developer may run are run here: planProofs refuses the others by name.
+    const allowed = this.developerOf(task)?.commandAllowlist ?? [];
+    const planned = (plan ?? []).filter((command): command is string => command !== null && isCommandAllowed(command, allowed));
     if (!isProbing || (task.acceptance.length === 0 && planned.length === 0)) {
-      if (plan) await this.judgeProofPlan(taskId, plan, null);
+      if (plan) await this.judgeProofPlan(taskId, plan, isProbing ? [] : null);
       return;
     }
     const probe = await this.host.probeAcceptance(taskId, planned).catch((error: unknown) => {
       this.host.reportError(`Could not run the acceptance commands of task ${taskId} on the target branch`, error);
       return null;
     });
-    if (plan && this.requireTask(taskId).stopKind === null) await this.judgeProofPlan(taskId, plan, probe);
+    if (!probe && this.isEnforcing(task) && this.antiStuckOf(task).handoverGate) {
+      await this.stopEarly(taskId, "probe", PROBE_FAILED, "environment", true);
+      return;
+    }
+    if (plan && this.requireTask(taskId).stopKind === null) await this.judgeProofPlan(taskId, plan, probe?.results ?? []);
     if (!probe?.ran || this.requireTask(taskId).stopKind !== null) return;
     const path = join(this.taskDirectory(taskId), ACCEPTANCE_TODAY_FILE);
     await writeFile(path, `# The acceptance commands on the target branch, before the task\n\n${this.host.maskSecrets(probe.report)}\n`, "utf8");
@@ -2670,18 +2795,18 @@ export class TaskCoordinator {
   // How each criterion will be proven is settled at intake, while the person is there: a criterion
   // with no command to check it, or one that already passes or cannot run on the target branch, is a
   // problem with the task, and the task waits for its author.
-  private async judgeProofPlan(taskId: string, plan: readonly (string | null)[], probe: AcceptanceProbe | null): Promise<void> {
+  private async judgeProofPlan(taskId: string, plan: readonly (string | null)[], probed: readonly ProbedCommand[] | null): Promise<void> {
     const task = this.requireTask(taskId);
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
     if (criteria.length === 0) return;
-    const { proofPlan, problems } = planProofs(criteria, plan, probe?.results ?? null, this.developerOf(task)?.commandAllowlist ?? []);
+    const { proofPlan, problems } = planProofs(criteria, plan, probed, this.developerOf(task)?.commandAllowlist ?? []);
     this.update(taskId, { proofPlan });
     if (!this.antiStuckOf(task).handoverGate || !this.isEnforcing(task) || problems.length === 0) return;
     await this.stopEarly(taskId, "not-ready", `The task was not queued, because some criteria cannot be proven by Agent Fleet:\n${problems.map((line) => `- ${line}`).join("\n")}`, "spec", true);
   }
 
   private describeProofPlan(task: Task): string {
-    const plan = (task.proofPlan ?? []).filter((proof) => proof.command && proof.status === "fails");
+    const plan = (task.proofPlan ?? []).filter((proof) => proof.command && (proof.status === "fails" || proof.status === "unwritten"));
     if (plan.length === 0) return "";
     return `At intake, Agent Fleet planned one command to prove each of these criteria, and ran it on the target branch, where it fails as it should before the change. Make each pass by making the criterion work (write the test it runs if it does not exist yet, testing the real behaviour); QC gives these as its Lệnh unless it finds a better check:\n${plan.map((proof) => `- ${proof.criterion}: \`${proof.command}\``).join("\n")}`;
   }

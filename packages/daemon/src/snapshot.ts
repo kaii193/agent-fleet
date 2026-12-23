@@ -53,3 +53,15 @@ export async function restoreSnapshot(worktreePath: string, commit: string): Pro
       .filter((path): path is string => Boolean(path));
   });
 }
+
+// Removes the snapshots shouldRemove picks, by the task's key and the snapshot's age. Refs of other
+// things under refs/agent-fleet/ (pull requests fetched for review) are not snapshots.
+export async function pruneSnapshots(repoPath: string, shouldRemove: (taskKey: string, ageMs: number) => boolean, now: number): Promise<number> {
+  const listing = await runGit(["for-each-ref", "--format=%(committerdate:unix) %(refname)", "refs/agent-fleet"], repoPath);
+  const refs = listing.split("\n").flatMap((line) => {
+    const match = /^(\d+) (refs\/agent-fleet\/([^/]+)\/round-\d+-\S+)$/.exec(line.trim());
+    return match?.[1] && match[2] && match[3] && shouldRemove(match[3], now - Number(match[1]) * 1000) ? [match[2]] : [];
+  });
+  for (const ref of refs) await runGit(["update-ref", "-d", ref], repoPath);
+  return refs.length;
+}

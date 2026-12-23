@@ -60,6 +60,8 @@ const runSchema = z.object({
   watchdog: z.object({ kind: z.enum(["repeating", "no-progress", "no-result", "oscillating", "run-cap", "task-hours", "silent"]), detail: z.string() }).nullable().optional(),
   pid: z.number().int().nullable().optional(),
   spawnedAt: z.string().nullable().optional(),
+  modelUsed: z.string().nullable().optional(),
+  sleptMs: z.number().optional(),
 });
 
 const reviewVerdictSchema = z.enum(["blocking", "clear"]);
@@ -114,6 +116,7 @@ export const antiStuckSchema = z.object({
   handoverGate: z.boolean().default(true),
   rerunAcceptance: z.boolean().default(true),
   requireProofFiles: z.boolean().default(true),
+  protectedPaths: z.array(z.string().min(1).max(200)).max(50).default([]),
   codeReview: z.boolean().default(true),
   codeReviewModel: z.string().min(1).nullable().default(null),
 });
@@ -217,13 +220,15 @@ const taskSchema = z.object({
   proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string(), files: z.array(z.string()).optional() })).optional(),
   suspectChanges: z.array(z.string()).optional(),
   reopenedAt: z.string().nullable().optional(),
-  proofPlan: z.array(z.object({ criterion: z.string(), command: z.string().nullable(), status: z.enum(["fails", "passes", "cannot-run", "none", "manual"]), detail: z.string() })).optional(),
+  proofPlan: z.array(z.object({ criterion: z.string(), command: z.string().nullable(), status: z.enum(["fails", "passes", "cannot-run", "none", "manual", "unwritten", "broken"]), detail: z.string() })).optional(),
   specEscape: z.object({ at: z.string(), reason: z.string() }).nullable().optional(),
   qcCarried: z.array(z.string()).optional(),
   qcFinalPass: z.boolean().optional(),
   codeReviewRunId: z.string().nullable().optional(),
   codeReviewed: z.boolean().optional(),
   codeReviewBlocks: z.number().int().optional(),
+  missingReports: z.object({ codeReview: z.number().int(), qc: z.number().int() }).optional(),
+  isCodeUnreviewed: z.boolean().optional(),
   preChecked: z.object({ commitTitle: z.string().nullable(), proofs: z.array(z.string().nullable()), checkedAt: z.string() }).nullable().optional(),
   isChecking: z.boolean().default(false),
   isStoppedByPerson: z.boolean().default(false),

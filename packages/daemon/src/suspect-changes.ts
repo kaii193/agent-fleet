@@ -22,12 +22,16 @@ export function fileChangesOf(diff: string): FileChange[] {
   });
 }
 
-export function suspectChangesOf(diff: string, repository: string): string[] {
+// measuring: the files the task's acceptance commands name. Changing one may be the task itself (the
+// command runs the product) or a way to pass without doing it, so a person looks.
+export function suspectChangesOf(diff: string, repository: string, measuring: readonly string[] = []): string[] {
+  const measured = new Set(measuring.map((file) => file.replace(/^\.\//, "")));
   const lines: string[] = [];
   for (const change of fileChangesOf(diff)) {
     const where = `${repository}: \`${change.path}\``;
     if (change.kind !== "added" && CI_PATH.test(change.path)) lines.push(`${where} (CI or test config ${change.kind === "deleted" ? "deleted" : "changed"})`);
     else if (change.kind !== "added" && TEST_PATH.test(change.path)) lines.push(`${where} (existing test ${change.kind === "deleted" ? "deleted" : "changed"})`);
+    else if (change.kind !== "added" && measured.has(change.path)) lines.push(`${where} (run by the task's acceptance command, and ${change.kind === "deleted" ? "deleted" : "changed"} by the developer)`);
     else if (change.kind === "added" && FAKE_PATH.test(change.path) && !TEST_PATH.test(change.path)) lines.push(`${where} (mock, fake or stub added outside the tests)`);
   }
   return lines;

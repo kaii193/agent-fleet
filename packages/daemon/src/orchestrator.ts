@@ -56,8 +56,9 @@ import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestS
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
-import { fingerprintFailure } from "./progress.ts";
-import { restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
+import { checkName, fingerprintFailure, matchingPaths } from "./progress.ts";
+import { probeOutcomeOf } from "./handover-gate.ts";
+import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
 import { killProcessTree, processStartedAt } from "./process-tree.ts";
 import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
@@ -184,7 +185,12 @@ const RESOLVER_EXPLANATION_LENGTH = 400;
 const READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const MS_PER_MINUTE = 60_000;
 const DEFAULT_GUARD_INTERVAL_MS = 60_000;
-const YARDSTICK_FILE_PATTERN = /\.(?:mjs|cjs|js|ts|mts|py|sh|rb|go|php)$/;
+const SLEEP_GAP_BEATS = 4;
+const SLEEP_GAP_MIN_MS = 3 * 60_000;
+const SNAPSHOT_PRUNE_INTERVAL_MS = 60 * 60_000;
+// Another data folder may use the same repository: snapshots of a task this daemon does not know are
+// left alone until they are old.
+const UNKNOWN_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60_000;
 // A process started this close to when the run spawned its agent is that agent; a process whose
 // start cannot be read is never ended.
 const ORPHAN_START_TOLERANCE_MS = 10_000;
@@ -313,6 +319,8 @@ export class RunOrchestrator {
   private readonly guardStops: SweepStoppedRun[] = [];
   private readonly guardRetries: SweepTaskNote[] = [];
   private guardInFlight: Promise<void> | null = null;
+  private lastBeatAt = 0;
+  private lastPruneAt = 0;
   private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
@@ -633,6 +641,7 @@ export class RunOrchestrator {
         : {}),
     };
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
+    orchestrator.lastBeatAt = deps.now().getTime();
     await orchestrator.endOrphanedAgents();
     await orchestrator.markActiveRunsInterrupted();
     orchestrator.taskCoordinator.markInterruptedTasks();
@@ -1020,8 +1029,6 @@ export class RunOrchestrator {
     }
   }
 
-  // The files an acceptance command runs, when they exist on the target branch, are the task's
-  // yardstick: a developer that changed them to pass gets them put back before the command runs.
   private async runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]> {
     const task = this.findTask(taskId);
     const run = task?.devRunIds.map((runId) => this.requireRun(runId)).find((candidate) => candidate.projectId === task.homeProjectId);
@@ -1029,20 +1036,17 @@ export class RunOrchestrator {
     return this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
   }
 
-  private async restoreYardsticks(run: Run, commands: readonly string[]): Promise<string[]> {
+  // Measuring scripts a repository declared (antiStuck.protectedPaths) that the developer changed are
+  // put back before the checks run. Nothing else is: a file a command merely names may be the
+  // product itself, or a test the task has to extend.
+  private async restoreProtected(run: Run): Promise<string[]> {
+    const { policy, protectedPaths } = this.antiStuckOf(run.projectId);
     const worktree = run.worktreePath;
     const base = run.baseCommit;
-    if (!worktree || !base || commands.length === 0) return [];
-    const files = [...new Set(commands.flatMap((command) => command.split(/\s+/)).map((token) => token.replace(/^["']|["']$/g, "").replaceAll("\\", "/")).filter((token) => !token.startsWith("-") && YARDSTICK_FILE_PATTERN.test(token)))];
-    const restored: string[] = [];
-    for (const file of files) {
-      const existedAtBase = await runGit(["cat-file", "-e", `${base}:${file}`], worktree).then(() => true, () => false);
-      if (!existedAtBase) continue;
-      const isChanged = await runGit(["diff", "--quiet", base, "--", file], worktree).then(() => false, () => true);
-      if (!isChanged) continue;
-      await runGit(["checkout", base, "--", file], worktree);
-      restored.push(file);
-    }
+    if (policy !== "enforce" || !worktree || !base || protectedPaths.length === 0) return [];
+    const changed = (await runGit(["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--diff-filter=MD", base], worktree)).split("\n").map((line) => line.trim()).filter(Boolean);
+    const restored = matchingPaths(changed, protectedPaths);
+    if (restored.length > 0) await runGit(["checkout", base, "--", ...restored], worktree);
     return restored;
   }
 
@@ -1060,20 +1064,20 @@ export class RunOrchestrator {
       const commands = [...new Set([...this.gatesOf(run.projectId), ...acceptance])];
       if (!run.worktreePath || commands.length === 0) continue;
       const project = this.requireProject(run.projectId);
-      const restored = await this.restoreYardsticks(run, acceptance);
-      if (restored.length > 0) sections.push(`## ${project.name}: acceptance scripts put back\n\nThe developer changed ${restored.map((file) => `\`${file}\``).join(", ")}, which the task's acceptance commands run. They are the task's yardstick, so Agent Fleet put them back as they are on the target branch before running the commands.`);
+      const restored = await this.restoreProtected(run);
+      if (restored.length > 0) sections.push(`## ${project.name}: measuring scripts put back\n\nThe developer changed ${restored.map((file) => `\`${file}\``).join(", ")}, which this repository protects (antiStuck.protectedPaths), so Agent Fleet put them back as they are on the target branch before running the commands.`);
       const results = await this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
       const gates = new Set(this.gatesOf(run.projectId));
       const failingGates = results.filter((result) => gates.has(result.command) && isFailure(result)).map((result) => result.command);
       const failingAtBase = await this.gatesFailingAtBase(project, run.baseCommit, failingGates);
       const lines = results.map((result) => {
         if (!isFailure(result)) {
-          passing.push(result.command);
+          passing.push(checkName(project.name, result.command));
           return describeResult(result);
         }
         if (failingAtBase.has(result.command)) return `${describeResult(result)}\n\nThis gate fails the same way at the base commit, without the task's changes, so it is an existing failure and does not count against this task.`;
         failures.push(`${project.name}: \`${result.command}\``);
-        fingerprints.push(fingerprintFailure(result.command, result.tail));
+        fingerprints.push(fingerprintFailure(checkName(project.name, result.command), result.tail));
         const kind = classifyCheckFailure(result);
         if (!blocking && (kind === "environment" || kind === "permission")) blocking = { kind, detail: `${project.name}: \`${result.command}\` — ${firstMatchingLine(result)}` };
         return describeResult(result);
@@ -1365,15 +1369,17 @@ export class RunOrchestrator {
     try {
       await this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []);
       const results = await this.rerunPassingFailures(await runChecks(commands, path), path);
-      const cannotRun = (result: CheckResult) => isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result)));
+      const outcomes = new Map(results.map((result) => [result.command, probeOutcomeOf(result, (file) => existsSync(join(path, file)))]));
+      // A script the developer will write is missing with "not found", which is no reason to stop.
+      const cannotRun = (result: CheckResult) => outcomes.get(result.command)?.outcome !== "unwritten" && isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result)));
       const acceptance = new Set(task.acceptance);
       const blocked = results.find((result) => acceptance.has(result.command) && cannotRun(result));
       return {
         ran: true,
         report: results.map(describeResult).join("\n"),
         cannotRun: blocked ? `The acceptance command \`${blocked.command}\` cannot run here (${classifyCheckFailure(blocked)}): ${firstMatchingLine(blocked)}` : null,
-        alreadyPasses: results.filter((result) => acceptance.has(result.command) && !isFailure(result)).map((result) => result.command),
-        results: results.map((result) => ({ command: result.command, outcome: !isFailure(result) ? "passes" : cannotRun(result) ? "cannot-run" : "fails", detail: firstMatchingLine(result) })),
+        alreadyPasses: results.filter((result) => acceptance.has(result.command) && outcomes.get(result.command)?.outcome === "passes").map((result) => result.command),
+        results: results.map((result) => ({ command: result.command, ...(outcomes.get(result.command) ?? { outcome: "cannot-run" as const, detail: "" }) })),
       };
     } finally {
       await this.deps.deleteWorktree({ repoPath: project.repoPath, worktreePath: path, worktreeName: name }, true).catch((error: unknown) => this.deps.reportError(`Could not remove the probe worktree ${name}`, error));
@@ -1550,7 +1556,25 @@ export class RunOrchestrator {
     return this.latestSweep;
   }
 
+  // The guard beats every minute. A much longer gap means the machine slept (or the daemon was
+  // frozen): the agents did nothing in it, so no clock that ends a run may count it.
+  private absorbSleep(): void {
+    const now = this.deps.now().getTime();
+    const interval = this.deps.guardIntervalMs ?? DEFAULT_GUARD_INTERVAL_MS;
+    const gap = now - this.lastBeatAt;
+    this.lastBeatAt = now;
+    if (interval <= 0 || gap < Math.max(interval * SLEEP_GAP_BEATS, SLEEP_GAP_MIN_MS)) return;
+    const slept = gap - interval;
+    for (const [runId, active] of this.activeRuns) {
+      active.lastEventAt = Math.min(now, active.lastEventAt + slept);
+      if (active.quietUntil > 0) active.quietUntil += slept;
+      active.watchdog?.skip(slept);
+      this.updateRun(runId, { sleptMs: (this.requireRun(runId).sleptMs ?? 0) + slept });
+    }
+  }
+
   private async stopStuckRuns(errors: string[]): Promise<SweepStoppedRun[]> {
+    this.absorbSleep();
     const now = this.deps.now().getTime();
     const limitMs = this.deps.sweep.stuckMinutes * MS_PER_MINUTE;
     const stuck = [...this.activeRuns].filter(([, active]) => active.handle && !active.isStopRequested && now - active.lastEventAt >= limitMs && now >= active.quietUntil);
@@ -1585,7 +1609,8 @@ export class RunOrchestrator {
     const task = run.taskId ? this.findTask(run.taskId) : undefined;
     const hours = (task?.budget ?? settings.budget).hours;
     const wallMinutes = task ? Math.max(5, Math.floor(hours * 60 - task.spent.activeMs / MS_PER_MINUTE)) : null;
-    return new RunWatchdog({ ...settings.watchdog, wallMinutes }, this.deps.now().getTime());
+    const checkCommands = [...this.gatesOf(run.projectId), ...(task?.acceptance ?? []), ...(task?.proofPlan ?? []).flatMap((proof) => (proof.command ? [proof.command] : []))];
+    return new RunWatchdog({ ...settings.watchdog, wallMinutes, checkCommands }, this.deps.now().getTime());
   }
 
   private tripWatchdog(runId: string, trip: WatchdogTrip): void {
@@ -1640,6 +1665,25 @@ export class RunOrchestrator {
     }
     this.guardRetries.push(...(await this.taskCoordinator.retryFailedTasks()));
     this.pumpTasks();
+    if (now - this.lastPruneAt >= SNAPSHOT_PRUNE_INTERVAL_MS) {
+      this.lastPruneAt = now;
+      await this.pruneTaskSnapshots();
+    }
+  }
+
+  // Snapshots of a task's rounds are needed while the task may still go back to one of them. Once it
+  // is settled (archived, or done with no open pull request) or deleted, they only fill the repository.
+  private async pruneTaskSnapshots(): Promise<void> {
+    const inUse = new Set(
+      this.taskCoordinator
+        .listTasks()
+        .filter((task) => !task.archivedAt && (task.stage !== "done" || task.landings.some((landing) => landing.state === "open")))
+        .map((task) => task.id.slice(0, 8)),
+    );
+    const known = new Set(this.taskCoordinator.listTasks().map((task) => task.id.slice(0, 8)));
+    for (const project of this.projects.values()) {
+      await pruneSnapshots(project.repoPath, (taskKey, ageMs) => (known.has(taskKey) ? !inUse.has(taskKey) : ageMs > UNKNOWN_SNAPSHOT_AGE_MS), this.deps.now().getTime()).catch((error: unknown) => this.deps.reportError(`Could not remove old snapshots of ${project.name}`, error));
+    }
   }
 
   // A daemon that crashed may leave its agents running. Each one is ended before its task is put
@@ -2192,7 +2236,7 @@ export class RunOrchestrator {
     const patch: Partial<Run> = activity ? { lastActivity: activity } : {};
 
     if (event.kind === "session-started") {
-      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd });
+      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd, modelUsed: event.model });
       this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save state for run ${runId}`, error));
       return;
     }

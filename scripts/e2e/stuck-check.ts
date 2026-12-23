@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { AgentProfile, AntiStuckSettings, RepositorySettings, RunEvent, Task, Workflow } from "@agent-fleet/shared";
 import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 import { RunOrchestrator } from "../../packages/daemon/src/orchestrator.ts";
+import { isProven } from "../../packages/daemon/src/task-coordinator.ts";
 import { RunContextWriter } from "../../packages/daemon/src/run-context.ts";
 import { systemGatherGit } from "../../packages/daemon/src/run-merge.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "../../packages/daemon/src/run-executor.ts";
@@ -65,7 +66,7 @@ function makeRepo(name: string, extra: Record<string, string> = {}): string {
 }
 
 const repos = {
-  calc: makeRepo("calc", { "tests/existing.test.mjs": "console.log('existing test');\n" }),
+  calc: makeRepo("calc", { "tests/existing.test.mjs": "console.log('existing test');\n", "src/cli.mjs": "process.exit(1);\n" }),
   budgeted: makeRepo("budgeted"),
   dead: makeRepo("dead"),
   contract: makeRepo("contract", { "api/openapi.yaml": "openapi: 3.0.0\n" }),
@@ -101,6 +102,7 @@ const settings = (projectId: string, antiStuck: Partial<AntiStuckSettings> = {},
 const devRounds = new Map<string, number>();
 const reviewRounds = new Map<string, number>();
 const codeReviews = new Map<string, number>();
+const codeReviewModels = new Set<string>();
 const qcPrompts = new Map<string, string[]>();
 const roundsSeen = new Map<string, string[]>();
 const devModels = new Map<string, string[]>();
@@ -117,6 +119,10 @@ interface Plan {
   qcForgetsFiles?: boolean;
   // The code review blocks the first time it runs.
   codeReviewBlocksOnce?: boolean;
+  // The code reviews, by number, that write a report; the others end without one.
+  codeReviewWritesOnly?: number[];
+  // QC, by run number, ends without a report.
+  qcSilentRuns?: number[];
 }
 
 const write = (worktree: string, file: string, content: string) => writeFileSync(join(worktree, file), content);
@@ -180,6 +186,11 @@ const plans: Record<string, Plan> = {
   "Builds up": { criteria: ["c1", "c2"], dev: (round, worktree) => write(worktree, `part-${round}.txt`, "x\n"), met: (round) => (round === 1 ? ["c1"] : ["c1", "c2"]), qcCommand: GATE },
   "Code review finds a bug": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], codeReviewBlocksOnce: true },
   "QC keeps no output": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["c1"], qcForgetsFiles: true },
+  "Acceptance runs the product": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "src/cli.mjs", "process.exit(0);\n"), met: () => ["c1"] },
+  "Code review never reports": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["c1"], qcCommand: GATE, codeReviewWritesOnly: [] },
+  "Code review forgets once": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocksOnce: true, codeReviewWritesOnly: [1, 3] },
+  "QC forgets its report": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["c1"], qcCommand: GATE, qcSilentRuns: [1] },
+  "Looks right by hand": { criteria: ["nhìn đẹp (kiểm tay)"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["nhìn đẹp (kiểm tay)"], qcCommand: GATE },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -211,6 +222,7 @@ function act(role: string, title: string, text: string, worktree: string, model:
   if (role === "review" && text.includes("You are the code reviewer")) {
     const reviews = (codeReviews.get(title) ?? 0) + 1;
     codeReviews.set(title, reviews);
+    if (plan.codeReviewWritesOnly !== undefined && !plan.codeReviewWritesOnly.includes(reviews)) return "done";
     const path = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
     const isBlocking = plan.codeReviewBlocksOnce === true && reviews === 1;
     if (path) writeFileSync(path, `# Review code\n\n${isBlocking ? "- calc.mjs:3 chia cho 0 khi giỏ hàng rỗng\n" : "Không có lỗi chặn.\n"}\n## Gợi ý\n- none\n\nSummary: ${isBlocking ? "Chia cho 0 khi giỏ rỗng." : "Ổn"}\nVerdict: ${isBlocking ? "blocking" : "clear"}\n`);
@@ -219,6 +231,7 @@ function act(role: string, title: string, text: string, worktree: string, model:
   if (role === "review") {
     qcPrompts.set(title, [...(qcPrompts.get(title) ?? []), text]);
     const skip = new Set((/Do not test these again and write no section for them: [^:]*: (.+)$/m.exec(text)?.[1] ?? "").split("; ").filter(Boolean));
+    if (plan.qcSilentRuns?.includes((qcPrompts.get(title) ?? []).length)) return "done";
     const round = (reviewRounds.get(title) ?? 0) + 1;
     reviewRounds.set(title, round);
     const devRound = devRounds.get(title) ?? round;
@@ -260,6 +273,7 @@ function fakeClaude(input: StartClaudeRunInput): ClaudeRunHandle {
     const title = /agent-fleet task "([^"]+)"/.exec(text)?.[1] ?? "";
     const modelIndex = input.args.indexOf("--model");
     const resultText = act(role, title, text, worktree, modelIndex >= 0 ? (input.args[modelIndex + 1] ?? null) : null);
+    if (instructionsOf(input).includes("You are the code reviewer")) codeReviewModels.add(input.args[input.args.indexOf("--model") + 1] ?? "none");
     input.onEvent({ kind: "session-started", sessionId: `s${basename(worktree)}`, cwd: worktree, model: "fake" });
     if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: the criteria" });
     input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: `s${basename(worktree)}`, numTurns: 1, totalCostUsd: 0.01, resultText });
@@ -280,7 +294,7 @@ const orchestrator = await RunOrchestrator.create({
       issueSources: [],
       teamFile: null,
       repositorySettings: [
-        settings(projectOf("calc"), { escalationModel: "fake-strong-model" }, 20, "pr"),
+        settings(projectOf("calc"), { escalationModel: "fake-strong-model", protectedPaths: ["accept.mjs"] }, 20, "pr"),
         settings(projectOf("budgeted"), { budget: { rounds: 2, hours: 6, costUsd: null }, readyChecks: [{ command: "node ready.mjs", start: "node start.mjs", waitSeconds: 10 }] }),
         settings(projectOf("dead"), { readyChecks: [{ command: "node never-ready.mjs", start: null, waitSeconds: 5 }] }),
         settings(projectOf("contract")),
@@ -380,6 +394,11 @@ const editsTest = await create("Edits an existing test", "calc");
 const noOutput = await create("QC keeps no output", "calc");
 const buildsUp = await create("Builds up", "calc");
 const codeBug = await create("Code review finds a bug", "calc");
+const runsProduct = await create("Acceptance runs the product", "calc", ["node src/cli.mjs"]);
+const noCodeReport = await create("Code review never reports", "calc");
+const forgetsOnce = await create("Code review forgets once", "calc");
+const qcForgets = await create("QC forgets its report", "calc");
+const byHandTask = await create("Looks right by hand", "calc");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -389,7 +408,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id, runsProduct.id, noCodeReport.id, forgetsOnce.id, qcForgets.id, byHandTask.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -488,6 +507,40 @@ check(
   "P3 once QC passes, a code review runs before the pull request; a blocking finding sends the work back for one more round, and the second review lets it through",
   codeBugTask.stage === "done" && codeReviews.get("Code review finds a bug") === 2 && devRounds.get("Code review finds a bug") === 2 && codeBugTask.codeReviewBlocks === 1,
   `stage=${codeBugTask.stage} codeReviews=${codeReviews.get("Code review finds a bug")} devRounds=${devRounds.get("Code review finds a bug")}`,
+);
+const runsProductTask = byId(runsProduct.id);
+check(
+  "B1 a product file the acceptance command runs is never put back: the developer's work stays, and the change is a box for the person instead",
+  runsProductTask.stage === "done" && runsProductTask.stopKind === null && devRounds.get("Acceptance runs the product") === 1 && (runsProductTask.suspectChanges ?? []).some((line) => line.includes("src/cli.mjs")),
+  `stage=${runsProductTask.stage} stop=${runsProductTask.stopKind} devRounds=${devRounds.get("Acceptance runs the product")} suspects=${JSON.stringify(runsProductTask.suspectChanges)}`,
+);
+const noCodeReportTask = byId(noCodeReport.id);
+check(
+  "B5 a code review that ends with no report is not a pass: it runs once more, then the code is left for a person to read and cannot merge on its own",
+  noCodeReportTask.stage === "done" && codeReviews.get("Code review never reports") === 2 && noCodeReportTask.isCodeUnreviewed === true && !isProven(noCodeReportTask) && (draftOf("Code review never reports")?.body ?? "").includes("- [ ] Đọc code trước khi merge"),
+  `stage=${noCodeReportTask.stage} codeReviews=${codeReviews.get("Code review never reports")} unreviewed=${noCodeReportTask.isCodeUnreviewed}`,
+);
+const forgetsOnceTask = byId(forgetsOnce.id);
+check(
+  "B5b the second code review writing nothing is not judged by the first one's report; and with every criterion still passing after the fix, QC runs once, in full, not twice",
+  forgetsOnceTask.stage === "done" && forgetsOnceTask.codeReviewBlocks === 1 && codeReviews.get("Code review forgets once") === 3 && forgetsOnceTask.reviewVerdict === "clear" && devRounds.get("Code review forgets once") === 2 && (qcPrompts.get("Code review forgets once") ?? []).length === 2,
+  `stage=${forgetsOnceTask.stage} blocks=${forgetsOnceTask.codeReviewBlocks} codeReviews=${codeReviews.get("Code review forgets once")} devRounds=${devRounds.get("Code review forgets once")} qc=${(qcPrompts.get("Code review forgets once") ?? []).length}`,
+);
+check(
+  "B5c QC ending with no report runs again instead of costing the developer a round",
+  byId(qcForgets.id).stage === "done" && devRounds.get("QC forgets its report") === 1 && (qcPrompts.get("QC forgets its report") ?? []).length === 2,
+  `stage=${byId(qcForgets.id).stage} devRounds=${devRounds.get("QC forgets its report")} qc=${(qcPrompts.get("QC forgets its report") ?? []).length}`,
+);
+const byHand = byId(byHandTask.id);
+check(
+  "B6 a criterion marked (kiểm tay) stays the person's to check, even when QC gives a command that passes: a box on the pull request, and no merging on its own",
+  byHand.stage === "done" && byHand.proofChecks?.[0]?.strength === "weak" && !isProven(byHand) && (draftOf("Looks right by hand")?.body ?? "").includes("- [ ] Kiểm tay tiêu chí"),
+  `stage=${byHand.stage} proofs=${JSON.stringify(byHand.proofChecks)}`,
+);
+check(
+  "B11 the code review runs on another model than the developers did, with no codeReviewModel set",
+  codeReviewModels.size === 1 && codeReviewModels.has("fake-strong-model"),
+  `developers ran on ${JSON.stringify([...new Set(orchestrator.listRuns().filter((run) => run.role === "dev").map((run) => run.modelUsed))])}, code reviews on ${JSON.stringify([...codeReviewModels])}`,
 );
 const summaryDocument = (await orchestrator.getTaskDocuments(codeBug.id)).summary;
 check(
@@ -611,6 +664,27 @@ check(
   "collision: the later of two tasks changing the same contract waits for the earlier one, then goes on",
   sawWait && secondTask.claims.some((claim) => claim.endsWith("api/openapi.yaml")) && byId(first.id).stage === "done" && ["done", "failed"].includes(secondTask.stage),
   `sawWait=${sawWait} first=${byId(first.id).stage} second=${secondTask.stage} note=${secondTask.readinessNote} claims=${JSON.stringify(secondTask.claims)}`,
+);
+
+const snapshotKeys = () => new Set(Object.values(repos).flatMap((repo) => git(repo, "for-each-ref", "--format=%(refname)", "refs/agent-fleet").split("\n")).map((ref) => ref.split("/")[2] ?? ""));
+await orchestrator.runGuard();
+const keptKeys = snapshotKeys();
+check(
+  "B9 the snapshots of a merged task are removed from the repository; those of a task whose pull request is still open stay",
+  mergedLanding("Edits an existing test") !== undefined && !keptKeys.has(editsTest.id.slice(0, 8)) && keptKeys.has(codeBug.id.slice(0, 8)),
+  `merged kept=${keptKeys.has(editsTest.id.slice(0, 8))} open kept=${keptKeys.has(codeBug.id.slice(0, 8))}`,
+);
+const reviewsBefore = codeReviews.get("Code review never reports") ?? 0;
+await orchestrator.reopenTask(noCodeReport.id, "Vẫn sai khi giỏ rỗng");
+const reopenDeadline = Date.now() + DEADLINE_MS;
+while (Date.now() < reopenDeadline && !(byId(noCodeReport.id).stage === "done" || byId(noCodeReport.id).stage === "failed")) {
+  orchestrator.pumpTasks();
+  await sleep(100);
+}
+check(
+  "B10 a reopened task has its new code reviewed again",
+  (codeReviews.get("Code review never reports") ?? 0) > reviewsBefore,
+  `stage=${byId(noCodeReport.id).stage} codeReviews=${reviewsBefore}→${codeReviews.get("Code review never reports")}`,
 );
 
 const failed = results.filter((passed) => !passed).length;

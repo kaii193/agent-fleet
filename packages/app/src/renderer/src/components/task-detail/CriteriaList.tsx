@@ -2,7 +2,7 @@ import type { PersonTodoKind, ProofCheck, Task } from "@agent-fleet/shared";
 import { personTodosOfKind, personTodoText, userTestOf } from "@agent-fleet/shared";
 import { criteriaViewOf, type CriterionMark, type CriterionRow } from "../../task-detail-model";
 import { InlineMarkdown, Markdown } from "../Markdown";
-import { FullTextWhenShortened, PlainText } from "./PlainText";
+import { FullTextWhenShortened, PlainText, TextWithShortFileNames } from "./PlainText";
 
 type Images = Readonly<Record<string, string>>;
 
@@ -30,7 +30,7 @@ function CriterionItem({ row, images }: { row: CriterionRow; images: Images }) {
         <summary>
           <span className={`criterion-mark mark-${row.mark}`}>{MARK_LABELS[row.mark]}</span>
           <span className="criterion-outcome">
-            <PlainText text={row.outcome} />
+            <TextWithShortFileNames text={row.outcome} />
           </span>
         </summary>
         <div className="criterion-body" data-testid="criterion-body">

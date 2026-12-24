@@ -275,7 +275,7 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 
 Task đã xong mà PR còn chờ bạn thì vẫn nằm ở **Needs you**: nhóm **Waiting for setup** khi còn việc setup, nhóm **Pull request needs you** khi PR không tự đi tiếp được (repo ngoài phạm vi worker, worker tắt hoặc ở chế độ *shadow*, CI, review hay conflict đang chặn mà không có task sửa). PR mà agent còn lo thì ở **Waiting for merge**. Làm xong setup, bấm **Confirm setup is done** trên thẻ, hoặc kéo thẻ sang **Finished**, hoặc xác nhận ở tab **PRs**: Agent Fleet tick đúng các ô đó trên GitHub và ghi lại ai xác nhận, lúc nào. PR được merge ở lượt kiểm tra sau nếu CI, review và conflict đều ổn. Tick thẳng trên GitHub cũng được.
 
-Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần; bấm vào thông báo để mở đúng task.
+Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần, chậm nhất 10 giây sau khi nó cần bạn; từ ba việc trở lên trong khoảng đó thì gộp thành một thông báo, bấm vào để mở board; nếu bộ lọc repository, tính năng hoặc thời gian đang giấu một task được báo thì các bộ lọc đó trở về "tất cả" và không tự đổi lại. Bấm vào thông báo của một task để mở đúng task đó, của một pull request không thuộc task nào để mở tab **PRs** ở đúng dòng của nó. Nút **Notifications on/off** ở đầu trang tắt hoặc bật thông báo; tắt rồi thì số việc cần bạn vẫn hiện.
 
 Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.
 

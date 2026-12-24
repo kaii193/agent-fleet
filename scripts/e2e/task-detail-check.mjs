@@ -100,7 +100,10 @@ async function checkWorkerTask({ page }) {
   const text = await shownTextOf(page);
   const summary = await blockText(page, "task-summary");
   check("2 a worker task with an English brief shows a Vietnamese summary first", summary === `What this does ${FAKE_SUMMARY}`, summary);
-  check("2 nothing shown before a fold is opened names a file", fileNamesIn(text).length === 0, fileNamesIn(text).join(", ") || `${text.length} characters read`);
+  const criterion = await inDetail(page, `return detail.querySelector(".criterion-outcome").textContent;`);
+  const outsideCriteria = await inDetail(page, `return textNodesOf(detail).filter((node) => !node.parentElement.closest(".criterion-outcome")).map((node) => node.data).join(" ").replace(/\\s+/g, " ");`);
+  check("2 nothing shown before a fold is opened names a file, except the criteria", fileNamesIn(outsideCriteria).length === 0, fileNamesIn(outsideCriteria).join(", ") || `${outsideCriteria.length} of ${text.length} characters read`);
+  check("2 a criterion names its files without their folders", criterion === "cart-summary.tsx shows the total that compute-total.ts returns", criterion);
   await page.click("criterion");
   await page.evaluate(`document.querySelector('[data-testid="criterion"]').open = true`);
   const row = await blockText(page, "criterion-body");

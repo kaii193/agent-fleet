@@ -71,6 +71,7 @@ export type {
   TaskIntakeCheck,
   DaemonInfo,
   WorkerInfo,
+  UpdateReadiness,
   WorkerSettings,
   WorkerMode,
   WorkerKind,

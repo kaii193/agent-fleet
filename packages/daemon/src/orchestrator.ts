@@ -12,6 +12,7 @@ import type {
   StorageUsage,
   PullRequestReview,
   WorkerActivity,
+  UpdateReadiness,
   WorkerInfo,
   WorkerSettings,
   SweepPullRequest,
@@ -85,6 +86,8 @@ import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
 import { metadataProblems } from "./pr-metadata.ts";
+import { BackgroundWork } from "./background-work.ts";
+import { WorkHold } from "./work-hold.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -341,6 +344,9 @@ export class RunOrchestrator {
   private riskWorkflows: RiskWorkflows = {};
   private pumping: Promise<void> = Promise.resolve();
   private readonly pulling = new Set<string>();
+  private readonly background = new BackgroundWork();
+  private readonly workHold = new WorkHold(() => this.pumpTasks());
+  private isShuttingDown = false;
   private latestSweep: SweepReport | null = null;
   private maxConcurrentRunsOverride: number | null = null;
   private pausedUntil: Date | null = null;
@@ -405,7 +411,10 @@ export class RunOrchestrator {
     const settings = this.taskRescuerSettings();
     const rescuer = this.taskRescuer;
     if (!rescuer || !settings?.isEnabled) return;
-    const pollRescues = () => rescuer.poll().catch((error: unknown) => this.deps.reportError("Rescuing stopped tasks failed", error));
+    const pollRescues = async () => {
+      if (this.isNewWorkBlocked()) return;
+      await this.background.track(rescuer.poll()).catch((error: unknown) => this.deps.reportError("Rescuing stopped tasks failed", error));
+    };
     this.taskRescueTimer = setInterval(pollRescues, settings.intervalMinutes * MS_PER_MINUTE);
     this.taskRescueTimer.unref();
     void pollRescues();
@@ -464,7 +473,10 @@ export class RunOrchestrator {
     const settings = this.pullRequestReviewerSettings();
     const reviewer = this.pullRequestReviewer;
     if (!reviewer || !settings?.isEnabled) return;
-    const pollReviews = () => reviewer.poll().catch((error: unknown) => this.deps.reportError("Reviewing pull requests failed", error));
+    const pollReviews = async () => {
+      if (this.isNewWorkBlocked()) return;
+      await this.background.track(reviewer.poll()).catch((error: unknown) => this.deps.reportError("Reviewing pull requests failed", error));
+    };
     this.pullRequestTimer = setInterval(pollReviews, settings.intervalMinutes * MS_PER_MINUTE);
     this.pullRequestTimer.unref();
     void pollReviews();
@@ -500,8 +512,8 @@ export class RunOrchestrator {
   }
 
   async runWorkerNow(id: string): Promise<WorkerInfo[]> {
-    if (id === TASK_RESCUER_ID && this.taskRescuer) await this.taskRescuer.poll();
-    else if (id === PR_REVIEWER_ID && this.pullRequestReviewer) await this.pullRequestReviewer.poll();
+    if (id === TASK_RESCUER_ID && this.taskRescuer) await this.background.track(this.taskRescuer.poll());
+    else if (id === PR_REVIEWER_ID && this.pullRequestReviewer) await this.background.track(this.pullRequestReviewer.poll());
     else throw new OrchestratorError(`Unknown worker ${id}`);
     return this.listWorkers();
   }
@@ -633,8 +645,8 @@ export class RunOrchestrator {
       await this.pullRequestReviewer.reviewAgain(id);
       return this.pullRequestReviewer.list();
     }
-    await this.pullRequestReviewer.poll();
-    await this.taskCoordinator.checkLandings({ isForced: true });
+    await this.background.track(this.pullRequestReviewer.poll());
+    await this.background.track(this.taskCoordinator.checkLandings({ isForced: true }));
     return this.pullRequestReviewer.list();
   }
 
@@ -967,14 +979,16 @@ export class RunOrchestrator {
   }
 
   pumpTasks(): void {
+    if (this.isNewWorkBlocked()) return;
     this.pumping = this.pumping
-      .then(() => this.taskCoordinator.checkLandings())
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.taskCoordinator.checkLandings()))
       .then(() => {
-        if (this.isPaused()) return;
+        if (this.isPaused() || this.isNewWorkBlocked()) return;
         this.startQueuedRuns();
         return this.startWaitingTasks();
       })
       .catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
+    void this.background.track(this.pumping);
     this.taskCoordinator.fillMissingSummaries().catch((error: unknown) => this.deps.reportError("Summarizing stopped tasks failed", error));
     this.fillDescriptionSummaries();
   }
@@ -1277,7 +1291,7 @@ export class RunOrchestrator {
   }
 
   async approveTask(taskId: string): Promise<Task> {
-    const task = await this.taskCoordinator.approve(taskId);
+    const task = await this.background.track(this.taskCoordinator.approve(taskId), taskId);
     this.pumpTasks();
     return task;
   }
@@ -1291,7 +1305,7 @@ export class RunOrchestrator {
   }
 
   async passTask(taskId: string): Promise<Task> {
-    const task = await this.taskCoordinator.passStoppedTask(taskId);
+    const task = await this.background.track(this.taskCoordinator.passStoppedTask(taskId), taskId);
     this.pumpTasks();
     return task;
   }
@@ -1622,12 +1636,30 @@ export class RunOrchestrator {
     };
   }
 
+  getUpdateReadiness(): UpdateReadiness {
+    const activeRuns = [...this.activeRuns.keys()].map((runId) => this.requireRun(runId));
+    const busyTaskIds = new Set([...activeRuns.flatMap((run) => (run.taskId ? [run.taskId] : [])), ...this.background.taskIds(), ...this.pulling]);
+    return {
+      daemonPid: process.pid,
+      isHoldingNewWork: this.workHold.isHeld(),
+      runningTasks: busyTaskIds.size,
+      otherRuns: activeRuns.filter((run) => !run.taskId).length,
+      isIdle: this.activeRuns.size === 0 && this.pulling.size === 0 && this.background.isEmpty(),
+    };
+  }
+
+  holdNewWork(isHeld: boolean): UpdateReadiness {
+    if (isHeld) this.workHold.renew();
+    else this.workHold.release();
+    return this.getUpdateReadiness();
+  }
+
   getSweepReport(): SweepReport | null {
     return this.latestSweep;
   }
 
   runSweep(): Promise<SweepReport> {
-    this.sweepInFlight ??= this.sweep().finally(() => {
+    this.sweepInFlight ??= this.background.track(this.sweep()).finally(() => {
       this.sweepInFlight = null;
     });
     return this.sweepInFlight;
@@ -1763,7 +1795,7 @@ export class RunOrchestrator {
   // The guard runs on its own timer, whether or not the sweep is on: a stuck developer is ended and
   // a task waiting to be tried again is tried, without anyone pressing anything.
   runGuard(): Promise<void> {
-    this.guardInFlight ??= this.guard().finally(() => {
+    this.guardInFlight ??= this.background.track(this.guard()).finally(() => {
       this.guardInFlight = null;
     });
     return this.guardInFlight;
@@ -1984,7 +2016,7 @@ export class RunOrchestrator {
       throw new OrchestratorError(`Run ${runId} is already being gathered`);
     }
     if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to gather`);
-    this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error));
+    void this.background.track(this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error)));
     return this.requireRun(runId);
   }
 
@@ -2177,6 +2209,7 @@ export class RunOrchestrator {
   }
 
   async stopAgentsForShutdown(): Promise<number> {
+    this.isShuttingDown = true;
     const running = [...this.activeRuns.values()].filter((active) => active.handle);
     await Promise.allSettled(running.map((active) => active.handle?.stop()));
     return running.length;
@@ -2224,6 +2257,10 @@ export class RunOrchestrator {
     await this.persist();
   }
 
+  private isNewWorkBlocked(): boolean {
+    return this.isShuttingDown || this.workHold.isHeld();
+  }
+
   private isPaused(): boolean {
     return this.pausedUntil !== null && this.pausedUntil.getTime() > this.deps.now().getTime();
   }
@@ -2246,13 +2283,14 @@ export class RunOrchestrator {
   // Task runs and worker runs (the PR Reviewer Worker's reviews) have separate pools: a worker
   // never takes a task's slot, and the worker's own limit is its "parallel reviews" setting.
   private startQueuedRuns(): void {
-    if (this.isPaused()) return;
+    if (this.isPaused() || this.isShuttingDown) return;
     const isWorkerRun = (runId: string) => this.runs.get(runId)?.role === "pr-review";
     let taskRuns = [...this.activeRuns.keys()].filter((runId) => !isWorkerRun(runId)).length;
     let workerRuns = this.activeRuns.size - taskRuns;
     const workerLimit = this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1;
     for (const run of this.runs.values()) {
       if (run.status !== "queued") continue;
+      if (this.workHold.isHeld() && !run.resolvesRunId) continue;
       if (run.role === "pr-review") {
         if (workerRuns >= workerLimit) continue;
         workerRuns += 1;
@@ -2267,7 +2305,8 @@ export class RunOrchestrator {
   private launchRun(runId: string): void {
     this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), quietUntil: 0, stopReason: null, usageLimitResetAt: null });
     this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
-    this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
+    const execution = this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
+    void this.background.track(execution, this.requireRun(runId).taskId);
   }
 
   private async executeRun(runId: string): Promise<void> {
@@ -2310,6 +2349,7 @@ export class RunOrchestrator {
     }
     await this.refreshSecrets();
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
+    if (this.isShuttingDown) return;
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
       allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...bashRules.allowed],
@@ -2412,10 +2452,16 @@ export class RunOrchestrator {
     active.handle.stop().catch((error: unknown) => this.deps.reportError(`Stopping run ${runId} after a repeated goal check failed`, error));
   }
 
+  private wasCutOffByShutdown(active: ActiveRun, exit: ClaudeRunExit): boolean {
+    const hasOwnReasonToEnd = active.isStopRequested || active.usageLimitResetAt !== null;
+    return this.isShuttingDown && !hasOwnReasonToEnd && classifyRunOutcome(exit, false, active.reportedResult).status === "failed";
+  }
+
   private async finishRun(runId: string, exit: ClaudeRunExit): Promise<void> {
     const active = this.requireActiveRun(runId);
     this.activeRuns.delete(runId);
     await this.deps.runLog.close(runId);
+    if (this.wasCutOffByShutdown(active, exit)) return;
 
     const limitResetAt = active.usageLimitResetAt;
     if (limitResetAt) this.pauseForUsageLimit(limitResetAt);
@@ -2458,24 +2504,28 @@ export class RunOrchestrator {
 
   private continueGathering(runId: string): void {
     const run = this.requireRun(runId);
+    void this.background.track(this.followUpRun(run), run.taskId);
+  }
+
+  private async followUpRun(run: Run): Promise<void> {
     if (run.role === "pr-review") {
-      this.pullRequestReviewer?.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Finishing pull request review run ${runId} failed`, error));
+      await this.pullRequestReviewer?.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Finishing pull request review run ${run.id} failed`, error));
       return;
     }
     if (run.taskId) {
-      this.taskCoordinator
+      await this.taskCoordinator
         .onRunFinished(run)
-        .catch((error: unknown) => this.deps.reportError(`Task step after run ${runId} failed`, error))
+        .catch((error: unknown) => this.deps.reportError(`Task step after run ${run.id} failed`, error))
         .finally(() => this.pumpTasks());
       return;
     }
     if (run.resolvesRunId) {
-      this.completeResolutionRun(runId).catch((error: unknown) => this.reportGatherFailure(run.resolvesRunId ?? runId, error));
+      await this.completeResolutionRun(run.id).catch((error: unknown) => this.reportGatherFailure(run.resolvesRunId ?? run.id, error));
       return;
     }
     const isReadyToGather = run.status === "succeeded" && run.worktreePath !== null && this.deps.autoGather;
     if (!isReadyToGather) return;
-    this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error));
+    await this.gatherRun(run.id).catch((error: unknown) => this.reportGatherFailure(run.id, error));
   }
 
   private reportGatherFailure(runId: string, error: unknown): void {
@@ -2486,9 +2536,10 @@ export class RunOrchestrator {
   private failRunAfterError(runId: string, error: unknown): void {
     this.deps.reportError(`Run ${runId} failed unexpectedly`, error);
     this.activeRuns.delete(runId);
+    if (this.isShuttingDown) return;
     const message = error instanceof Error ? error.message : String(error);
     this.updateRun(runId, { status: "failed", failureReason: message, finishedAt: this.deps.now().toISOString() });
-    this.deps.runLog
+    const recording = this.deps.runLog
       .close(runId)
       .then(() => this.persist())
       .catch((closeError: unknown) => this.deps.reportError(`Failed to record failure of run ${runId}`, closeError))
@@ -2496,6 +2547,7 @@ export class RunOrchestrator {
         this.startQueuedRuns();
         this.continueGathering(runId);
       });
+    void this.background.track(recording, this.requireRun(runId).taskId);
   }
 
   private updateRun(runId: string, patch: Partial<Run>): Run {

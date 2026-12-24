@@ -46,7 +46,7 @@ export function TaskActions({ areStageControlsElsewhere, onReopen, onHold, onArc
   return (
     <section className="detail-block task-actions" data-testid="task-actions">
       {!areStageControlsElsewhere && <StageControls {...controls} />}
-      {task.stage === "backlog" && <p className="muted">Queued: the supervisor picks it up when a slot is free{task.dependsOn.length > 0 ? " and its dependencies are merged" : ""}.</p>}
+      {task.stage === "backlog" && <p className="muted">Queued: the supervisor picks it up when a slot is free{task.dependencyWait ? (task.dependencyWait.merge.length > 0 ? " and the tasks it waits for are merged" : " and the tasks it waits for are finished") : ""}.</p>}
       {canReopen(task) && <ReopenControls task={task} isBusy={isBusy} act={act} onReopen={onReopen} />}
       <div className="actions">
         {task.stage === "backlog" && (

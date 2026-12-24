@@ -24,7 +24,7 @@ const MARKABLE: Record<TaskStage, boolean> = {
 };
 
 function taskWith(overrides: Partial<Task>): Task {
-  return { id: "t1", title: "Sample", stage: "backlog", dependsOn: [], parentId: null, integrationBranch: null, isHeld: false, landings: [], priority: "P2", createdAt: "2026-12-24T08:00:00.000Z", ...overrides } as Task;
+  return { id: "t1", title: "Sample", stage: "backlog", dependsOn: [], waitForMerge: false, stack: null, devRunIds: [], parentId: null, integrationBranch: null, isHeld: false, landings: [], priority: "P2", createdAt: "2026-12-24T08:00:00.000Z", ...overrides } as Task;
 }
 
 function closedAs(kind: TaskClosure["kind"]): Task {

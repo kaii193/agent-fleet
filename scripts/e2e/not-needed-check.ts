@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -13,6 +13,7 @@ import { StateStore } from "../../packages/daemon/src/state-store.ts";
 import { systemLandingGit } from "../../packages/daemon/src/task-landing.ts";
 import { DEFAULT_ANTI_STUCK } from "../../packages/shared/src/domain.ts";
 import { isDaemonListening, requestDaemon } from "../lib/daemon-client.mjs";
+import { deleteTemporaryFolder } from "../lib/temporary-folder.mjs";
 
 type Fields = Record<string, unknown>;
 
@@ -438,7 +439,7 @@ try {
 } finally {
   for (const child of children) child.kill();
   await sleep(300);
-  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  await deleteTemporaryFolder(work);
 }
 console.log(`${results.filter(Boolean).length}/${results.length} checks passed`);
 process.exit(results.length > 0 && results.every(Boolean) ? 0 : 1);

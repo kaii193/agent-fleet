@@ -3,7 +3,7 @@ import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, descr
 import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { FAILURE_KIND_LABELS, summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
-import { statusLineOf } from "./task-status-line";
+import { dependencyWaitTextOf, statusLineOf } from "./task-status-line";
 
 export type StepState = "done" | "current" | "stopped" | "next";
 export type StepName = Task["steps"][number]["role"] | "gather";
@@ -88,7 +88,7 @@ export function endReasonOf(task: Task, board: BoardContext): string | null {
 
 export function currentActivityOf(task: Task, board: BoardContext, waitsFor: readonly string[]): string | null {
   if (ENDED_STAGES.has(task.stage) || task.stage === "failed" || personActionOf(task, board) !== null) return null;
-  return statusLineOf({ ...task, reviewSummary: null }, { group: groupKeyOf(task, board), waitsFor, pullRequestAction: pullRequestActionOf(task, board) });
+  return statusLineOf({ ...task, reviewSummary: null }, { group: groupKeyOf(task, board), waitsFor, waitText: dependencyWaitTextOf(task, board.tasksById), pullRequestAction: pullRequestActionOf(task, board) });
 }
 
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing"]);

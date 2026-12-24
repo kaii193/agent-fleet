@@ -79,7 +79,7 @@ flowchart LR
   dev --> review[Reviewing]
   review -->|chặn| dev
   review -->|ổn| pr[Mở PR → Done]
-  pr -->|bạn merge| merged((Task phụ thuộc được chạy))
+  pr -->|bạn merge| merged((Pull request của task phụ thuộc được merge tiếp))
 ```
 
 1. **Tạo task là cho làm.** Supervisor **kiểm ngay** lúc tạo. Task đạt thì vào **Queued** với nhãn **Ready**, chưa đạt thì vào **Needs you** kèm lý do. Nói *"chưa làm"* lúc tạo (MCP `hold: true`, hoặc ô **Not yet** trong form) thì task vào **On hold**: không kiểm, không chạy. **Kéo thẻ On hold sang Queued** (hoặc bấm **Start**) thì task được kiểm rồi chạy, **kéo về On hold** (hoặc bấm **Put on hold**) để hoãn. Vì vậy mọi task ở Queued đều đã được kiểm. Task phụ thuộc nhau phải đi cùng nhau:
@@ -88,7 +88,7 @@ flowchart LR
    - Daemon từ chối nhóm thiếu, nên không lách được.
 
    Task đang On hold vẫn sửa được.
-2. **Queued.** Task đã kiểm, chờ đến lượt. Ưu tiên cao chạy trước (P0 → P3). Task có `depends_on` chỉ chạy khi PR của task trước **đã merge**.
+2. **Queued.** Task đã kiểm, chờ đến lượt. Ưu tiên cao chạy trước (P0 → P3). Task có `depends_on` chạy ngay khi task trước **xong**, trên nhánh của PR còn mở đó. Nó chỉ chờ **merge** khi bật "chờ merge" (`wait_for_merge`), khi khác repository, khác nhánh đích, hoặc khi phụ thuộc hai PR không nối nhau.
 3. **Supervisor kiểm tra** (lúc tạo, hoặc lúc rời On hold). Task phải có kết quả rõ ràng và kiểm được bằng lệnh agent được chạy. Repo bắt buộc liên kết issue (mvp) thì task phải có `#số`. Thiếu thì task vào **Needs input**, kèm lý do. Đủ thì supervisor chấm rủi ro và đặt sẵn tiêu đề commit theo chuẩn của repo.
 4. **Workflow theo rủi ro:**
 
@@ -268,7 +268,7 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
    - **Chờ duyệt plan:** chỉ duyệt được trong app (Approve / Request changes / Reject).
    - **Needs input:** trả lời trong chat. Claude gọi `update_task` và task tự quay lại Backlog. Hoặc sửa task trong app rồi bấm **Resubmit**.
    - **Failed:** đọc lý do. Sweep đã làm lại một lần rồi mà vẫn fail thì cần bạn xem.
-   - **PR đang mở:** review và **merge**. Task phụ thuộc chỉ chạy sau khi merge.
+   - **PR đang mở:** review và **merge**. Task phụ thuộc đã chạy trên PR này sẽ merge sau nó; merge PR trước xong thì Agent Fleet tự chuyển PR sau sang nhánh đích.
 3. CI của PR đỏ: bạn hoặc người phụ trách sửa. Fleet không tự sửa PR.
 
 ### Đọc một task
@@ -294,7 +294,7 @@ Task không cần làm nữa nằm ở nhóm **No longer needed** trong cột **
 
 ### Mẹo
 
-- Nhiều nhánh việc song song thì xong nhanh hơn một chuỗi dài nối nhau, vì mỗi mắt xích phải chờ bạn merge.
+- Nhiều nhánh việc song song thì xong nhanh hơn một chuỗi dài nối nhau, vì mỗi mắt xích phải chờ mắt xích trước xong. Việc liên quan trong cùng repository nên gom vào một task, hoặc một task cha.
 - Mỗi lúc chỉ chạy 2 task. Mỗi run **không giới hạn** số lượt hay chi phí: agent chạy tới khi xong hoặc hết hạn mức Claude. Xem phần cấu hình nếu muốn đặt trần.
 - Task đầu tiên trên một repo mới nên nhỏ, để xem PR có đúng chuẩn của repo không.
 
@@ -357,7 +357,7 @@ Sửa `gofind-method/agent-fleet/team.json` qua PR, hoặc trong tab **Team** c�
 | Task nằm mãi ở On hold | Được tạo kèm "chưa làm" | Kéo thẻ sang Queued, hoặc chọn task → **Start** |
 | Tạo task bị từ chối vì "depends on tasks that are On hold" | Task phụ thuộc vào task đang hoãn | Tạo nó kèm "chưa làm", hoặc cho task kia chạy trước |
 | Kéo thẻ mà bị hỏi thêm task khác | Task đó phụ thuộc task còn On hold, hoặc có task đang chờ nó | Đồng ý để chuyển cả nhóm, hoặc Huỷ |
-| Task đứng yên ở Backlog | Đang chờ task phụ thuộc merge PR, hoặc hết slot | Xem báo cáo sweep (task bị chặn), merge PR đang chờ |
+| Task đứng yên ở Backlog | Đang chờ task trước xong hoặc merge (thẻ ghi rõ loại nào), hoặc hết slot | Xem báo cáo sweep (task bị chặn), merge PR đang chờ |
 
 ---
 

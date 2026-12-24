@@ -7,6 +7,7 @@ import { formatClock } from "./format";
 export interface StatusLineContext {
   group: GroupKey;
   waitsFor: readonly string[];
+  waitText?: string | null;
   pullRequestAction?: string | null;
 }
 
@@ -27,6 +28,15 @@ export function dependencyNamesOf(task: Task, tasksById: ReadonlyMap<string, Tas
   return unfinishedDependenciesOf(task, tasksById).map((dependency) => shortNameOf(dependency.title));
 }
 
+export function dependencyWaitTextOf(task: Task, tasksById: ReadonlyMap<string, Task>, nameOf: (title: string) => string = shortNameOf): string | null {
+  const wait = task.dependencyWait;
+  if (!wait) return null;
+  const namesOf = (taskIds: readonly string[]) => taskIds.map((taskId) => nameOf(tasksById.get(taskId)?.title ?? "a deleted task"));
+  const ending = (taskIds: readonly string[], how: string) => (taskIds.length > 0 ? [`${namesOf(taskIds).join(", ")} ${taskIds.length > 1 ? "are" : "is"} ${how}`] : []);
+  const parts = [...ending(wait.finish, "finished"), ...ending(wait.merge, "merged")];
+  return parts.length > 0 ? `After ${parts.join(" and ")}` : null;
+}
+
 function describeStop(task: Task): string {
   const failure = summarizeFailure(task);
   return task.needsPerson || failure?.needed || task.failureSummary || failure?.headline || "Stopped. Open it to resume or answer.";
@@ -39,10 +49,11 @@ function describeRetry(task: Task): string {
   return cause ? `${next} · ${cause}` : next;
 }
 
-function describeWait(task: Task, waitsFor: readonly string[]): string {
+function describeWait(task: Task, waitsFor: readonly string[], waitText: string | null): string {
   const isParked = task.stage === "on-hold" && !task.isChecked;
   if (isParked && task.readinessNote) return task.readinessNote;
   if (task.stage === "checking" || (task.checkRunId && !task.isChecked)) return "Supervisor is checking it";
+  if (waitText) return waitText;
   if (waitsFor.length > 0) return `After ${waitsFor.join(", ")}`;
   if (!task.isChecked) return "Not checked yet";
   return task.stage === "on-hold" ? "Ready to start" : "Ready, waiting for a free slot";
@@ -66,7 +77,7 @@ function describeResult(task: Task): string {
   return "Finished";
 }
 
-export function statusLineOf(task: Task, { group, waitsFor, pullRequestAction = null }: StatusLineContext): string {
+export function statusLineOf(task: Task, { group, waitsFor, waitText = null, pullRequestAction = null }: StatusLineContext): string {
   if (pullRequestAction && (task.stage === "done" || task.stage === "landing")) return pullRequestAction;
   switch (task.stage) {
     case "needs-input":
@@ -76,7 +87,7 @@ export function statusLineOf(task: Task, { group, waitsFor, pullRequestAction = 
     case "backlog":
     case "checking":
     case "on-hold":
-      return describeWait(task, waitsFor);
+      return describeWait(task, waitsFor, waitText);
     case "planning":
       return describePlanning(task);
     case "developing":

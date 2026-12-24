@@ -170,6 +170,9 @@ const taskSchema = z.object({
   priority: z.enum(["P0", "P1", "P2", "P3"]).default("P2"),
   risk: z.enum(["low", "medium", "high"]).nullable().default(null),
   dependsOn: z.array(z.string()).default([]),
+  waitForMerge: z.boolean().default(false),
+  stack: z.object({ taskId: z.string(), prUrl: z.string(), branch: z.string(), head: z.string().nullable().default(null), closedAt: z.string().nullable().default(null) }).nullable().default(null),
+  dependencyWait: z.object({ finish: z.array(z.string()), merge: z.array(z.string()), reason: z.string().nullable().default(null) }).nullable().default(null),
   mode: z
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("auto") }),
@@ -185,7 +188,7 @@ const taskSchema = z.object({
   targetBranch: z.string().nullable().default(null),
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().nullable().default(null),
-  fixesPullRequest: z.object({ url: z.string(), branch: z.string(), mergeBase: z.string().nullable().default(null) }).nullable().default(null),
+  fixesPullRequest: z.object({ url: z.string(), branch: z.string(), mergeBase: z.string().nullable().default(null), previousHead: z.string().nullable().default(null) }).nullable().default(null),
   closure: z
     .object({
       kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere"]),

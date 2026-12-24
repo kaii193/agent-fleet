@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { isDaemonListening, requestDaemon } from "./daemon-client.mjs";
+import { deleteTemporaryFolder } from "./temporary-folder.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const APP_DIR = join(ROOT, "packages", "app");
@@ -228,14 +229,6 @@ async function openPage(port, shotsDir) {
   };
 }
 
-function deleteFolder(path) {
-  try {
-    rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  } catch (error) {
-    console.log(`Could not delete ${path}: ${error.message}`);
-  }
-}
-
 export async function withIsolatedApp({ name, projects, createState, environment = {}, shotsDir, changeTask = (task) => task, viewport }, use) {
   const work = mkdtempSync(join(tmpdir(), `agent-fleet-${name}-`));
   const dataDir = join(work, "data");
@@ -312,6 +305,6 @@ export async function withIsolatedApp({ name, projects, createState, environment
     relay?.stop();
     await stopDaemon();
     await sleep(500);
-    deleteFolder(work);
+    await deleteTemporaryFolder(work);
   }
 }

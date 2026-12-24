@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { GroupKey } from "./board-groups";
 import { formatClock } from "./format";
 import { makeClosure, makeLanding, makeTask } from "./sample-task";
-import { dependencyNamesOf, statusLineOf } from "./task-status-line";
+import { dependencyNamesOf, dependencyWaitTextOf, statusLineOf } from "./task-status-line";
 
 const LONG_TEXT = `Choose where to store the export ${"and explain the choice ".repeat(20)}`.trim();
 const STAGES: TaskStage[] = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected", "not-needed"];
@@ -63,6 +63,22 @@ describe("statusLineOf", () => {
     expect(lineOf({ stage: "not-needed", closure: closedByFleet }, "not-needed")).toBe("Closed by Agent Fleet: pull request https://example.invalid/pull/7 was closed without a merge, so nothing is left to fix on it.");
     expect(lineOf({ stage: "not-needed", closure: makeClosure({ reference: { kind: "commit", commit } }) }, "not-needed")).toBe(`Done elsewhere, marked by a person in the app: commit ${commit}.`);
     expect(lineOf({ stage: "not-needed", closure: makeClosure({ closedBy: "mcp-user" }) }, "not-needed")).toContain("marked by a person through MCP");
+  });
+});
+
+describe("dependencyWaitTextOf", () => {
+  const others = new Map([makeTask({ id: "a", title: "Export", stage: "done" }), makeTask({ id: "b", title: "Import", stage: "developing" }), makeTask({ id: "c", title: "Login (SHOP #31)", stage: "done" })].map((entry) => [entry.id, entry]));
+  const textOf = (finish: string[], merge: string[]) => dependencyWaitTextOf(makeTask({ id: "t", dependencyWait: { finish, merge, reason: null } }), others);
+
+  it("says whether it waits for a task to finish or for its merge", () => {
+    expect(textOf(["b"], [])).toBe("After Import is finished");
+    expect(textOf([], ["a"])).toBe("After Export is merged");
+    expect(textOf(["b"], ["a", "c"])).toBe("After Import is finished and Export, #31 are merged");
+  });
+
+  it("wins over the names the app works out itself, and says nothing without a recorded wait", () => {
+    expect(statusLineOf(makeTask({ stage: "backlog", isChecked: true }), { group: "queued", waitsFor: ["Import"], waitText: "After Export is merged" })).toBe("After Export is merged");
+    expect(dependencyWaitTextOf(makeTask({}), others)).toBeNull();
   });
 });
 

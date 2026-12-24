@@ -107,6 +107,10 @@ const deps: OrchestratorDependencies = {
     ensureRemoteBranch: async () => undefined,
     mergeIntoBranch: async () => undefined,
     mergeForResolution: async () => [],
+      mergeOntoNewBase: async () => ({ conflicted: [], previous: null }),
+      abortMerge: async () => undefined,
+      setPullRequestBase: async () => undefined,
+      mergeCommitOf: async () => null,
     pullRequestDetails: async (_repoPath, prUrl) => {
       const details = pullRequests[prUrl];
       if (!details) throw new Error(`unknown PR ${prUrl}`);

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
@@ -15,6 +15,8 @@ import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
+import { dependencyGateOf, WAITING_STAGES, type DependencyContext } from "./dependency-gate.ts";
+import { closedBaseReason, type StackStanding } from "./stack-keeper.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
 import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
 import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
@@ -45,6 +47,19 @@ export function isProven(task: Task): boolean {
   // nothing in the change needs a person's eye; anything less waits for a person to merge.
   const isRerunEverywhere = (task.proofChecks ?? []).every((check) => check.strength === "rerun");
   return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && manualCriteriaOf(task).length === 0 && !task.isCodeUnreviewed && (task.suspectChanges ?? []).length === 0;
+}
+
+export function mayMergeByItself(task: Task): boolean {
+  return task.risk !== "high" && isProven(task);
+}
+
+export function landingTitleOf(task: Task): string {
+  return task.commitTitle ?? fallbackCommitTitle(task.title);
+}
+
+function describeEarlierWork(task: Task, earlierTitle: string | undefined): string {
+  if (!task.stack) return "";
+  return `This task builds on work that is not merged yet: ${earlierTitle ? `task "${earlierTitle}", ` : ""}pull request ${task.stack.prUrl}, branch \`${task.stack.branch}\`. The worktree starts from that branch, so its code is already there: use it, do not write it again, undo it or list it as your change. This task's pull request goes on top of that one and merges after it.`;
 }
 
 function closedWithoutMergeReason(url: string | null): string {
@@ -114,6 +129,7 @@ export interface TaskDraft {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  waitForMerge?: boolean | undefined;
   targetBranch: string | null;
   parentId: string | null;
   integrationBranch: string | null;
@@ -123,7 +139,7 @@ export interface NewTask extends TaskDraft {
   homeProjectId: string;
   source: TaskSource | null;
   hold: boolean;
-  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
+  fixesPullRequest?: Task["fixesPullRequest"];
   checked?: Task["preChecked"];
 }
 
@@ -161,6 +177,9 @@ export interface TaskHost {
   gatesOf(projectId: string): string[];
   testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
+  dependencyContext(): DependencyContext;
+  updateStack(taskId: string, commitTitle: string): Promise<"ready" | "closed">;
+  stackStandingOf(task: Task): Promise<StackStanding>;
   persist(): Promise<void>;
   notifyTask(task: Task): void;
   reportError(message: string, error: unknown): void;
@@ -330,6 +349,8 @@ const FRESH_PROGRESS = {
   reviewSummary: null,
   passedSteps: [],
   archivedAt: null,
+  stack: null,
+  dependencyWait: null,
 } satisfies Partial<Task>;
 // What a task carries across every retry, diagnosis, rescue and start: none of these layers may
 // reset it (docs/design/phase-3-finish-or-stop.md, 5.1).
@@ -678,7 +699,9 @@ export class TaskCoordinator {
     const members = [...group].map((taskId) => this.requireRestartable(taskId));
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
+    const returned = await this.returnFromClosedBases(members);
     for (const task of members) {
+      if (returned.has(task.id)) continue;
       // A task stopped at intake goes through intake again, so the gate sees what the person fixed.
       const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
       this.continueAfterEarlyStop(task.id);
@@ -698,6 +721,91 @@ export class TaskCoordinator {
     }
     await this.host.persist();
     return members.map((task) => this.requireTask(task.id));
+  }
+
+  private async returnFromClosedBases(members: readonly Task[]): Promise<Set<string>> {
+    const stopped = members.filter((task) => task.stack?.closedAt);
+    const landingsById = new Map<string, TaskLanding[]>();
+    for (const task of stopped) landingsById.set(task.id, await this.landingsWithBaseBack(task));
+    const returned = new Set<string>();
+    for (const [taskId, landings] of landingsById) {
+      const { stack, stepIndex, steps } = this.requireTask(taskId);
+      if (stack) this.update(taskId, { stack: { ...stack, closedAt: null }, landings });
+      const isOnlyWaitingToMerge = stepIndex >= steps.length && landings.some((landing) => landing.state === "open");
+      if (!isOnlyWaitingToMerge) continue;
+      this.update(taskId, { ...SETTLED_PROGRESS, stage: "done", failureReason: null, failureSummary: null, isHeld: false });
+      returned.add(taskId);
+    }
+    return returned;
+  }
+
+  private async landingsWithBaseBack(task: Task): Promise<TaskLanding[]> {
+    if ((await this.host.stackStandingOf(task)).kind === "closed") throw new TaskError(this.closedBaseReasonOf(task));
+    return Promise.all(
+      task.landings.map(async (landing) => {
+        if (landing.state !== "closed" || !landing.prUrl) return landing;
+        const state = await this.host.pullRequestState(landing.projectId, landing.prUrl);
+        if (state === "CLOSED") throw new TaskError(`Pull request ${landing.prUrl} của task này vẫn đang đóng. Mở lại nó trên GitHub rồi bấm Resume, hoặc bỏ task này.`);
+        return { ...landing, state: state === "MERGED" ? ("merged" as const) : ("open" as const), settledAt: null };
+      }),
+    );
+  }
+
+  private closedBaseReasonOf(task: Task): string {
+    const closed = task.landings.find((landing) => landing.state === "closed" && landing.prUrl !== null);
+    return closedBaseReason(task.stack?.prUrl ?? "", this.tasks.get(task.stack?.taskId ?? "")?.title ?? null, closed?.prUrl ?? null);
+  }
+
+  async stopForClosedBase(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (!task.stack) return;
+    const reason = this.closedBaseReasonOf(task);
+    this.update(taskId, {
+      stage: "failed",
+      stack: { ...task.stack, closedAt: this.host.now().toISOString() },
+      needsPerson: reason,
+      failureReason: reason,
+      failureSummary: reason,
+      isStoppedByPerson: true,
+      isRetryable: false,
+      nextAttemptAt: null,
+      recovery: null,
+      failureKind: null,
+      isChecking: false,
+    });
+    await this.host.persist();
+  }
+
+  async setStack(taskId: string, stack: TaskStack | null): Promise<void> {
+    this.update(taskId, { stack });
+    await this.host.persist();
+  }
+
+  async recordMove(taskId: string, { stack, url, pushedHead }: { stack: TaskStack | null; url: string; pushedHead: string | null }): Promise<void> {
+    const at = this.host.now().toISOString();
+    const landings = this.requireTask(taskId).landings.map((landing): TaskLanding => {
+      if (landing.prUrl !== url) return landing;
+      const pullRequest: LandingPullRequest | null = landing.pullRequest ? { ...landing.pullRequest, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
+      return { ...landing, agentHead: pushedHead ?? landing.agentHead, note: stack ? `Waits for ${stack.prUrl} to merge first` : "Waiting for a person to merge", pullRequest };
+    });
+    this.update(taskId, { stack, landings });
+    await this.host.persist();
+  }
+
+  async recordAutoMerge(taskId: string, url: string): Promise<void> {
+    const landings = this.requireTask(taskId).landings.map((landing) => (landing.prUrl === url ? { ...landing, autoMerge: true, note: "Merges by itself once CI passes" } : landing));
+    this.update(taskId, { landings });
+    await this.host.persist();
+  }
+
+  async recordDependencyWaits(): Promise<void> {
+    const context = this.host.dependencyContext();
+    const changed = this.listTasks().flatMap((task) => {
+      const dependencyWait = WAITING_STAGES.has(task.stage) ? dependencyGateOf(task, this.tasks, context).wait : null;
+      return JSON.stringify(dependencyWait) === JSON.stringify(task.dependencyWait) ? [] : [{ ...task, dependencyWait }];
+    });
+    for (const task of changed) this.saveWithoutActivity(task);
+    if (changed.length > 0) await this.host.persist();
   }
 
   async holdTogether(taskIds: readonly string[]): Promise<Task[]> {
@@ -905,7 +1013,10 @@ export class TaskCoordinator {
 
   async pull(taskId: string): Promise<void> {
     const task = this.requireStage(taskId, "backlog");
+    const gate = dependencyGateOf(task, this.tasks, this.host.dependencyContext());
+    if (!gate.ready) return;
     const supervisor = this.host.supervisorAgent();
+    if (gate.stack !== task.stack) this.update(taskId, { stack: gate.stack });
     if (task.steps.length > 0 && (task.isChecked || !supervisor)) {
       await this.resumeCurrentStep(taskId);
       return;
@@ -917,7 +1028,7 @@ export class TaskCoordinator {
     await this.startReadinessCheck(taskId, supervisor);
   }
 
-  private validateDraft(draft: TaskDraft, taskId: string | null): TaskDraft {
+  private validateDraft(draft: TaskDraft, taskId: string | null): TaskDraft & { waitForMerge: boolean } {
     const title = draft.title.trim();
     if (!title) throw new TaskError("A task needs a title");
     if (title.length > MAX_TITLE_LENGTH) throw new TaskError(`Task titles are limited to ${MAX_TITLE_LENGTH} characters`);
@@ -949,7 +1060,7 @@ export class TaskCoordinator {
     if (integrationBranch && this.listTasks().some((task) => task.id !== taskId && task.integrationBranch === integrationBranch)) {
       throw new TaskError(`Another task already uses the integration branch ${integrationBranch}`);
     }
-    return { ...draft, title, description: draft.description.trim(), acceptance, dependsOn, targetBranch, parentId, integrationBranch };
+    return { ...draft, title, description: draft.description.trim(), acceptance, dependsOn, waitForMerge: draft.waitForMerge ?? this.tasks.get(taskId ?? "")?.waitForMerge ?? false, targetBranch, parentId, integrationBranch };
   }
 
   private async startReadinessCheck(taskId: string, supervisor: AgentProfile): Promise<void> {
@@ -1163,7 +1274,7 @@ export class TaskCoordinator {
     const task = this.tasks.get(run.taskId);
     if (!task) return;
     this.addSpending(task.id, run);
-    if (task.stopKind !== null && task.stage === "failed") {
+    if (task.stage === "failed" && (task.stopKind !== null || task.stack?.closedAt)) {
       await this.host.persist();
       return;
     }
@@ -1300,6 +1411,7 @@ export class TaskCoordinator {
       `You are the planner for agent-fleet task "${task.title}". You clarify the task, decide everything still open, and plan it. The task is never sent back to a person and nobody answers questions while it runs, so never ask and never stop: when something is unclear, read the code and the repositories, pick what fits the task and the existing design best, and record it under ## Decisions.`,
       task.description ? `\nTask description:\n${task.description}\n` : "",
       previousPlan,
+      describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
       task.goal ? `The task author's idea of how to prove it, as a hint for the criteria (not a script to keep): ${task.goal.condition}` : "",
       task.acceptance.length > 0 ? `Commands the task author gave, which an independent verifier runs itself before the work may land: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
@@ -1429,6 +1541,7 @@ export class TaskCoordinator {
         describeAgent(agent, this.host.sharedSkillsOf(projectId)),
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         describeFeatureWorktree(task),
+        describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
         describeConflictMerge(task),
         describeReopen(task),
         describeDecisions(task),
@@ -2007,7 +2120,7 @@ export class TaskCoordinator {
       task.reviewPath ? `The last review report is ${task.reviewPath}.` : "",
       `The task's worktrees, with its changes, are among the extra directories you can read: ${devWorktrees.join(", ")}`,
       describeFeatureWorktree(task),
-      conflicted.length > 0 ? `agent-fleet merged the feature's integration branch into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
+      conflicted.length > 0 ? `agent-fleet merged ${task.stack ? "the branch this work goes into" : "the feature's integration branch"} into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
       task.diagnosisNote ? `An earlier diagnosis said: ${task.diagnosisNote}. Its approach did not work; find a different one.` : "",
       task.ledger.length > 0 ? `What each round changed, met and failed, and what the developers tried that did not work, as Agent Fleet recorded it from their runs: ${join(directory, ROUNDS_FILE)}. Do not propose an approach listed there as tried.` : "",
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
@@ -2091,6 +2204,7 @@ export class TaskCoordinator {
         `A diagnosis found the root cause and a new approach: ${diagnosisPath}. Follow its "Next approach"; do not repeat what already failed.`,
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
         describeFeatureWorktree(task),
+        describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
@@ -2215,8 +2329,12 @@ export class TaskCoordinator {
   }
 
   private async land(taskId: string): Promise<void> {
+    const title = landingTitleOf(this.requireTask(taskId));
+    if ((await this.host.updateStack(taskId, title)) === "closed") {
+      await this.stopForClosedBase(taskId);
+      return;
+    }
     const task = this.requireTask(taskId);
-    const title = task.commitTitle ?? fallbackCommitTitle(task.title);
     const parentBranch = task.fixesPullRequest?.branch ?? (task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null);
     const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
     const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
@@ -2228,7 +2346,7 @@ export class TaskCoordinator {
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
-      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task) && setupTodos.length === 0, isDraft: task.stopKind !== null, openSetupCount: setupTodos.length });
+      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: mayMergeByItself(task) && setupTodos.length === 0, isDraft: task.stopKind !== null, openSetupCount: setupTodos.length });
       const at = this.host.now().toISOString();
       const pullRequest: LandingPullRequest | null = outcome.prUrl && outcome.state === "open" ? { setupTodos, isDraft: task.stopKind !== null, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
       landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at, pullRequest });
@@ -2248,7 +2366,8 @@ export class TaskCoordinator {
       ...(task.source ? [`Closes #${task.source.number}`] : []),
       ...[...referenced].filter((issueNumber) => issueNumber !== task.source?.number).map((issueNumber) => `Refs #${issueNumber}`),
     ];
-    const header = links.length > 0 ? `${links.join("\n")}\n\n` : "";
+    const order = task.stack ? `Depends on ${task.stack.prUrl}. Merge that one first.\n\n` : "";
+    const header = links.length > 0 ? `${order}${links.join("\n")}\n\n` : order;
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId);
     const childLines = children.map((child) => `- ${child.title} — ${child.landings.map((landing) => `\`${landing.branch}\` (${landing.state})`).join(", ") || "no changes"}`);
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";

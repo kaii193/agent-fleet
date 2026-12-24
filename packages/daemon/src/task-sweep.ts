@@ -1,4 +1,5 @@
 import type { PullRequestChecks, SweepReport, SweepTaskNote, Task, TaskOutcomes } from "@agent-fleet/shared";
+import { isDoneElsewhere } from "@agent-fleet/shared";
 
 const MS_PER_HOUR = 3_600_000;
 const WAITING_STAGE_LABELS: Partial<Record<Task["stage"], string>> = {
@@ -15,6 +16,10 @@ export interface CheckRollupEntry {
   state?: string | null | undefined;
 }
 
+function isStoppedForDependents(dependency: Task): boolean {
+  return dependency.stage === "failed" || dependency.stage === "rejected" || (dependency.stage === "not-needed" && !isDoneElsewhere(dependency));
+}
+
 export function findBlockedTasks(tasks: readonly Task[]): SweepTaskNote[] {
   const byId = new Map(tasks.map((task) => [task.id, task]));
   return tasks
@@ -22,7 +27,7 @@ export function findBlockedTasks(tasks: readonly Task[]): SweepTaskNote[] {
     .flatMap((task) => {
       const stoppedDependencies = task.dependsOn
         .map((dependencyId) => byId.get(dependencyId))
-        .filter((dependency): dependency is Task => dependency?.stage === "failed" || dependency?.stage === "rejected");
+        .filter((dependency): dependency is Task => dependency !== undefined && isStoppedForDependents(dependency));
       if (stoppedDependencies.length === 0) return [];
       const names = stoppedDependencies.map((dependency) => `"${dependency.title}" (${dependency.stage})`).join(", ");
       return [{ taskId: task.id, title: task.title, note: `Waits for ${names}` }];

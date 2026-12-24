@@ -170,7 +170,7 @@ Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn ti
 
 - **Run treo:** không có hoạt động 20 phút thì bị dừng, slot được nhả ra.
 - **Task lỗi tạm thời** (crash, hết lượt, treo, daemon khởi động lại) được đưa về Backlog **một lần**. Task do người dừng, goal không đạt, review chặn hay PR bị đóng thì không làm lại.
-- **Task bị chặn:** task chờ một task đã fail.
+- **Task bị chặn:** task chờ một task đã fail, bị từ chối, hoặc do Agent Fleet tự đóng vì pull request đã merge hay đã đóng.
 - **Task chờ bạn quá 2 giờ:** Needs input, hoặc chờ duyệt plan.
 - **PR cần xem:** mở quá 24 giờ, hoặc CI đỏ. Sweep **chỉ báo**, không sửa và không merge.
 
@@ -271,6 +271,13 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
    - **PR đang mở:** review và **merge**. Task phụ thuộc chỉ chạy sau khi merge.
 3. CI của PR đỏ: bạn hoặc người phụ trách sửa. Fleet không tự sửa PR.
 
+### Task không cần làm nữa
+
+Task không cần làm nữa nằm ở nhóm **No longer needed** trong cột **Finished**, tách khỏi **Rejected** (task bạn từ chối). Trang chi tiết ghi ai đóng, lúc nào, và commit hoặc pull request liên quan. Có hai cách vào nhóm này:
+
+- **Agent Fleet tự đóng:** task được tạo để sửa một pull request, mà pull request đó đã merge hoặc đã đóng. Task đang chờ nó **không** chạy tiếp; báo cáo sweep ghi nó đang bị chặn, và bạn sửa phần phụ thuộc của nó.
+- **Bạn đánh dấu "Đã xong ở nơi khác":** chuột phải vào thẻ, hoặc bấm nút trong trang chi tiết, rồi nhập **một** commit (từ 7 ký tự, đã nằm trên nhánh mà task đưa việc vào) hoặc **một** link pull request đã merge. Qua Claude thì nói *"task này đã xong ở commit …"* (tool `mark_done_elsewhere`). Task đang chờ nó chạy tiếp. Đánh dấu được cả task đã từ chối, không đánh dấu được task đang có agent chạy hoặc còn task con chưa xong. Không hoàn tác được; thư mục làm việc của developer được giữ lại, dọn ở mục Storage.
+
 ### Mẹo
 
 - Nhiều nhánh việc song song thì xong nhanh hơn một chuỗi dài nối nhau, vì mỗi mắt xích phải chờ bạn merge.
@@ -286,6 +293,7 @@ Agent Fleet **không tự xoá gì**. Bạn tự dọn khi muốn.
 | Ở đâu | Chứa gì |
 |---|---|
 | `%LOCALAPPDATA%\agent-fleet\state.json` | Danh sách task và run |
+| `…\state.json.before-not-needed-<mã>.bak` | Bản sao nguyên vẹn của `state.json`, ghi một lần trước khi các task Agent Fleet từng tự đóng được chuyển sang "không cần làm nữa" |
 | `…\runs\`, `…\run-contexts\` | Log từng bước và ngữ cảnh của mỗi lượt agent |
 | `…\tasks\<id>\` | `plan.md`, `review.md`, `proof.md`, `pr-body.md` của task |
 | `…\sweeps\` | Báo cáo quét, **chỉ ghi khi có chuyện** |

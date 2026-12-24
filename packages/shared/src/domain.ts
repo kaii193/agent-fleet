@@ -16,7 +16,8 @@ export type TaskStage =
   | "landing"
   | "done"
   | "failed"
-  | "rejected";
+  | "rejected"
+  | "not-needed";
 
 export type TaskPriority = "P0" | "P1" | "P2" | "P3";
 
@@ -76,6 +77,15 @@ export interface IssueSource {
   importedCount: number;
 }
 
+export type TaskClosureReference = { kind: "commit"; commit: string } | { kind: "pull-request"; url: string };
+
+export interface TaskClosure {
+  kind: "pull-request-merged" | "pull-request-closed" | "done-elsewhere";
+  closedBy: "agent-fleet" | "app-user" | "mcp-user";
+  reference: TaskClosureReference;
+  at: string;
+}
+
 export interface Task {
   id: string;
   homeProjectId: string;
@@ -100,6 +110,7 @@ export interface Task {
   passedSteps: string[];
   archivedAt: string | null;
   fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
+  closure?: TaskClosure | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;
   recovery: TaskRecovery | null;

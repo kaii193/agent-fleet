@@ -1,8 +1,10 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, WorkerSettings, Workflow, Workspace } from "@agent-fleet/shared";
 import { DEFAULT_EXCLUSIVE_PATHS } from "@agent-fleet/shared";
 import { z } from "zod";
+import { convertObsoleteTasks } from "./state-migration.ts";
 
 export interface DaemonState {
   workspaces: Workspace[];
@@ -154,7 +156,7 @@ const taskSchema = z.object({
   homeProjectId: z.string(),
   title: z.string(),
   description: z.string(),
-  stage: z.enum(["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected"]),
+  stage: z.enum(["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected", "not-needed"]),
   priority: z.enum(["P0", "P1", "P2", "P3"]).default("P2"),
   risk: z.enum(["low", "medium", "high"]).nullable().default(null),
   dependsOn: z.array(z.string()).default([]),
@@ -174,6 +176,15 @@ const taskSchema = z.object({
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().nullable().default(null),
   fixesPullRequest: z.object({ url: z.string(), branch: z.string(), mergeBase: z.string().nullable().default(null) }).nullable().default(null),
+  closure: z
+    .object({
+      kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere"]),
+      closedBy: z.enum(["agent-fleet", "app-user", "mcp-user"]),
+      reference: z.discriminatedUnion("kind", [z.object({ kind: z.literal("commit"), commit: z.string() }), z.object({ kind: z.literal("pull-request"), url: z.string() })]),
+      at: z.string(),
+    })
+    .nullable()
+    .default(null),
   diagnosisCount: z.number().int().min(0).default(0),
   isUnclear: z.boolean().default(false),
   failureKind: z.enum(["code", "conflict", "environment", "permission", "spec"]).nullable().default(null),
@@ -311,6 +322,7 @@ const stateSchema = z.object({
   runs: z.array(runSchema),
 });
 
+const BACKUP_HASH_LENGTH = 12;
 const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] };
 
 function isFileNotFound(error: unknown): boolean {
@@ -340,6 +352,11 @@ function parseState(filePath: string, text: string): DaemonState {
   return parsed.data;
 }
 
+function conversionBackupPath(filePath: string, text: string): string {
+  const contentHash = createHash("sha256").update(text).digest("hex").slice(0, BACKUP_HASH_LENGTH);
+  return `${filePath}.before-not-needed-${contentHash}.bak`;
+}
+
 export class StateStore {
   private readonly filePath: string;
   private writeQueueTail: Promise<void> = Promise.resolve();
@@ -351,7 +368,9 @@ export class StateStore {
   async load(): Promise<DaemonState> {
     const text = await readStateFile(this.filePath);
     if (text === undefined) return EMPTY_STATE;
-    return parseState(this.filePath, text);
+    const { state, convertedCount } = convertObsoleteTasks(parseState(this.filePath, text));
+    if (convertedCount > 0) await copyFile(this.filePath, conversionBackupPath(this.filePath, text));
+    return state;
   }
 
   save(state: DaemonState): Promise<void> {

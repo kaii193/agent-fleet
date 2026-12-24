@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect, createServer } from "node:net";
@@ -27,6 +27,7 @@ const TALL_HEIGHT = 2000;
 const LONG_QUEUE_LENGTH = 15;
 const DEFAULT_PRIORITY = "P2";
 const COLUMN_TITLES = ["Needs you", "Waiting", "Agents working", "Finished"];
+const DONE_ELSEWHERE = "Đã xong ở nơi khác";
 const LONG_ACTION = `Choose how the export stores customer addresses before the developer goes on. The current rule keeps every address for ten years, the new rule deletes it after thirty days, and both are written in packages/sample-shop/src/exports/customer-addresses/retention-policy/retention-policy-for-exported-customer-addresses.config.ts. Say which rule wins, whether addresses already exported must be deleted too, and who tells the customers whose data is removed.`;
 
 const now = Date.now();
@@ -121,6 +122,7 @@ function landing(number, state, autoMerge = false) {
   return { projectId: SHOP, branch: `feat/sample-${number}`, prUrl: `https://example.invalid/sample-shop/pull/${number}`, autoMerge, state, note: null };
 }
 
+const FLEET_CLOSURE = { kind: "pull-request-merged", closedBy: "agent-fleet", reference: { kind: "pull-request", url: "https://example.invalid/sample-shop/pull/14" }, at: at(-MINUTE_MS) };
 const workSteps = [step("plan"), step("dev"), step("review")];
 const SAMPLES = [
   { group: "decide", task: sampleTask(RELAYED_ID, "Show delivery dates on the order page", "needs-input", { readinessNote: "Which time zone should the delivery date use?", priority: "P3" }) },
@@ -142,6 +144,7 @@ const SAMPLES = [
   { group: "waiting-merge", task: sampleTask("done-open-pr", "Add a wish list", "done", { steps: workSteps, stepIndex: 2, landings: [landing(12, "open")] }) },
   { group: "done", task: sampleTask("done-merged", "Fix the empty cart message", "done", { steps: workSteps, stepIndex: 2, landings: [landing(13, "merged")] }) },
   { group: "rejected", task: sampleTask("rejected", "Add a second logo", "rejected", { failureReason: "Not needed any more" }) },
+  { group: "not-needed", task: sampleTask("not-needed", "Resolve the conflicts of the gift card page", "not-needed", { closure: FLEET_CLOSURE, failureReason: "Không cần làm nữa: pull request đã merge" }) },
   { group: "archived", task: sampleTask("archived-by-hand", "Remove the test page", "done", { archivedAt: at(-MINUTE_MS) }) },
   { group: "archived", task: sampleTask("archived-by-age", "Update the opening hours", "done", { createdAt: at(-9 * DAY_MS), updatedAt: at(-8 * DAY_MS) }) },
 ];
@@ -157,9 +160,10 @@ const COLUMN_OF_GROUP = {
   "waiting-merge": "finished",
   done: "finished",
   rejected: "finished",
+  "not-needed": "finished",
   archived: "finished",
 };
-const COLLAPSED_GROUPS = ["rejected", "archived"];
+const COLLAPSED_GROUPS = { rejected: "Rejected", "not-needed": "No longer needed", archived: "Archived" };
 const RUN_IDS = { supervise: "checkRunId", plan: "planRunIds", dev: "devRunIds", review: "reviewRunId" };
 
 function runOf({ task, run }) {
@@ -305,7 +309,7 @@ function waitForExit(child, timeoutMs) {
   });
 }
 
-async function withBoard(name, { tasks, runs = [] }, { throughRelay = false, beforeApp = async () => undefined }, use) {
+async function withBoard(name, { tasks, runs = [] }, { throughRelay = false, gh = "agent-fleet-no-such-gh", prepare = () => undefined, beforeApp = async () => undefined }, use) {
   const work = mkdtempSync(join(tmpdir(), `agent-fleet-board-${name}-`));
   const dataDir = join(work, "data");
   const daemonPipe = `\\\\.\\pipe\\agent-fleet-board-${name}-${process.pid}`;
@@ -315,6 +319,7 @@ async function withBoard(name, { tasks, runs = [] }, { throughRelay = false, bef
     { id: API, name: "sample-api", repoPath: join(work, "sample-api") },
   ];
   for (const directory of [dataDir, ...projects.map((project) => project.repoPath)]) mkdirSync(directory, { recursive: true });
+  prepare(work, projects);
   writeFileSync(join(dataDir, "state.json"), JSON.stringify({ projects, runs, tasks, pausedUntil: at(HOUR_MS) }));
   const daemon = (method, params = {}) => requestDaemon(daemonPipe, method, params);
   let daemonProcess = null;
@@ -322,7 +327,7 @@ async function withBoard(name, { tasks, runs = [] }, { throughRelay = false, bef
   let page = null;
   let stopRelay = null;
   try {
-    daemonProcess = spawn(process.execPath, [join(ROOT, "packages", "daemon", "src", "main.ts")], { env: isolatedEnvironment(dataDir, daemonPipe), stdio: "ignore" });
+    daemonProcess = spawn(process.execPath, [join(ROOT, "packages", "daemon", "src", "main.ts")], { env: { ...isolatedEnvironment(dataDir, daemonPipe), AGENT_FLEET_GH: gh }, stdio: "ignore" });
     await waitUntil(`the ${name} daemon`, () => isDaemonListening(daemonPipe));
     await beforeApp(daemon);
     if (throughRelay) stopRelay = await startRelay(appPipe, daemonPipe);
@@ -394,15 +399,15 @@ function measureOverflow(page) {
 async function checkGroups(page) {
   const collapsed = await readBoard(page);
   check("1 the columns read Needs you, Waiting, Agents working, Finished", collapsed.columns.join() === COLUMN_TITLES.join(), collapsed.columns.join(" | "));
-  const hidden = collapsed.cards.filter((card) => COLLAPSED_GROUPS.includes(card.group));
-  for (const key of COLLAPSED_GROUPS) {
+  const hidden = collapsed.cards.filter((card) => card.group in COLLAPSED_GROUPS);
+  for (const [key, title] of Object.entries(COLLAPSED_GROUPS)) {
     const count = SAMPLES.filter((sample) => sample.group === key).length;
     const head = collapsed.groups.find((group) => group.key === key)?.head ?? "missing";
-    check(`2 "${key}" starts collapsed, with its name and count`, hidden.length === 0 && head.toLowerCase().includes(key) && head.endsWith(String(count)), `${head}, cards shown: ${hidden.length}`);
+    check(`2 "${key}" starts collapsed, with its name and count`, hidden.length === 0 && head.includes(title) && head.endsWith(String(count)), `${head}, cards shown: ${hidden.length}`);
     await page.click(`task-group-toggle-${key}`);
   }
   const { cards } = await readBoard(page);
-  for (const key of COLLAPSED_GROUPS) {
+  for (const key of Object.keys(COLLAPSED_GROUPS)) {
     const expected = SAMPLES.filter((sample) => sample.group === key).length;
     const shown = cards.filter((card) => card.group === key).length;
     check(`2 a click on "${key}" shows its cards`, shown === expected, `${shown} of ${expected}`);
@@ -412,6 +417,8 @@ async function checkGroups(page) {
     const isRight = own.length === 1 && own[0].stage === task.stage && own[0].group === group && own[0].column === COLUMN_OF_GROUP[group];
     check(`1 stage ${task.stage} (${task.id}) has one card, in ${COLUMN_OF_GROUP[group]} / ${group}`, isRight, own.map((card) => `${card.column} / ${card.group}${task.id === RELAYED_ID ? ", stage shown through the relay pipe" : ""}`).join(" and ") || "no card");
   }
+  const closedByFleet = cards.find((card) => card.id === "not-needed");
+  check("9 a task Agent Fleet closed says so, and not that a person rejected it", closedByFleet?.line.includes("Closed by Agent Fleet") && !/rejected/i.test(closedByFleet.text), closedByFleet?.line);
   const strip = await page.text("feature-strip");
   check("1 the parent task stays in the feature strip and has no card", strip?.includes("International orders") && !cards.some((card) => card.id === FEATURE_ID) && cards.length === SAMPLES.length, `${cards.length} cards for ${SAMPLES.length} tasks`);
 }
@@ -486,7 +493,7 @@ async function readStopped(page) {
 
 async function checkInteractions(page, daemon) {
   const stopped = await readStopped(page);
-  check("8 the stopped number equals the failed cards", stopped.cards === 5 && stopped.header === stopped.cards, `header ${stopped.header}, cards ${stopped.cards}, plus one failed parent and one rejected task not counted`);
+  check("8 the stopped number equals the failed cards", stopped.cards === 5 && stopped.header === stopped.cards, `header ${stopped.header}, cards ${stopped.cards}, plus one failed parent, one rejected and one no longer needed task not counted`);
 
   const card = '[data-task-id="done-merged"]';
   const menu = await openMenu(page, card);
@@ -640,6 +647,101 @@ async function runLongQueue() {
   });
 }
 
+function createSampleRepository(work, repoPath) {
+  const origin = join(work, "origin.git");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=check", "-c", "user.email=check@example.invalid", ...args], { cwd: repoPath, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commit = (name) => {
+    writeFileSync(join(repoPath, name), name);
+    git("add", name);
+    git("commit", "-q", "-m", `feat: ${name}`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "--bare", "-b", "main", origin);
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", origin);
+  const onMain = commit("done");
+  git("push", "-q", "origin", "main");
+  git("checkout", "-q", "-b", "feat/other");
+  const elsewhere = commit("other");
+  git("push", "-q", "origin", "feat/other");
+  writeFileSync(join(work, "fake-prs.json"), JSON.stringify([{ number: 1, state: "MERGED", base: "main", head: "feat/other", title: "Sample", body: "", autoMerge: false, createdAt: at(-HOUR_MS), checks: [] }]));
+  return { onMain, elsewhere };
+}
+
+async function submitDoneElsewhere(page, kind, reference, shot) {
+  await waitUntil("the form", () => page.exists("done-elsewhere-form"));
+  const isDisabledWhenEmpty = await page.evaluate(`document.querySelector('[data-testid="done-elsewhere-submit"]').disabled`);
+  await page.choose("done-elsewhere-kind", kind);
+  await page.choose("done-elsewhere-input", reference);
+  await waitUntil("the form to accept a click", () => page.evaluate(`!document.querySelector('[data-testid="done-elsewhere-submit"]').disabled`));
+  await page.shoot(shot);
+  await page.click("done-elsewhere-submit");
+  return isDisabledWhenEmpty;
+}
+
+async function checkMarkedDetail(page, daemon, taskId, reference, shot) {
+  await waitUntil("the closed form", async () => !(await page.exists("done-elsewhere-form")));
+  const closure = await waitUntil("what the detail says about the closure", () => page.text("task-closure"));
+  const { stage, closure: saved } = (await daemon("listTasks")).find((task) => task.id === taskId);
+  const failureShown = await page.evaluate(`Boolean(document.querySelector('[data-testid="task-detail"] .failure, [data-testid="failure-summary"]'))`);
+  check(`9 the detail of ${taskId} says a person in the app closed it, and where it was done`, stage === "not-needed" && saved.closedBy === "app-user" && closure.includes("a person in the app") && closure.includes(reference) && !failureShown, closure);
+  await page.shoot(shot);
+}
+
+async function runDoneElsewhere() {
+  let commits = null;
+  const tasks = [
+    sampleTask("rejected-by-person", "Add a second logo", "rejected"),
+    sampleTask("held", "Offer gift wrapping", "on-hold", { isHeld: true, isChecked: true }),
+    sampleTask("closed-by-fleet", "Resolve the conflicts of the gift card page", "on-hold", { isHeld: true, isChecked: true, fixesPullRequest: { url: "https://fake.invalid/pr/1", branch: "feat/other" } }),
+    sampleTask("stopped", "Rename the cart button", "failed", { steps: workSteps, stepIndex: 1, isStoppedByPerson: true, failureReason: "Stopped by you" }),
+  ];
+  const prepare = (work, projects) => {
+    commits = createSampleRepository(work, projects[0].repoPath);
+  };
+  await withBoard("elsewhere", { tasks }, { gh: join(import.meta.dirname, "fake-gh.mjs"), prepare, beforeApp: (daemon) => daemon("runSweep") }, async (page, daemon) => {
+    await waitUntil("the cards", () => page.exists("task-item"));
+    const whileCollapsed = await readBoard(page);
+    check("9 a task the sweep closed starts hidden in No longer needed", whileCollapsed.groups.some((group) => group.head.includes("No longer needed") && group.head.endsWith("1")) && !whileCollapsed.cards.some((card) => card.id === "closed-by-fleet"), whileCollapsed.groups.map((group) => group.head).join(" | "));
+    for (const key of ["rejected", "not-needed"]) await page.click(`task-group-toggle-${key}`);
+    await waitUntil("the opened groups", () => page.exists("task-group-not-needed"));
+    const { cards } = await readBoard(page);
+    const groupOf = (id) => cards.find((card) => card.id === id)?.group;
+    const stopped = await readStopped(page);
+    check("9 with both groups open, only the stopped task is counted as stopped", groupOf("rejected-by-person") === "rejected" && groupOf("closed-by-fleet") === "not-needed" && stopped.header === 1, `stopped ${stopped.header}`);
+    await page.shoot("not-needed-group");
+
+    const fleetMenu = await openMenu(page, '[data-task-id="closed-by-fleet"]');
+    check("9 a task Agent Fleet closed cannot be marked again", !fleetMenu.includes(DONE_ELSEWHERE), fleetMenu);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await waitUntil("the menu to close", async () => !(await page.exists("context-menu")));
+
+    await openMenu(page, '[data-task-id="rejected-by-person"]');
+    await pickMenuItem(page, DONE_ELSEWHERE);
+    const isDisabledWhenEmpty = await submitDoneElsewhere(page, "commit", commits.elsewhere, "done-elsewhere-refused-form");
+    const refusal = await waitUntil("the refusal", () => page.text("done-elsewhere-error"));
+    const stageAfterRefusal = (await daemon("listTasks")).find((task) => task.id === "rejected-by-person").stage;
+    check("9 a commit that is not on the branch is refused in the form, which stays open", isDisabledWhenEmpty && refusal.includes("is not on the branch main") && stageAfterRefusal === "rejected" && (await page.exists("done-elsewhere-form")), `${refusal}; the task is ${stageAfterRefusal}`);
+    await page.shoot("done-elsewhere-refusal");
+    await submitDoneElsewhere(page, "commit", commits.onMain.slice(0, 10), "done-elsewhere-form-commit");
+    await checkMarkedDetail(page, daemon, "rejected-by-person", commits.onMain, "done-elsewhere-detail-commit");
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await waitUntil("the detail to close", async () => !(await page.exists("task-detail")));
+
+    await page.evaluate(`document.querySelector('[data-task-id="held"]').click()`);
+    await waitUntil("the task detail", () => page.exists("done-elsewhere-button"));
+    await page.click("done-elsewhere-button");
+    await waitUntil("the form", () => page.exists("done-elsewhere-form"));
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await waitUntil("the form to close", async () => !(await page.exists("done-elsewhere-form")));
+    check("9 Escape closes the form and keeps the detail open", await page.exists("task-detail"));
+    await page.click("done-elsewhere-button");
+    const url = "https://fake.invalid/pr/1";
+    await submitDoneElsewhere(page, "pull-request", url, "done-elsewhere-form-pull-request");
+    await checkMarkedDetail(page, daemon, "held", url, "done-elsewhere-detail-pull-request");
+  });
+}
+
 async function runEmpty() {
   await withBoard("empty", { tasks: [] }, {}, async (page) => {
     await waitUntil("the empty text", () => page.evaluate(`document.querySelector(".empty")?.textContent.startsWith("No tasks yet") ?? false`));
@@ -653,7 +755,7 @@ async function runEmpty() {
 mkdirSync(SHOTS, { recursive: true });
 await buildWhenOutdated();
 createRequire(join(APP_DIR, "package.json"))("electron");
-const outcomes = await Promise.allSettled([runFull(), runDrag(), runLongQueue(), runEmpty()]);
+const outcomes = await Promise.allSettled([runFull(), runDrag(), runLongQueue(), runDoneElsewhere(), runEmpty()]);
 for (const outcome of outcomes) if (outcome.status === "rejected") check("every scenario runs to its end", false, outcome.reason.stack);
 console.log(`Screenshots in ${SHOTS}`);
 console.log(`${results.filter(Boolean).length}/${results.length} checks passed`);

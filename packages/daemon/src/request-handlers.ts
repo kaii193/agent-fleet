@@ -82,6 +82,7 @@ const workerSettingsSchema = z.object({
 const MAX_TASK_GROUP = 100;
 const taskGroupSchema = z.object({ taskIds: z.array(z.string()).min(1).max(MAX_TASK_GROUP) });
 const clearStorageSchema = z.object({ target: z.enum(["finished-tasks", "leftover-worktrees", "sweep-reports", "daemon-log"]) });
+const closeTaskDoneElsewhereSchema = z.object({ taskId: z.string(), commit: z.string().nullish(), pullRequest: z.string().nullish(), closedBy: z.enum(["app-user", "mcp-user"]) });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
 function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: unknown): T {
@@ -259,6 +260,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async getStorageUsage(params) {
       parseParams("getStorageUsage", noParamsSchema, params);
       return orchestrator.getStorageUsage();
+    },
+    async closeTaskDoneElsewhere(params) {
+      return orchestrator.closeTaskDoneElsewhere(parseParams("closeTaskDoneElsewhere", closeTaskDoneElsewhereSchema, params));
     },
     async deleteTask(params) {
       return orchestrator.deleteTask(parseParams("deleteTask", taskIdSchema, params).taskId);

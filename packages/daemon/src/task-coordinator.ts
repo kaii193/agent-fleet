@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
+import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -44,6 +44,10 @@ export function isProven(task: Task): boolean {
   // nothing in the change needs a person's eye; anything less waits for a person to merge.
   const isRerunEverywhere = (task.proofChecks ?? []).every((check) => check.strength === "rerun");
   return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && manualCriteriaOf(task).length === 0 && !task.isCodeUnreviewed && (task.suspectChanges ?? []).length === 0;
+}
+
+function closedWithoutMergeReason(url: string | null): string {
+  return `The pull request ${url} was closed without merging`;
 }
 
 export class TaskError extends Error {
@@ -337,6 +341,17 @@ const ANTI_STUCK_START = {
   installedWorktrees: [],
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
+const SETTLED_PROGRESS = {
+  failureKind: null,
+  isRetryable: false,
+  recovery: null,
+  needsPerson: null,
+  stopKind: null,
+  nextAttemptAt: null,
+  checkRunId: null,
+  isChecking: false,
+  isStoppedByPerson: false,
+} satisfies Partial<Task>;
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "failed"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
@@ -548,6 +563,7 @@ export class TaskCoordinator {
       stage: "on-hold",
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,
+      closure: null,
       preChecked: checked ?? null,
       retryCount: 0,
       isHeld: false,
@@ -1097,6 +1113,10 @@ export class TaskCoordinator {
     }
     if (run.role === "supervise" && task.checkRunId !== run.id) {
       await this.host.removeRunWorktree(run.id);
+      return;
+    }
+    if (task.stage === "not-needed") {
+      await this.host.persist();
       return;
     }
     if (run.usageLimitResetAt) {
@@ -2102,7 +2122,7 @@ export class TaskCoordinator {
       );
       this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
-      if (closed) this.stopByPerson(task.id, `The pull request ${closed.prUrl} was closed without merging`);
+      if (closed) this.stopByPerson(task.id, closedWithoutMergeReason(closed.prUrl));
       else if (task.stage === "landing" && !landings.some((landing) => landing.state === "open" && landing.autoMerge)) await this.finishLanding(task.id);
     }
     await this.host.persist();
@@ -2847,15 +2867,37 @@ export class TaskCoordinator {
   // pull request is merged or closed; it is closed with that reason instead of being retried,
   // rescued or handed to a person.
   fixTasksToCheck(): Task[] {
-    return this.listTasks().filter((task) => task.fixesPullRequest?.url && !task.archivedAt && task.stage !== "done" && task.stage !== "rejected");
+    return this.listTasks().filter((task) => task.fixesPullRequest?.url && !task.archivedAt && task.stage !== "done" && task.stage !== "rejected" && task.stage !== "not-needed");
   }
 
-  async closeAsObsolete(taskId: string, reason: string): Promise<void> {
+  async closeAsObsolete(taskId: string, reason: string, url: string, state: Exclude<PullRequestState, "OPEN">): Promise<void> {
     const task = this.requireTask(taskId);
-    this.update(taskId, { stage: "rejected", failureReason: reason, failureSummary: reason, failureKind: null, isRetryable: false, recovery: null, needsPerson: null, checkRunId: null, isChecking: false });
+    const closure: TaskClosure = { kind: state === "MERGED" ? "pull-request-merged" : "pull-request-closed", closedBy: "agent-fleet", reference: { kind: "pull-request", url }, at: this.host.now().toISOString() };
+    this.update(taskId, { ...SETTLED_PROGRESS, stage: "not-needed", closure, failureReason: reason, failureSummary: reason });
     for (const runId of task.devRunIds) await this.host.removeRunWorktree(runId);
     await this.removeHelperWorktrees(taskId);
     await this.host.persist();
+  }
+
+  async stopForClosedPullRequest(taskId: string, url: string): Promise<void> {
+    this.stopByPerson(taskId, closedWithoutMergeReason(url));
+    await this.host.persist();
+  }
+
+  assertCanCloseDoneElsewhere(taskId: string): void {
+    const task = this.requireTask(taskId);
+    if (!canMarkDoneElsewhere(task.stage)) throw new TaskError(`Task "${task.title}" is ${task.stage}; only a task that is On hold, Queued, waiting for a person, Stopped or Rejected can be marked done elsewhere`);
+    if (this.isCheckRunning(task)) throw new TaskError(`Task "${task.title}" is being checked by the supervisor; wait for the check to end, or stop it first`);
+    const unfinished = this.listTasks().filter((candidate) => candidate.parentId === taskId && !isDoneForDependents(candidate));
+    if (unfinished.length > 0) throw new TaskError(`Task "${task.title}" still has unfinished sub-tasks: ${this.titlesOf(unfinished.map((child) => child.id))}`);
+  }
+
+  async closeDoneElsewhere(taskId: string, closure: Pick<TaskClosure, "closedBy" | "reference">): Promise<Task> {
+    this.assertCanCloseDoneElsewhere(taskId);
+    this.update(taskId, { ...SETTLED_PROGRESS, stage: "not-needed", closure: { ...closure, kind: "done-elsewhere", at: this.host.now().toISOString() }, failureReason: null, failureSummary: null, isHeld: false });
+    await this.removeHelperWorktrees(taskId);
+    await this.host.persist();
+    return this.requireTask(taskId);
   }
 
   async addPersonTodo(taskId: string, todo: string): Promise<void> {

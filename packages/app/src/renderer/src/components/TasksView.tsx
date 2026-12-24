@@ -45,6 +45,7 @@ export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
   done: "Done",
   failed: "Failed",
   rejected: "Rejected",
+  "not-needed": "No longer needed",
 };
 
 export function TaskStageBadge({ stage }: { stage: TaskStage }) {

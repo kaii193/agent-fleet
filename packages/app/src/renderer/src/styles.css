@@ -1417,6 +1417,11 @@ button.task-group-head {
   background: color-mix(in srgb, var(--running) 12%, transparent);
 }
 
+.task-stage-not-needed {
+  color: var(--muted);
+  background: var(--soft);
+}
+
 .task-stage-awaiting-approval {
   color: var(--attention);
   background: color-mix(in srgb, var(--attention) 16%, transparent);

@@ -1,4 +1,5 @@
 import type { Task, TaskPriority, TaskRisk } from "@agent-fleet/shared";
+import { isDoneForDependents } from "@agent-fleet/shared";
 
 export const ACTIVE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing"]);
 const PRIORITY_ORDER: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
@@ -48,7 +49,7 @@ export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | n
 export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {
   if (capacity <= 0) return [];
   const heldFeatureIds = new Set(tasks.filter((task) => task.integrationBranch && task.isHeld).map((task) => task.id));
-  const doneIds = new Set(tasks.filter((task) => task.stage === "done" && task.landings.every((landing) => landing.state === "merged" || landing.state === "local")).map((task) => task.id));
+  const doneIds = new Set(tasks.filter(isDoneForDependents).map((task) => task.id));
   return tasks
     .filter((task) => task.stage === "backlog" && task.dependsOn.every((dependencyId) => doneIds.has(dependencyId)))
     .filter((task) => !task.integrationBranch || task.dependsOn.length > 0)

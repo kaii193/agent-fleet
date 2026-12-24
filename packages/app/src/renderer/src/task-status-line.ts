@@ -1,4 +1,5 @@
 import type { Task } from "@agent-fleet/shared";
+import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
 import type { GroupKey } from "./board-groups";
 import { summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
@@ -18,7 +19,7 @@ function shortNameOf(title: string): string {
 }
 
 export function unfinishedDependenciesOf(task: Task, tasksById: ReadonlyMap<string, Task>): Task[] {
-  return task.dependsOn.map((dependencyId) => tasksById.get(dependencyId)).filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done");
+  return task.dependsOn.map((dependencyId) => tasksById.get(dependencyId)).filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done" && !isDoneElsewhere(dependency));
 }
 
 export function dependencyNamesOf(task: Task, tasksById: ReadonlyMap<string, Task>): string[] {
@@ -88,5 +89,7 @@ export function statusLineOf(task: Task, { group, waitsFor }: StatusLineContext)
       return group === "retrying" ? describeRetry(task) : describeStop(task);
     case "rejected":
       return task.failureReason ? `Rejected: ${task.failureReason}` : "Rejected";
+    case "not-needed":
+      return task.closure ? describeClosure(task.closure) : "No longer needed";
   }
 }

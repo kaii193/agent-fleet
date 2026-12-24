@@ -35,6 +35,8 @@ export type {
   TaskBudget,
   TaskQuestion,
   TaskSpent,
+  TaskClosure,
+  TaskClosureReference,
   TaskDecision,
   TaskVerification,
   TaskGoal,
@@ -86,4 +88,5 @@ export type {
 export { buildDaemonPipePath, DAEMON_METHOD_NAMES, isDaemonMethodName } from "./protocol.ts";
 export type { RunEvent } from "./run-event.ts";
 export { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, sectionOf, PERSON_TODO_HEADING, proofGapOf, PROOF_SECTION_HEADING, USER_TEST_HEADING, userTestOf, withoutLocalImages, type CriterionProof, type CriterionResult } from "./acceptance-proof.ts";
+export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents } from "./task-closure.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";

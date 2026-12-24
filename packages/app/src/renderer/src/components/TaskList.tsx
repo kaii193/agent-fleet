@@ -28,7 +28,7 @@ interface TaskListProps {
   onTaskContextMenu: (task: Task, event: MouseEvent) => void;
 }
 
-const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
 const ALL = "all";
 
 function formatWhen(iso: string): string {

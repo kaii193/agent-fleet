@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, userTestOf } from "@agent-fleet/shared";
+import type { Project, Run, Task, TaskClosure, TaskDocuments } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, describeClosure, userTestOf } from "@agent-fleet/shared";
 import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
 import { FAILURE_KIND_LABELS, maxRetriesOf } from "../failure-text";
 import { formatClock } from "../format";
-import { canReopen } from "../task-menu";
+import { canReopen, DONE_ELSEWHERE_LABEL } from "../task-menu";
 import { unfinishedDependenciesOf } from "../task-status-line";
 import { Markdown } from "./Markdown";
 import { TaskDocumentTabs } from "./TaskDocumentTabs";
@@ -24,6 +24,7 @@ interface TaskDetailProps {
   onResubmit: (taskId: string) => Promise<void>;
   onStart: (taskId: string) => Promise<void>;
   onPass: (taskId: string) => Promise<void>;
+  onMarkDoneElsewhere: (taskId: string) => void;
   onHold: (taskId: string) => Promise<void>;
   onDelete: (taskId: string) => Promise<void>;
   onRequestChanges: (taskId: string, note: string) => Promise<void>;
@@ -79,7 +80,7 @@ function FeatureLinks({ task, tasks, onSelectTask }: FeatureLinksProps) {
   );
 }
 
-const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
 
 const UNSTARTED_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog"]);
 
@@ -175,8 +176,28 @@ function TaskCriteria({ task, review, images }: { task: Task; review: string | n
   );
 }
 
+function ClosureBlock({ closure }: { closure: TaskClosure }) {
+  const { reference } = closure;
+  return (
+    <section className="task-decisions" data-testid="task-closure">
+      <strong>{describeClosure(closure)}</strong>
+      <p className="muted">
+        {reference.kind === "pull-request" && (
+          <>
+            <a href={reference.url} target="_blank" rel="noreferrer">
+              Open the pull request
+            </a>
+            {" · "}
+          </>
+        )}
+        {new Date(closure.at).toLocaleString()}
+      </p>
+    </section>
+  );
+}
+
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
+  const { task, tasks, projects, runs, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onMarkDoneElsewhere, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [note, setNote] = useState("");
   const [reopenNote, setReopenNote] = useState("");
@@ -185,6 +206,7 @@ export function TaskDetail(props: TaskDetailProps) {
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
   const waitingStep = task.stage === "awaiting-approval" ? task.steps[task.stepIndex] : undefined;
   const isPlanApproval = waitingStep?.role === "plan";
+  const isNotNeeded = task.stage === "not-needed";
   const taskRuns = runs.filter((run) => run.taskId === task.id).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 
   useEffect(() => {
@@ -232,6 +254,7 @@ export function TaskDetail(props: TaskDetailProps) {
           </a>
         </p>
       )}
+      {isNotNeeded && task.closure && <ClosureBlock closure={task.closure} />}
       <FeatureLinks task={task} tasks={tasks} onSelectTask={onSelectTask} />
       {task.description && <Markdown text={task.description} testId="task-description" />}
       {task.needsPerson && (
@@ -246,7 +269,7 @@ export function TaskDetail(props: TaskDetailProps) {
           {task.spent.rounds >= Math.ceil((task.budget.rounds + task.spent.granted) * 0.8) && <span className="failure"> · close to its budget</span>}
         </p>
       )}
-      {task.questions.some((question) => question.status === "open") && (
+      {!isNotNeeded && task.questions.some((question) => question.status === "open") && (
         <div className="task-decisions" data-testid="task-questions">
           <strong>Questions waiting for you:</strong>
           <ul>
@@ -274,8 +297,8 @@ export function TaskDetail(props: TaskDetailProps) {
           </ul>
         </div>
       )}
-      {task.failureSummary && <p className="failure-summary-detail" data-testid="failure-summary">{task.failureSummary}</p>}
-      {task.failureReason &&
+      {!isNotNeeded && task.failureSummary && <p className="failure-summary-detail" data-testid="failure-summary">{task.failureSummary}</p>}
+      {!isNotNeeded && task.failureReason &&
         (task.failureSummary ? (
           <details className="failure-details">
             <summary>Technical details</summary>
@@ -391,6 +414,13 @@ export function TaskDetail(props: TaskDetailProps) {
           )}
         </p>
       )}
+      {canMarkDoneElsewhere(task.stage) && (
+        <p>
+          <button type="button" data-testid="done-elsewhere-button" disabled={isBusy} onClick={() => onMarkDoneElsewhere(task.id)} title="Close it and record the commit or the pull request that did the work">
+            {DONE_ELSEWHERE_LABEL}
+          </button>
+        </p>
+      )}
       {DELETABLE_STAGES.has(task.stage) && (
         <p>
           <button type="button" className="ghost danger" data-testid="delete-task-button" disabled={isBusy} onClick={() => act(() => onDelete(task.id))}>
@@ -410,7 +440,7 @@ export function TaskDetail(props: TaskDetailProps) {
         <p className="muted" data-testid="task-workflow">
           {task.workflowName}:{" "}
           {task.steps.map((step, index) => (
-            <span key={step.role} className={index === task.stepIndex && task.stage !== "done" ? "step-now" : undefined}>
+            <span key={step.role} className={index === task.stepIndex && task.stage !== "done" && !isNotNeeded ? "step-now" : undefined}>
               {index > 0 ? " → " : ""}
               {ROLE_LABELS[step.role]}
             </span>

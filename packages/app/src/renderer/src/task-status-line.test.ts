@@ -2,11 +2,11 @@ import type { Task, TaskStage, WorkflowStep } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import type { GroupKey } from "./board-groups";
 import { formatClock } from "./format";
-import { makeLanding, makeTask } from "./sample-task";
+import { makeClosure, makeLanding, makeTask } from "./sample-task";
 import { dependencyNamesOf, statusLineOf } from "./task-status-line";
 
 const LONG_TEXT = `Choose where to store the export ${"and explain the choice ".repeat(20)}`.trim();
-const STAGES: TaskStage[] = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected"];
+const STAGES: TaskStage[] = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected", "not-needed"];
 const step = (role: WorkflowStep["role"]): WorkflowStep => ({ role, agentId: "a1", waitForApproval: true });
 
 const lineOf = (overrides: Partial<Task>, group: GroupKey = "decide", waitsFor: string[] = []) => statusLineOf(makeTask(overrides), { group, waitsFor });
@@ -55,6 +55,15 @@ describe("statusLineOf", () => {
     expect(lineOf({ stage: "done", landings: [makeLanding("merged")] }, "done")).toBe("Merged");
     expect(lineOf({ stage: "rejected", failureReason: "Already fixed" }, "rejected")).toBe("Rejected: Already fixed");
   });
+
+  it("says who closed a task that is no longer needed, and where it was done", () => {
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const closedByFleet = makeClosure({ kind: "pull-request-closed", closedBy: "agent-fleet" });
+
+    expect(lineOf({ stage: "not-needed", closure: closedByFleet }, "not-needed")).toBe("Closed by Agent Fleet: pull request https://example.invalid/pull/7 was closed without a merge, so nothing is left to fix on it.");
+    expect(lineOf({ stage: "not-needed", closure: makeClosure({ reference: { kind: "commit", commit } }) }, "not-needed")).toBe(`Done elsewhere, marked by a person in the app: commit ${commit}.`);
+    expect(lineOf({ stage: "not-needed", closure: makeClosure({ closedBy: "mcp-user" }) }, "not-needed")).toContain("marked by a person through MCP");
+  });
 });
 
 describe("dependencyNamesOf", () => {
@@ -63,5 +72,11 @@ describe("dependencyNamesOf", () => {
     const task = makeTask({ id: "t", dependsOn: ["a", "b", "c", "gone"] });
 
     expect(dependencyNamesOf(task, new Map(others.map((entry) => [entry.id, entry])))).toEqual(["#31", "A title that is much longer …"]);
+  });
+
+  it("waits for a task Agent Fleet closed, not for one done elsewhere", () => {
+    const others = [makeTask({ id: "a", title: "Closed by the fleet", stage: "not-needed", closure: makeClosure({ kind: "pull-request-merged", closedBy: "agent-fleet" }) }), makeTask({ id: "b", title: "Done elsewhere", stage: "not-needed", closure: makeClosure({}) })];
+
+    expect(dependencyNamesOf(makeTask({ id: "t", dependsOn: ["a", "b"] }), new Map(others.map((entry) => [entry.id, entry])))).toEqual(["Closed by the fleet"]);
   });
 });

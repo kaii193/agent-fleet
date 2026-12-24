@@ -19,6 +19,8 @@ import type {
   SweepReport,
   SweepTaskNote,
   TaskClosure,
+  TaskLanding,
+  TaskStack,
   SweepStoppedRun,
   IssueSource,
   RepositorySettings,
@@ -56,7 +58,7 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
-import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
+import { isAncestor, LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
@@ -65,11 +67,13 @@ import { probeOutcomeOf } from "./handover-gate.ts";
 import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
 import { killProcessTree, processStartedAt } from "./process-tree.ts";
-import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
+import { isProven, mayMergeByItself, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
+import type { DependencyContext } from "./dependency-gate.ts";
+import { StackKeeper, type OpenLanding, type StackKeeperHost } from "./stack-keeper.ts";
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
 import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
@@ -335,6 +339,7 @@ export class RunOrchestrator {
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
   private readonly taskCoordinator: TaskCoordinator;
+  private readonly stackKeeper: StackKeeper;
   private readonly team: TeamRegistry;
   private readonly issuePoller: IssuePoller;
   private teamFile: TeamFileStatus = { path: null, loadedAt: null, error: null };
@@ -371,6 +376,7 @@ export class RunOrchestrator {
     this.maxConcurrentRunsOverride = state.maxConcurrentRuns ?? null;
     this.pausedUntil = state.pausedUntil ? new Date(state.pausedUntil) : null;
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
+    this.stackKeeper = new StackKeeper(this.createStackKeeperHost(), deps.landingGit);
     this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
       repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
       hasTaskForIssue: (projectId, issueNumber) =>
@@ -565,6 +571,7 @@ export class RunOrchestrator {
         const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
         return task ? isProven(task) : null;
       },
+      waitsForPullRequest: (url) => this.pullRequestToMergeBefore(url),
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
@@ -583,9 +590,111 @@ export class RunOrchestrator {
   }
 
   private async mergeBaseForConflictTask(run: Run, repoPath: string): Promise<void> {
-    const mergeBase = this.findTask(run.taskId)?.fixesPullRequest?.mergeBase;
+    const { mergeBase, previousHead } = this.findTask(run.taskId)?.fixesPullRequest ?? {};
     if (!mergeBase || run.role !== "dev") return;
-    await this.deps.landingGit.mergeForResolution(runWorktreePath(repoPath, run.worktreeName), mergeBase, `Merge ${mergeBase} into the pull request branch to resolve conflicts`);
+    const worktreePath = runWorktreePath(repoPath, run.worktreeName);
+    const message = `Merge ${mergeBase} into the pull request branch to resolve conflicts`;
+    const commit = previousHead ? await this.newBaseCommitFor(worktreePath, repoPath, mergeBase, previousHead) : null;
+    if (commit && previousHead) await this.deps.landingGit.mergeOntoNewBase(worktreePath, { commit, previousBranch: null, previousHead, message });
+    else await this.deps.landingGit.mergeForResolution(worktreePath, mergeBase, message);
+  }
+
+  private async newBaseCommitFor(worktreePath: string, repoPath: string, branch: string, previousHead: string): Promise<string | null> {
+    const commit = (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, branch)], repoPath)).trim();
+    const shared = (await runGit(["merge-base", "HEAD", commit], worktreePath)).trim();
+    return (await isAncestor(worktreePath, shared, previousHead)) ? commit : null;
+  }
+
+  private pullRequestToMergeBefore(url: string): string | null {
+    return this.taskCoordinator.listTasks().find((task) => task.stack && task.landings.some((landing) => landing.prUrl === url))?.stack?.prUrl ?? null;
+  }
+
+  private dependencyContext(): DependencyContext {
+    return {
+      targetBranchOf: (task) => this.targetBranchFor(task.homeProjectId, null, task.targetBranch),
+      opensPullRequest: (task) => this.landsByPullRequest(task.homeProjectId),
+      isDraft: (landing) => this.isDraftPullRequest(landing),
+      holdsMergedWork: (base, earlier) => this.stackKeeper.holdsMergedWork(base, earlier),
+    };
+  }
+
+  private homeDevRunOf(task: Task): Run | undefined {
+    return task.devRunIds.map((runId) => this.requireRun(runId)).find((run) => run.projectId === task.homeProjectId);
+  }
+
+  private createStackKeeperHost(): StackKeeperHost {
+    return {
+      listTasks: () => this.taskCoordinator.listTasks(),
+      findTask: (taskId) => this.findTask(taskId),
+      repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
+      targetBranchOf: (task) => this.targetBranchFor(task.homeProjectId, null, task.targetBranch),
+      homeDevRunOf: (task) => this.homeDevRunOf(task),
+      hasActiveRun: (taskId) => this.hasActiveRun(taskId),
+      setRunBase: (runId, baseCommit) => {
+        this.updateRun(runId, { baseCommit });
+      },
+      setStack: (taskId, stack) => this.taskCoordinator.setStack(taskId, stack),
+      recordMove: (taskId, move) => this.taskCoordinator.recordMove(taskId, move),
+      stopForClosedBase: (taskId) => this.stopForClosedBase(taskId),
+      createMoveFixTask: (task, landing, move) => this.createMoveFixTask(task, landing, move),
+      turnOnAutoMerge: (taskId) => this.turnOnAutoMerge(taskId),
+      withWorktree: (projectId, name, ref, work) => this.withTemporaryWorktree(projectId, name, ref, work),
+      reportError: (message, error) => this.deps.reportError(message, error),
+    };
+  }
+
+  private async withTemporaryWorktree<Result>(projectId: string, name: string, ref: string, work: (worktreePath: string) => Promise<Result>): Promise<Result> {
+    const { repoPath } = this.requireProject(projectId);
+    const worktreePath = runWorktreePath(repoPath, name);
+    const remove = () => this.deps.deleteWorktree({ repoPath, worktreePath, worktreeName: name }, true);
+    await remove();
+    try {
+      await this.deps.prepareWorktree(repoPath, name, worktreeBranchName(name), [], ref, []);
+      return await work(worktreePath);
+    } finally {
+      await remove().catch((error: unknown) => this.deps.reportError(`Could not remove the worktree ${name}`, error));
+    }
+  }
+
+  private async stopForClosedBase(taskId: string): Promise<void> {
+    if (this.pulling.has(taskId)) return;
+    await this.taskCoordinator.stopForClosedBase(taskId);
+    for (const run of this.listRuns().filter((candidate) => candidate.taskId === taskId && (candidate.status === "queued" || candidate.status === "running"))) await this.stopRun(run.id);
+  }
+
+  private async createMoveFixTask(task: Task, landing: OpenLanding, { branch, previousHead, conflicted }: { branch: string; previousHead: string; conflicted: string[] }): Promise<void> {
+    const number = Number(landing.prUrl.split("/").pop());
+    await this.createPullRequestFixTask({
+      projectId: task.homeProjectId,
+      url: landing.prUrl,
+      number,
+      branch: landing.branch,
+      title: `Resolve conflicts of PR #${number} with ${branch}`,
+      goal: null,
+      mergeBase: branch,
+      previousHead,
+      description: [
+        `Pull request #${number} "${task.title}" (${landing.prUrl}) was built on ${task.stack?.prUrl ?? "an earlier pull request"}, which is now merged into \`${branch}\`. Moving it there conflicts in: ${conflicted.join(", ")}.`,
+        `Your worktree starts at the tip of \`${landing.branch}\` with origin/${branch} already merged in by agent-fleet; the conflicting files carry conflict markers. Your result is merged back into the pull request branch, which re-runs CI.`,
+        "Resolve every conflict so both the pull request's change and the newer work on the base branch keep working. Do not change anything under deploy/ or .github/ beyond resolving markers there, and do not drop either side's changes.",
+        "Done when:\n- no conflict marker is left in any file\n- the pull request's behaviour and the base branch's behaviour both still work (must not break)",
+      ].join("\n"),
+    });
+  }
+
+  private async turnOnAutoMerge(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (task.stopKind !== null || !mayMergeByItself(task)) return;
+    for (const landing of task.landings) {
+      const settings = this.repositorySettings.get(landing.projectId);
+      if (settings?.landing !== "pr-auto-merge" || landing.state !== "open" || !landing.prUrl || (landing.pullRequest?.setupTodos.length ?? 0) > 0) continue;
+      try {
+        await this.deps.landingGit.enableAutoMerge(this.requireProject(landing.projectId).repoPath, landing.prUrl, settings.mergeMethod);
+        await this.taskCoordinator.recordAutoMerge(taskId, landing.prUrl);
+      } catch (error) {
+        this.deps.reportError(`Auto-merge could not be turned on for ${landing.prUrl}`, error);
+      }
+    }
   }
 
   private deepReviewAgentId(): string | null {
@@ -629,7 +738,7 @@ export class RunOrchestrator {
       integrationBranch: null,
       source: null,
       hold: false,
-      fixesPullRequest: { url: spec.url, branch: spec.branch, mergeBase: spec.mergeBase },
+      fixesPullRequest: { url: spec.url, branch: spec.branch, mergeBase: spec.mergeBase, previousHead: spec.previousHead ?? null },
     });
     this.pumpTasks();
     return task;
@@ -648,6 +757,11 @@ export class RunOrchestrator {
     await this.background.track(this.pullRequestReviewer.poll());
     await this.background.track(this.taskCoordinator.checkLandings({ isForced: true }));
     return this.pullRequestReviewer.list();
+  }
+
+  private isDraftPullRequest({ projectId, prUrl, pullRequest }: TaskLanding): boolean {
+    const review = prUrl && this.isWatchedByWorker(projectId, prUrl) ? this.pullRequestReviewer?.reviewOf(prUrl) : undefined;
+    return review?.isDraft ?? pullRequest?.isDraft ?? false;
   }
 
   private isWatchedByWorker(projectId: string, url: string): boolean {
@@ -982,6 +1096,9 @@ export class RunOrchestrator {
     if (this.isNewWorkBlocked()) return;
     this.pumping = this.pumping
       .then(() => (this.isNewWorkBlocked() ? undefined : this.taskCoordinator.checkLandings()))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.stackKeeper.follow()))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.stackKeeper.checkMergedWork(this.dependencyContext())))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.taskCoordinator.recordDependencyWaits()))
       .then(() => {
         if (this.isPaused() || this.isNewWorkBlocked()) return;
         this.startQueuedRuns();
@@ -1017,7 +1134,7 @@ export class RunOrchestrator {
   private async startWaitingTasks(): Promise<void> {
     const tasks = this.taskCoordinator.listTasks();
     const capacity = this.maxConcurrentRuns() - countActiveTasks(tasks) - tasks.filter((task) => this.pulling.has(task.id) && task.stage === "backlog").length;
-    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id)), capacity)) {
+    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id)), capacity, this.dependencyContext())) {
       this.pulling.add(task.id);
       this.taskCoordinator
         .pull(task.id)
@@ -1206,6 +1323,7 @@ export class RunOrchestrator {
       const project = this.requireProject(run.projectId);
       this.updateRun(runId, { baseCommit: (await runGit(["rev-parse", `origin/${branch}`], project.repoPath)).trim() });
     }
+    if (task?.stack && !task.fixesPullRequest) conflicted.push(...(await this.stackKeeper.prepareResolution(taskId, `wip: ${task.title}`)));
     return conflicted;
   }
 
@@ -1229,6 +1347,10 @@ export class RunOrchestrator {
       const commit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, parentBranch));
       return { baseCommit: commit, startCommit: commit };
     }
+    if (task?.stack && task.homeProjectId === run.projectId) {
+      const commit = await this.stackedStartCommit(run, task.id, task.stack, repoPath);
+      return { baseCommit: commit, startCommit: commit };
+    }
     const target = this.targetBranchFor(run.projectId, run.taskId);
     const targetCommit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, target));
     if (!task?.integrationBranch || task.homeProjectId !== run.projectId) return { baseCommit: targetCommit, startCommit: targetCommit };
@@ -1236,6 +1358,19 @@ export class RunOrchestrator {
     const integrationCommit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, task.integrationBranch));
     const mergeBase = (await runGit(["merge-base", targetCommit, integrationCommit], repoPath)).trim();
     return { baseCommit: mergeBase, startCommit: integrationCommit };
+  }
+
+  private async stackedStartCommit(run: Run, taskId: string, stack: TaskStack, repoPath: string): Promise<string> {
+    let commit: string;
+    try {
+      commit = (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, stack.branch)], repoPath)).trim();
+    } catch (error) {
+      if (!stack.head) throw error;
+      this.deps.reportError(`Could not fetch ${stack.branch}; starting from its last known commit`, error);
+      commit = stack.head;
+    }
+    if (run.role === "dev" || !stack.head) await this.taskCoordinator.setStack(taskId, { ...stack, head: commit });
+    return commit;
   }
 
   private async landRun(runId: string, request: LandingRequest): Promise<LandingOutcome> {
@@ -1258,8 +1393,10 @@ export class RunOrchestrator {
       await this.deps.landingGit.mergeIntoBranch(run.worktreePath, integrationBranch, `Merge ${request.branch}: ${request.title}`);
       return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
     }
-    const base = this.targetBranchFor(project.id, run.taskId);
+    const task = this.findTask(run.taskId);
+    const base = task?.stack && task.homeProjectId === project.id ? task.stack.branch : this.targetBranchFor(project.id, run.taskId);
     const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile, draft: request.isDraft === true });
+    if (task?.stack) return { agentHead, prUrl, autoMerge: false, state: "open", note: `Waits for ${task.stack.prUrl} to merge first` };
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
       const note = request.openSetupCount ? `Waiting for a person to confirm ${request.openSetupCount} setup item(s)` : settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
@@ -1388,6 +1525,9 @@ export class RunOrchestrator {
       testAccountsOf: (projectId) => this.repositorySettings.get(projectId)?.testAccounts ?? [],
       maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
+      dependencyContext: () => this.dependencyContext(),
+      updateStack: (taskId, commitTitle) => this.stackKeeper.updateBeforeLanding(taskId, commitTitle),
+      stackStandingOf: (task) => this.stackKeeper.standingOf(task),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
       pullRequestHead: (projectId, prUrl) => this.deps.landingGit.pullRequestHead?.(this.requireProject(projectId).repoPath, prUrl) ?? Promise.resolve(null),
       pullRequestFacts: async (projectId, prUrl) => {

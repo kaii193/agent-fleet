@@ -6,7 +6,7 @@ import { setupTargetsOf, type SetupTarget } from "../board-pull-requests";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { summarizeFailure } from "../failure-text";
 import { pullRequestActionOf } from "../task-detail-model";
-import { dependencyNamesOf, statusLineOf } from "../task-status-line";
+import { dependencyNamesOf, dependencyWaitTextOf, statusLineOf } from "../task-status-line";
 import { AgentChip } from "./ActiveAgents";
 
 interface TasksViewProps {
@@ -79,6 +79,7 @@ interface TaskCardProps {
   setupTargets: readonly SetupTarget[];
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   waitsFor: readonly string[];
+  waitText: string | null;
   workingAgents: readonly ActiveAgent[];
   isSelected: boolean;
   onSelect: () => void;
@@ -87,8 +88,8 @@ interface TaskCardProps {
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
-function TaskCard({ task, group, repositoryName, pullRequestAction, setupTargets, onConfirmSetup, waitsFor, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
-  const statusLine = statusLineOf(task, { group, waitsFor, pullRequestAction });
+function TaskCard({ task, group, repositoryName, pullRequestAction, setupTargets, onConfirmSetup, waitsFor, waitText, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
+  const statusLine = statusLineOf(task, { group, waitsFor, waitText, pullRequestAction });
   const needsPerson = isNeedsYouGroup(group);
   const featureId = featureIdOf(task);
   const featureStyle = featureId ? ({ "--feature-hue": featureHue(featureId) } as CSSProperties) : undefined;
@@ -255,6 +256,7 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
       setupTargets={setupTargetsFor(task)}
       onConfirmSetup={onConfirmSetup}
       waitsFor={dependencyNamesOf(task, board.tasksById)}
+      waitText={dependencyWaitTextOf(task, board.tasksById)}
       workingAgents={activeAgentsByTask.get(task.id) ?? []}
       isSelected={task.id === selectedTaskId}
       onSelect={() => onSelectTask(task.id)}

@@ -3,6 +3,7 @@ import { setupTodosOf, standingOf, type PullRequestReview, type PullRequestStand
 export interface PullRequestData {
   reviewsByUrl: ReadonlyMap<string, PullRequestReview>;
   fixTasksByUrl: ReadonlyMap<string, readonly Task[]>;
+  earlierByUrl: ReadonlyMap<string, string>;
   worker: WorkerInfo | null;
 }
 
@@ -33,7 +34,8 @@ export function collectPullRequestData(tasks: readonly Task[], reviews: readonly
     const url = task.fixesPullRequest?.url;
     if (url) fixTasksByUrl.set(url, [...(fixTasksByUrl.get(url) ?? []), task]);
   }
-  return { reviewsByUrl: new Map(reviews.map((review) => [review.url, review])), fixTasksByUrl, worker };
+  const earlierByUrl = new Map(tasks.flatMap(({ stack, landings }) => (stack ? landings.flatMap((landing) => (landing.prUrl ? [[landing.prUrl, stack.prUrl] as const] : [])) : [])));
+  return { earlierByUrl, reviewsByUrl: new Map(reviews.map((review) => [review.url, review])), fixTasksByUrl, worker };
 }
 
 export function numberOfPullRequest(url: string): string {
@@ -42,7 +44,7 @@ export function numberOfPullRequest(url: string): string {
 
 export function describePullRequest({ url, projectId, landing }: PullRequestSubject, data: PullRequestData, rescuerActs: boolean): OpenPullRequest {
   const review = data.reviewsByUrl.get(url) ?? null;
-  const standing = standingOf({ url, projectId, review, landing, worker: data.worker, fixTasks: data.fixTasksByUrl.get(url) ?? [], rescuerActs });
+  const standing = standingOf({ url, projectId, review, landing, worker: data.worker, fixTasks: data.fixTasksByUrl.get(url) ?? [], rescuerActs, waitsFor: data.earlierByUrl.get(url) ?? null });
   return { url, number: numberOfPullRequest(url), setupTodos: setupTodosOf({ review, landing }), standing };
 }
 

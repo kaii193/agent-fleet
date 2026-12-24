@@ -46,6 +46,10 @@ async function createEmptyOrchestrator(): Promise<RunOrchestrator> {
       ensureRemoteBranch: async () => undefined,
       mergeIntoBranch: async () => undefined,
       mergeForResolution: async () => [],
+      mergeOntoNewBase: async () => ({ conflicted: [], previous: null }),
+      abortMerge: async () => undefined,
+      setPullRequestBase: async () => undefined,
+      mergeCommitOf: async () => null,
     },
     contextFiles: {
       isDirectory: async () => true,

@@ -1,5 +1,5 @@
 import type { Task, TaskPriority, TaskRisk } from "@agent-fleet/shared";
-import { isDoneForDependents } from "@agent-fleet/shared";
+import { dependencyGateOf, TRUST_TASK_FIELDS, type DependencyContext } from "./dependency-gate.ts";
 
 export const ACTIVE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["checking", "planning", "developing", "reviewing"]);
 const PRIORITY_ORDER: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
@@ -46,12 +46,12 @@ export function readReadinessVerdict(finalMessage: string): ReadinessVerdict | n
   return { needsIssue: ISSUE_PATTERN.exec(finalMessage)?.[1]?.toLowerCase() === "required", risk, reasons, commitTitle, uncovered: uncovered && !NONE_PATTERN.test(uncovered) ? uncovered : null, specProblems, proofPlan: proofPlan ? Array.from(proofPlan, (command) => command ?? null) : null };
 }
 
-export function pickTasksToStart(tasks: readonly Task[], capacity: number): Task[] {
+export function pickTasksToStart(tasks: readonly Task[], capacity: number, context: DependencyContext = TRUST_TASK_FIELDS): Task[] {
   if (capacity <= 0) return [];
   const heldFeatureIds = new Set(tasks.filter((task) => task.integrationBranch && task.isHeld).map((task) => task.id));
-  const doneIds = new Set(tasks.filter(isDoneForDependents).map((task) => task.id));
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
   return tasks
-    .filter((task) => task.stage === "backlog" && task.dependsOn.every((dependencyId) => doneIds.has(dependencyId)))
+    .filter((task) => task.stage === "backlog" && dependencyGateOf(task, tasksById, context).ready)
     .filter((task) => !task.integrationBranch || task.dependsOn.length > 0)
     .filter((task) => !task.parentId || !heldFeatureIds.has(task.parentId))
     .sort((left, right) => PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.createdAt.localeCompare(right.createdAt))

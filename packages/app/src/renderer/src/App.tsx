@@ -631,7 +631,7 @@ export function App() {
         )}
         {isNewTaskOpen && (
           <Modal title="New task for the agent team" onClose={closeNewTask}>
-            <NewTaskForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateTask={createTask} onError={reportError} />
+            <NewTaskForm projects={state.projects} tasks={state.tasks} preferredProjectId={preferredProjectId} onCreateTask={createTask} onError={reportError} />
           </Modal>
         )}
         {state.noticeMessage && (

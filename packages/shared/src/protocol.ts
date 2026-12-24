@@ -34,6 +34,7 @@ export interface TaskDraftParams {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  waitForMerge?: boolean | undefined;
   targetBranch: string | null;
   parentId: string | null;
   integrationBranch: string | null;

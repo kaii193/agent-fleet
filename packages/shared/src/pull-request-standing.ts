@@ -18,6 +18,7 @@ export interface PullRequestStandingInput {
   worker: WorkerInfo | null;
   fixTasks: readonly Task[];
   rescuerActs: boolean;
+  waitsFor?: string | null;
 }
 
 interface KnownState {
@@ -68,6 +69,19 @@ function problemsOf(state: KnownState | null): string[] {
     ...(state.checks === "failing" ? [`CI failing: ${state.failingChecks.join(", ") || "a check failed"}`] : []),
     ...(state.isDraft ? ["It is a draft"] : []),
   ];
+}
+
+export function waitsForEarlierText(earlierUrl: string): string {
+  return `Waits for ${earlierUrl} to merge first`;
+}
+
+function standingBehindEarlier(input: PullRequestStandingInput, earlierUrl: string): PullRequestStanding | null {
+  const why = waitsForEarlierText(earlierUrl);
+  const problems = problemsOf(knownStateOf(input));
+  const isWorkerActing = whyWorkerDoesNotAct(input.worker, input.projectId) === null;
+  if (problems.length > 0 && !isWorkerActing) return { kind: "needs-person", action: `${problems.join(". ")}. Fix it, but do not merge it yet: ${why}.`, reasons: [...problems, why] };
+  const isStoppedByReview = input.review?.decision === "blocked" || input.review?.decision === "needs-human" || input.review?.decision === "skipped";
+  return isWorkerActing && (problems.length > 0 || isStoppedByReview) ? null : { kind: "waiting", action: why, reasons: [why] };
 }
 
 function standingWithoutWorker(input: PullRequestStandingInput, why: string): PullRequestStanding {
@@ -131,6 +145,8 @@ export function standingOf(input: PullRequestStandingInput): PullRequestStanding
   }
   const moving = fixTasks.find((task) => isMoving(task, input.rescuerActs));
   if (moving) return { kind: "waiting", action: `A task is fixing it: ${moving.title}`, reasons: review?.reasons ?? [`A task is fixing it: ${moving.title}`] };
+  const behindEarlier = input.waitsFor ? standingBehindEarlier(input, input.waitsFor) : null;
+  if (behindEarlier) return behindEarlier;
   const whyNotActing = whyWorkerDoesNotAct(worker, input.projectId);
   if (whyNotActing !== null || !worker) return standingWithoutWorker(input, whyNotActing ?? "the PR Reviewer Worker is not available");
   if (!review) {

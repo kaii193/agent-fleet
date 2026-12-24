@@ -1,8 +1,8 @@
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { buildDaemonPipePath, isDaemonMethodName, type DaemonNotification } from "@agent-fleet/shared";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
-import { IPC_CHANNELS, type DaemonConnectionStatus, type IpcResult } from "../ipc-contract";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from "electron";
+import { IPC_CHANNELS, isThemeChoice, type DaemonConnectionStatus, type IpcResult } from "../ipc-contract";
 import type { DaemonClient } from "./daemon-client";
 import { connectOrLaunchDaemon } from "./daemon-connection";
 
@@ -77,6 +77,12 @@ async function openTaskFile(path: unknown): Promise<IpcResult<null>> {
   return failure ? { ok: false, error: `Could not open ${target}: ${failure}` } : { ok: true, result: null };
 }
 
+function setWindowTheme(choice: unknown): IpcResult<null> {
+  if (!isThemeChoice(choice)) return { ok: false, error: `Unknown theme ${String(choice)}` };
+  nativeTheme.themeSource = choice;
+  return { ok: true, result: null };
+}
+
 function delay(milliseconds: number): Promise<void> {
   return new Promise((done) => setTimeout(done, milliseconds));
 }
@@ -147,6 +153,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.getStatus, () => connectionStatus);
   ipcMain.handle(IPC_CHANNELS.reconnect, () => connectToDaemon());
   ipcMain.handle(IPC_CHANNELS.openTaskFile, (_event, path: unknown) => openTaskFile(path));
+  ipcMain.handle(IPC_CHANNELS.setWindowTheme, (_event, choice: unknown) => setWindowTheme(choice));
 }
 
 async function createMainWindow(): Promise<void> {
@@ -154,6 +161,7 @@ async function createMainWindow(): Promise<void> {
     width: MAIN_WINDOW_WIDTH,
     height: MAIN_WINDOW_HEIGHT,
     title: APP_TITLE,
+    show: false,
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
       sandbox: true,
@@ -161,6 +169,7 @@ async function createMainWindow(): Promise<void> {
       nodeIntegration: false,
     },
   });
+  mainWindow.once("ready-to-show", () => mainWindow?.show());
   mainWindow.on("close", (event) => {
     if (isQuitting) return;
     event.preventDefault();

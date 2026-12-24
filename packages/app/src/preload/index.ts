@@ -16,6 +16,12 @@ const agentFleetApi: AgentFleetApi = {
   showWindow: () => ipcRenderer.invoke(IPC_CHANNELS.showWindow),
   setAttention: (attention) => ipcRenderer.invoke(IPC_CHANNELS.setAttention, attention),
   setWindowTheme: (choice) => ipcRenderer.invoke(IPC_CHANNELS.setWindowTheme, choice),
+  getUpdateStatus: () => ipcRenderer.invoke(IPC_CHANNELS.getUpdateStatus),
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.checkForUpdates),
+  startUpdate: (version, mode) => ipcRenderer.invoke(IPC_CHANNELS.startUpdate, version, mode),
+  cancelUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.cancelUpdate),
+  dismissUpdateNotice: () => ipcRenderer.invoke(IPC_CHANNELS.dismissUpdateNotice),
+  onUpdateStatus: (listener) => subscribe(IPC_CHANNELS.updateStatus, listener),
   onNotification: (listener) => subscribe(IPC_CHANNELS.notification, listener),
   onStatus: (listener) => subscribe(IPC_CHANNELS.status, listener),
 };

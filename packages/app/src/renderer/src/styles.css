@@ -3925,3 +3925,61 @@ tbody.is-expanded {
 .delivery-reason .setup-todos {
   margin-top: 6px;
 }
+
+.update-button {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.check-for-updates {
+  margin-left: auto;
+}
+
+.update-dialog h3 {
+  margin: 16px 0 6px;
+  font-size: 14px;
+}
+
+.update-versions {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.update-versions dt {
+  color: var(--muted);
+}
+
+.update-versions dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-notes {
+  max-height: 36vh;
+  overflow-y: auto;
+  padding: 4px 14px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.update-error {
+  color: var(--failed);
+}
+
+.update-bar {
+  width: 100%;
+  accent-color: var(--running);
+}
+
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}

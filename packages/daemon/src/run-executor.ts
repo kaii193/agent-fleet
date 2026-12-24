@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { RunEvent } from "@agent-fleet/shared";
+import { executableCommand } from "./executable-command.ts";
 import { killProcessTree } from "./process-tree.ts";
 import { parseStreamLine } from "./stream-parser.ts";
 
@@ -31,7 +32,8 @@ function appendToTail(tail: string, chunk: string): string {
 }
 
 export function startClaudeRun(input: StartClaudeRunInput): ClaudeRunHandle {
-  const child = spawn(input.executable, input.args, {
+  const { file, prefix } = executableCommand(input.executable);
+  const child = spawn(file, [...prefix, ...input.args], {
     cwd: input.cwd,
     env: { ...process.env, ...input.env },
     stdio: ["pipe", "pipe", "pipe"],

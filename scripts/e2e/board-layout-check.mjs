@@ -189,6 +189,7 @@ function isolatedEnvironment(dataDir, pipe) {
     AGENT_FLEET_SKILLS_DIR: join(dataDir, "skills"),
     AGENT_FLEET_CLAUDE: "agent-fleet-no-such-claude",
     AGENT_FLEET_GH: "agent-fleet-no-such-gh",
+    AGENT_FLEET_UPDATE_TEST_API: "http://127.0.0.1:9/releases",
     AGENT_FLEET_ISSUE_POLL_MINUTES: "0",
     AGENT_FLEET_SWEEP_MINUTES: "0",
     AGENT_FLEET_PR_REVIEW_MINUTES: "0",

@@ -131,6 +131,7 @@ const SAMPLES = [
   { group: "decide", task: sampleTask("failed-needs-person", "Export customer addresses", "failed", { steps: workSteps, stepIndex: 1, priority: "P1", needsPerson: LONG_ACTION, failureReason: "spec: Two rules disagree", failureKind: "spec" }) },
   { group: "decide", task: sampleTask("failed-stopped-by-person", "Rename the cart button", "failed", { steps: workSteps, stepIndex: 1, isStoppedByPerson: true, failureReason: "Stopped by you" }) },
   { group: "decide", task: sampleTask("failed-no-steps", "Clean up the old banners", "failed", { failureReason: "environment: The repository could not be read" }) },
+  { group: "rescue-gave-up", task: sampleTask("failed-rescue-gave-up", "Merge duplicate customers", "failed", { steps: workSteps, stepIndex: 1, failureReason: "code: Two checks still fail", rescueGaveUp: { code: "left", rootCause: "Hai quy tắc gộp khách hàng trái nhau.", why: "Worker đã xem lại và để nguyên task.", needed: "Chọn quy tắc gộp khách hàng.", rescues: 1, at: at(0) } }) },
   { group: "queued", task: sampleTask("backlog", "Print the packing list (SHOP #41)", "backlog", { dependsOn: ["developing"], priority: "P1", isChecked: true }) },
   { group: "queued", task: sampleTask("checking", "Remember the chosen store", "checking", { checkRunId: "run-check", priority: "P3" }), run: "supervise" },
   { group: "on-hold", task: sampleTask("on-hold", "Offer gift wrapping", "on-hold", { homeProjectId: API, isHeld: true, isChecked: true }) },
@@ -152,6 +153,7 @@ const SAMPLES = [
 ];
 const COLUMN_OF_GROUP = {
   decide: "needs-you",
+  "rescue-gave-up": "needs-you",
   setup: "needs-you",
   "pull-request": "needs-you",
   queued: "waiting",
@@ -189,6 +191,7 @@ function isolatedEnvironment(dataDir, pipe) {
     AGENT_FLEET_SKILLS_DIR: join(dataDir, "skills"),
     AGENT_FLEET_CLAUDE: "agent-fleet-no-such-claude",
     AGENT_FLEET_GH: "agent-fleet-no-such-gh",
+    AGENT_FLEET_UPDATE_TEST_API: "http://127.0.0.1:9/releases",
     AGENT_FLEET_ISSUE_POLL_MINUTES: "0",
     AGENT_FLEET_SWEEP_MINUTES: "0",
     AGENT_FLEET_PR_REVIEW_MINUTES: "0",
@@ -498,7 +501,7 @@ async function readStopped(page) {
 
 async function checkInteractions(page, daemon) {
   const stopped = await readStopped(page);
-  check("8 the stopped number equals the failed cards", stopped.cards === 5 && stopped.header === stopped.cards, `header ${stopped.header}, cards ${stopped.cards}, plus one failed parent, one rejected and one no longer needed task not counted`);
+  check("8 the stopped number equals the failed cards", stopped.cards === 6 && stopped.header === stopped.cards, `header ${stopped.header}, cards ${stopped.cards}, plus one failed parent, one rejected and one no longer needed task not counted`);
 
   const card = '[data-task-id="done-merged"]';
   const menu = await openMenu(page, card);

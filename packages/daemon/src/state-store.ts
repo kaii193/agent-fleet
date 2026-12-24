@@ -161,6 +161,10 @@ const landingPullRequestSchema = z.object({
   checkedAt: z.string(),
 });
 
+const taskRescueAttemptSchema = z.object({ at: z.string(), verdict: z.enum(["rewrite-proof", "fix-command", "decide", "retry", "person-part"]), stoppedBecause: z.string(), reason: z.string() });
+
+const taskRescueGiveUpSchema = z.object({ code: z.enum(["out-of-rescues", "left", "worker-error"]), rootCause: z.string(), why: z.string(), needed: z.string(), rescues: z.number().int().min(0), at: z.string() });
+
 const taskSchema = z.object({
   id: z.string(),
   homeProjectId: z.string(),
@@ -279,6 +283,9 @@ const taskSchema = z.object({
   todayCheck: z.string().nullable().default(null),
   pendingSnapshots: z.record(z.string(), z.string()).default({}),
   installedWorktrees: z.array(z.string()).default([]),
+  rescueAttempts: z.array(taskRescueAttemptSchema).default([]),
+  rescueFailures: z.number().int().min(0).default(0),
+  rescueGaveUp: taskRescueGiveUpSchema.nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

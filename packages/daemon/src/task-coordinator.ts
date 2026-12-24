@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
@@ -24,6 +24,7 @@ import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
 import { BLOCKING_RULES } from "./review-rules.ts";
+import { NEEDED_PATTERN, SUMMARY_PATTERN } from "./stop-cause.ts";
 
 // A task's work is proven when the verifier, an agent that knows nothing of the developer's run,
 // reproduced every completion criterion itself and showed it met with its own evidence (a
@@ -277,8 +278,6 @@ const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting
 const ROUNDS_GUIDE = `Read it first: what earlier rounds changed and how Agent Fleet checked them, which criteria are already met (do not break them), what was ruled out, and the hand-over notes of earlier developers. Do not repeat an approach it lists as ruled out.`;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|permission|spec)\b/im;
-const NEEDED_PATTERN = /^\s*\**Needed:\**\s*(.+)$/im;
-const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
 const STEP_LABELS: Record<StepRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
 const FIXABLE_DIAGNOSES: ReadonlySet<FailureKind> = new Set(["code", "conflict"]);
 const PERSON_ONLY_KINDS: ReadonlySet<FailureKind> = new Set(["permission", "spec"]);
@@ -367,7 +366,12 @@ const ANTI_STUCK_START = {
   todayCheck: null,
   pendingSnapshots: {},
   installedWorktrees: [],
+  rescueAttempts: [],
+  rescueFailures: 0,
+  rescueGaveUp: null,
 } satisfies Partial<Task>;
+const MAX_RESCUE_ATTEMPTS_KEPT = 20;
+const NO_RESCUE_GIVE_UP = { rescueGaveUp: null, rescueFailures: 0 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
 const ENDED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "rejected", "not-needed"]);
 const SETTLED_PROGRESS = {
@@ -436,6 +440,10 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
 }
 
 const DECIDED_BY: Record<TaskDecision["by"], string> = { person: "the task's owner", "rescue-worker": "the Task Rescue Worker", evaluator: "the reviewer", planner: "the planner" };
+
+export function canGiveUpRescueOf(task: Task): boolean {
+  return task.stage === "failed" && !task.isStoppedByPerson && !task.isRetryable;
+}
 
 export function manualChecksOf(...texts: string[]): string[] {
   const lines: string[] = [];
@@ -655,7 +663,7 @@ export class TaskCoordinator {
     const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
     const isWaitingForInput = task.stage === "needs-input";
     const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
-    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, ...(isWaitingForInput ? { readinessNote: null } : {}) });
+    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, ...NO_RESCUE_GIVE_UP, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
     // The author fixed a task stopped at intake: it goes through intake again on its own.
@@ -900,6 +908,21 @@ export class TaskCoordinator {
     } finally {
       this.describing.delete(taskId);
     }
+  }
+
+  async noteRescue(taskId: string, { attempt, failures }: { attempt?: TaskRescueAttempt; failures: number }): Promise<void> {
+    const task = this.requireTask(taskId);
+    const rescueAttempts = [...(task.rescueAttempts ?? []), ...(attempt ? [attempt] : [])].slice(-MAX_RESCUE_ATTEMPTS_KEPT);
+    this.saveWithoutActivity({ ...task, rescueAttempts, rescueFailures: failures });
+    await this.host.persist();
+  }
+
+  async giveUpRescue(taskId: string, mark: TaskRescueGiveUp): Promise<boolean> {
+    const task = this.tasks.get(taskId);
+    if (!task || !canGiveUpRescueOf(task)) return false;
+    this.saveWithoutActivity({ ...task, rescueGaveUp: mark });
+    await this.host.persist();
+    return true;
   }
 
   private saveWithoutActivity(task: Task): void {
@@ -3227,7 +3250,8 @@ export class TaskCoordinator {
   private update(taskId: string, patch: Partial<Task>): Task {
     const current = this.requireTask(taskId);
     const isDescriptionChanged = patch.description !== undefined && patch.description !== current.description;
-    const next: Task = { ...current, ...patch, ...(isDescriptionChanged ? { descriptionSummary: null } : {}), updatedAt: this.host.now().toISOString() };
+    const merged: Task = { ...current, ...patch, ...(isDescriptionChanged ? { descriptionSummary: null } : {}), updatedAt: this.host.now().toISOString() };
+    const next: Task = canGiveUpRescueOf(merged) ? merged : { ...merged, ...NO_RESCUE_GIVE_UP };
     this.tasks.set(taskId, next);
     this.host.notifyTask(next);
     return next;

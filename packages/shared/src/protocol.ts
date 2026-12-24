@@ -127,6 +127,8 @@ export interface DaemonMethods {
   deleteRunWorktree: { params: { runId: string; isUnmergedBranchConfirmed: boolean }; result: WorktreeDeletionResult };
   shutdown: { params: Record<string, never>; result: { acknowledged: true } };
   getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
+  getUpdateReadiness: { params: Record<string, never>; result: UpdateReadiness };
+  holdNewWork: { params: { isHeld: boolean }; result: UpdateReadiness };
   resumeAfterUsageLimit: { params: Record<string, never>; result: DaemonInfo };
   mergeRun: { params: { runId: string }; result: Run };
   getSweepReport: { params: Record<string, never>; result: SweepReport | null };
@@ -158,6 +160,14 @@ export interface DaemonInfo {
   stuckMinutes: number;
   agent: AgentSetup;
   workers: WorkerInfo[];
+}
+
+export interface UpdateReadiness {
+  daemonPid: number;
+  isHoldingNewWork: boolean;
+  runningTasks: number;
+  otherRuns: number;
+  isIdle: boolean;
 }
 
 export type WorkerMode = "shadow" | "merge";
@@ -258,6 +268,8 @@ export const DAEMON_METHOD_NAMES = [
   "deleteRunWorktree",
   "shutdown",
   "getDaemonInfo",
+  "getUpdateReadiness",
+  "holdNewWork",
   "resumeAfterUsageLimit",
   "mergeRun",
   "getSweepReport",

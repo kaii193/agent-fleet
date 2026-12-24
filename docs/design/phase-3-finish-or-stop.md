@@ -63,7 +63,7 @@ A task is stopped for a person only **at intake**, while the person who handed i
 
 `antiStuck.handoverGate: false` turns R1, R7, R8 and R9 off for a repository that accepts a task waiting for a person after the handover; `policy: "shadow"` skips them too. A single run of the acceptance commands cannot tell a flaky check from a steady one, and a service can still die after intake: those are the limits of the gate.
 
-Allowed reasons to wait for a person after the handover, each with its code in `personWaitOf`: `stopped-by-person` (Stop pressed, pull request closed), `no-draft` (out of budget or stalled where the work cannot land as a draft pull request: local landing, sub-task, pull request fix), `wait-exhausted` (still blocked after 8 automatic tries). Any other reason is counted as a broken promise: `rescue-off` (stopped for the Task Rescue Worker while it is off or only watching), `approval-after-handover` (a workflow step after the developer waits for approval), `unknown`.
+Allowed reasons to wait for a person after the handover, each with its code in `personWaitOf`: `stopped-by-person` (Stop pressed, pull request closed), `no-draft` (out of budget or stalled where the work cannot land as a draft pull request: local landing, sub-task, pull request fix), `wait-exhausted` (still blocked after 8 automatic tries), `rescue-gave-up` (the Task Rescue Worker rescued it 3 times, left it as it is, or failed 3 times on it, and marked the task with its root cause). Any other reason is counted as a broken promise: `rescue-off` (stopped for the Task Rescue Worker while it is off or only watching), `approval-after-handover` (a workflow step after the developer waits for approval), `unknown`.
 
 ## 2. Why tasks get stuck
 

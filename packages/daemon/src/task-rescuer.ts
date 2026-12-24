@@ -1,15 +1,17 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Task, TaskDocuments, WorkerActivity } from "@agent-fleet/shared";
+import type { RescueGiveUpCode, Task, TaskDocuments, TaskRescueAttempt, TaskRescueGiveUp, WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import { fullGoal, GOAL_CONDITION_LIMIT, goalRoom, keepsEveryThreshold, MAX_DECISION_LENGTH, unprovableEvidenceIn } from "./goal-text.ts";
+import { causeOfStop, diagnosisBehind, neededFromPerson } from "./stop-cause.ts";
 
 export { keepsEveryThreshold } from "./goal-text.ts";
 
 const MAX_RESCUES_PER_TASK = 3;
+const MAX_RESCUE_FAILURES = 3;
 const MAX_ACTIVITY = 200;
 const SETTLE_MS = 60_000;
-const STATE_VERSION = 4;
+const STATE_VERSION = 5;
 const MAX_GOAL_GROWTH = 300;
 
 export type RescueVerdict = "rewrite-proof" | "fix-command" | "decide" | "retry" | "person-part" | "leave";
@@ -57,14 +59,24 @@ export interface TaskRescuerHost {
   resume(taskId: string): Promise<void>;
   landUnfinished(taskId: string, reason: string): Promise<boolean>;
   addPersonTodo(taskId: string, todo: string): Promise<void>;
+  noteRescue(taskId: string, note: { attempt?: TaskRescueAttempt; failures: number }): Promise<void>;
+  giveUpRescue(taskId: string, mark: TaskRescueGiveUp): Promise<boolean>;
+  summarizeStop(task: Task, reason: string): Promise<string | null>;
   isActing(): boolean;
   now(): Date;
   reportError(message: string, error: unknown): void;
 }
 
+const savedRescueSchema = z.object({
+  count: z.number().int().min(0),
+  handledStopAt: z.string().nullable(),
+  hasGivenUp: z.boolean().default(false),
+  isHandledInShadow: z.boolean().default(false),
+});
+
 const savedSchema = z.object({
   version: z.number().int().default(1),
-  rescues: z.record(z.string(), z.object({ count: z.number().int().min(0), handledStopAt: z.string().nullable() })).default({}),
+  rescues: z.record(z.string(), savedRescueSchema).default({}),
   activity: z.array(z.object({
     at: z.string(),
     kind: z.enum(["check", "review-started", "review-finished", "merged", "merge-failed", "fix-task-created", "needs-person", "task-rescued", "task-retried", "task-decided"]),
@@ -77,8 +89,20 @@ const savedSchema = z.object({
   })).default([]),
 });
 
+type SavedRescue = z.infer<typeof savedRescueSchema>;
 type Rescues = z.infer<typeof savedSchema>["rescues"];
 
+interface GiveUp {
+  code: RescueGiveUpCode;
+  why: string;
+  decision?: string | null;
+}
+
+const NOT_RESCUED: SavedRescue = { count: 0, handledStopAt: null, hasGivenUp: false, isHandledInShadow: false };
+
+function stopFingerprint(task: Task): string {
+  return JSON.stringify([task.failureReason, task.title, task.description, task.goal, task.acceptance, task.decisions.length, task.retryCount, task.planRunIds, task.devRunIds, task.reviewRunId]);
+}
 
 function refuse(reason: string): RescueDecision {
   return { verdict: "retry", reason, goal: null, decision: null, isRefused: true };
@@ -130,75 +154,172 @@ export class TaskRescuer {
   }
 
   private async pollOnce(): Promise<void> {
+    this.syncGiveUps();
     const stopped = this.host.listTasks().filter((task) => this.isStoppedOnItsOwn(task));
-    for (const task of stopped.filter((task) => this.hasUsedEveryRescue(task))) await this.handOver(task);
-    const candidates = stopped.filter((task) => this.isCandidate(task));
-    for (const task of candidates) await this.rescue(task);
+    const [usedUp, candidates] = [stopped.filter((task) => this.hasUsedEveryRescue(task)), stopped.filter((task) => !this.hasUsedEveryRescue(task))];
+    for (const { id } of usedUp) await this.lookAt(id, (task) => this.handOver(task));
+    for (const { id } of candidates) await this.lookAt(id, (task) => this.rescue(task));
     this.lastPolledAt = this.host.now().toISOString();
     this.record({ kind: "check", subject: null, detail: candidates.length > 0 ? `${candidates.length} stopped task(s) looked at: ${candidates.map((task) => `${task.id.slice(0, 8)} ${task.title}`).join(" · ")}` : "No stopped task to rescue" });
     await this.save();
+  }
+
+  private syncGiveUps(): void {
+    for (const task of this.host.listTasks()) {
+      if (task.rescueGaveUp) this.rescues[task.id] = { ...this.rescueOf(task.id), hasGivenUp: true };
+      else if (this.rescueOf(task.id).hasGivenUp) this.rescues[task.id] = NOT_RESCUED;
+    }
+  }
+
+  private async lookAt(taskId: string, handle: (task: Task) => Promise<void>): Promise<void> {
+    const task = this.findTask(taskId);
+    if (!task || !this.isStoppedOnItsOwn(task)) return;
+    try {
+      await handle(task);
+    } catch (error) {
+      await this.noteFailure(task, error).catch((noteError: unknown) => this.host.reportError(`Could not note that the Task Rescue Worker failed on task ${task.id}`, noteError));
+    }
+  }
+
+  private findTask(taskId: string): Task | undefined {
+    return this.host.listTasks().find((candidate) => candidate.id === taskId);
+  }
+
+  private rescueOf(taskId: string): SavedRescue {
+    return this.rescues[taskId] ?? NOT_RESCUED;
   }
 
   private isStoppedOnItsOwn(task: Task): boolean {
     // A task stopped early for a person, or waiting to be tried again on its own (blocked,
     // environment, permission), is left alone; the rescuer may still take any other stop.
     if (task.stage !== "failed" || task.steps.length === 0 || task.isStoppedByPerson || (task.stopKind !== null && (task.needsPerson !== null || task.isRetryable))) return false;
-    if (this.rescues[task.id]?.handledStopAt === task.updatedAt) return false;
+    if (task.rescueGaveUp || this.isHandled(task)) return false;
     return this.host.now().getTime() - Date.parse(task.updatedAt) >= SETTLE_MS;
   }
 
-  private hasUsedEveryRescue(task: Task): boolean {
-    return (this.rescues[task.id]?.count ?? 0) >= MAX_RESCUES_PER_TASK;
+  private isHandled(task: Task): boolean {
+    const { handledStopAt, isHandledInShadow } = this.rescueOf(task.id);
+    return handledStopAt === task.updatedAt && !(isHandledInShadow && this.host.isActing());
   }
 
-  private isCandidate(task: Task): boolean {
-    return !this.hasUsedEveryRescue(task);
+  private isStillTheSameStop(task: Task): boolean {
+    const current = this.findTask(task.id);
+    return current?.stage === "failed" && !current.isStoppedByPerson && stopFingerprint(current) === stopFingerprint(task);
+  }
+
+  private hasUsedEveryRescue(task: Task): boolean {
+    return this.rescueOf(task.id).count >= MAX_RESCUES_PER_TASK;
+  }
+
+  private markHandled(task: Task, changes: Partial<SavedRescue> = {}): void {
+    this.rescues[task.id] = { ...this.rescueOf(task.id), handledStopAt: this.findTask(task.id)?.updatedAt ?? task.updatedAt, isHandledInShadow: !this.host.isActing(), ...changes };
   }
 
   private async handOver(task: Task): Promise<void> {
     const reason = `Task Rescue Worker đã cứu task này ${MAX_RESCUES_PER_TASK} lần mà vẫn dừng.`;
-    const isOpened = this.host.isActing() ? await this.host.landUnfinished(task.id, reason) : false;
-    const outcome = isOpened ? "Opened the work done so far as a pull request, with what is left listed for the person merging" : this.host.isActing() ? "No work to open; left it stopped" : "Would open the work done so far as a pull request";
-    this.record({ kind: "needs-person", subject: `${task.id.slice(0, 8)} ${task.title}`, detail: `${outcome}: ${reason}` });
-    const previous = this.rescues[task.id] ?? { count: MAX_RESCUES_PER_TASK, handledStopAt: null };
-    this.rescues[task.id] = { ...previous, handledStopAt: this.host.listTasks().find((candidate) => candidate.id === task.id)?.updatedAt ?? task.updatedAt };
+    const subject = `${task.id.slice(0, 8)} ${task.title}`;
+    if (!this.host.isActing()) {
+      this.record({ kind: "needs-person", subject, detail: `Would open the work done so far as a pull request: ${reason}` });
+      this.markHandled(task);
+      return;
+    }
+    if (await this.host.landUnfinished(task.id, reason)) {
+      this.record({ kind: "needs-person", subject, detail: `Opened the work done so far as a pull request, with what is left listed for the person merging: ${reason}` });
+      this.markHandled(task);
+      return;
+    }
+    await this.giveUp(task, { code: "out-of-rescues", why: `Worker đã cứu ${MAX_RESCUES_PER_TASK} lần mà task vẫn dừng, và task chưa có code nào để mở pull request.` });
+  }
+
+  private async giveUp(task: Task, { code, why, decision = null }: GiveUp): Promise<void> {
+    const { count } = this.rescueOf(task.id);
+    const diagnosis = (await this.host.documentsOf(task.id)).diagnosis?.content ?? null;
+    const latestCause = await this.causeOf(task, diagnosis);
+    const attempts = count > 0 ? (task.rescueAttempts ?? []).slice(-count) : [];
+    const rootCause = attempts[0]?.stoppedBecause ?? latestCause;
+    const latest = latestCause === rootCause ? "" : ` Lần dừng gần nhất: ${latestCause}`;
+    if (!this.host.isActing() || !this.isStillTheSameStop(task)) return;
+    const mark: TaskRescueGiveUp = { code, rootCause, why: `${why}${latest}`, needed: neededFromPerson({ diagnosis: diagnosisBehind(rootCause, task, diagnosis), decision }), rescues: count, at: this.host.now().toISOString() };
+    const hasGivenUp = await this.host.giveUpRescue(task.id, mark);
+    this.markHandled(task, { hasGivenUp });
+    this.record({
+      kind: hasGivenUp ? "needs-person" : "check",
+      subject: `${task.id.slice(0, 8)} ${task.title}`,
+      detail: hasGivenUp ? `Gave up after ${count} rescue(s): ${mark.why}\nRoot cause: ${rootCause}\nFor the person: ${mark.needed}` : `Left as it is, it is tried again on its own: ${why}`,
+    });
+    await this.save();
+  }
+
+  private causeOf(task: Task, diagnosis: string | null): Promise<string> {
+    return causeOfStop({ task, diagnosis, summarize: (reason) => this.host.summarizeStop(task, reason) });
+  }
+
+  private async noteFailure(task: Task, error: unknown): Promise<void> {
+    this.host.reportError(`The Task Rescue Worker could not handle task ${task.id}`, error);
+    if (!this.host.isActing()) {
+      this.markHandled(task);
+      return;
+    }
+    if (!this.isStillTheSameStop(task)) return;
+    const failures = (this.findTask(task.id)?.rescueFailures ?? 0) + 1;
+    await this.host.noteRescue(task.id, { failures });
+    this.record({ kind: "check", subject: `${task.id.slice(0, 8)} ${task.title}`, detail: `The worker failed on it (${failures} of ${MAX_RESCUE_FAILURES}): ${error instanceof Error ? error.message : String(error)}` });
+    if (failures < MAX_RESCUE_FAILURES) return;
+    await this.giveUp(task, { code: "worker-error", why: `Worker gặp lỗi ${MAX_RESCUE_FAILURES} lần liên tiếp khi xem task này nên không quyết định được cách cứu.` });
   }
 
   private async rescue(task: Task): Promise<void> {
-    const previous = this.rescues[task.id] ?? { count: 0, handledStopAt: null };
-    const subject = `${task.id.slice(0, 8)} ${task.title}`;
-    try {
-      const documents = await this.host.documentsOf(task.id);
-      const context: RescueContext = {
-        title: task.title,
-        description: task.description,
-        goal: task.goal?.condition ?? null,
-        failureReason: task.failureReason ?? "",
-        failureKind: task.failureKind,
-        diagnosis: documents.diagnosis?.content ?? null,
-        review: documents.review?.content ?? null,
-        developerCommands: this.host.developerCommandsOf(task.homeProjectId),
-        acceptance: task.acceptance,
-        attempt: previous.count + 1,
-        handedToPerson: task.needsPerson,
-        decisions: task.decisions.map((decision) => decision.note),
-        goalRoom: goalRoom(task.goal?.condition ?? null, task.decisions),
-        feedback: null,
-        projectRules: await this.host.taskGuideOf(task.homeProjectId),
-        checks: documents.verification?.content ?? documents.checks?.content ?? null,
-        developerLog: await this.host.developerLogOf(task.id),
-      };
-      const first = await this.writer(context);
-      const firstChecked = this.guard(task, first);
-      const isRefused = firstChecked.isRefused === true;
-      const checked = isRefused ? this.guard(task, await this.writer({ ...context, feedback: `Your answer ${JSON.stringify(first)} was refused: ${firstChecked.reason}` })) : firstChecked;
-      await this.apply(task, checked, subject);
-      const acted = this.host.isActing() && checked.verdict !== "leave";
-      this.rescues[task.id] = { count: previous.count + (acted ? 1 : 0), handledStopAt: this.host.listTasks().find((candidate) => candidate.id === task.id)?.updatedAt ?? task.updatedAt };
-    } catch (error) {
-      this.host.reportError(`The Task Rescue Worker could not handle task ${task.id}`, error);
-      this.rescues[task.id] = { ...previous, handledStopAt: task.updatedAt };
+    const documents = await this.host.documentsOf(task.id);
+    const { count } = this.rescueOf(task.id);
+    const context: RescueContext = {
+      title: task.title,
+      description: task.description,
+      goal: task.goal?.condition ?? null,
+      failureReason: task.failureReason ?? "",
+      failureKind: task.failureKind,
+      diagnosis: documents.diagnosis?.content ?? null,
+      review: documents.review?.content ?? null,
+      developerCommands: this.host.developerCommandsOf(task.homeProjectId),
+      acceptance: task.acceptance,
+      attempt: count + 1,
+      handedToPerson: task.needsPerson,
+      decisions: task.decisions.map((decision) => decision.note),
+      goalRoom: goalRoom(task.goal?.condition ?? null, task.decisions),
+      feedback: null,
+      projectRules: await this.host.taskGuideOf(task.homeProjectId),
+      checks: documents.verification?.content ?? documents.checks?.content ?? null,
+      developerLog: await this.host.developerLogOf(task.id),
+    };
+    const checked = await this.askWriter(task, context);
+    if (!checked) return;
+    if (checked.verdict === "leave" && this.host.isActing()) {
+      await this.giveUp(task, { code: "left", why: `Worker đã xem lại và để nguyên task: ${checked.reason}`, decision: checked.decision });
+      return;
     }
+    const isActing = this.host.isActing();
+    const stoppedBecause = isActing ? await this.causeOf(task, context.diagnosis) : "";
+    if (!this.isStillTheSameStop(task)) return;
+    try {
+      await this.apply(task, checked, `${task.id.slice(0, 8)} ${task.title}`);
+    } catch (error) {
+      await this.noteFailure(this.findTask(task.id) ?? task, error);
+      return;
+    }
+    if (isActing && checked.verdict !== "leave") {
+      this.markHandled(task, { count: count + 1 });
+      await this.host.noteRescue(task.id, { attempt: { at: this.host.now().toISOString(), verdict: checked.verdict, stoppedBecause, reason: checked.reason }, failures: 0 });
+      return;
+    }
+    this.markHandled(task);
+  }
+
+  private async askWriter(task: Task, context: RescueContext): Promise<RescueDecision | null> {
+    const first = await this.writer(context);
+    if (!this.isStillTheSameStop(task)) return null;
+    const firstChecked = this.guard(task, first);
+    if (!firstChecked.isRefused) return firstChecked;
+    const second = await this.writer({ ...context, feedback: `Your answer ${JSON.stringify(first)} was refused: ${firstChecked.reason}` });
+    return this.isStillTheSameStop(task) ? this.guard(task, second) : null;
   }
 
   private guard(task: Task, decision: RescueDecision): RescueDecision {

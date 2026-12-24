@@ -28,6 +28,7 @@ A task that depends on another in the same repository and target branch starts o
 - An earlier task that only waits for GitHub auto-merge counts as finished.
 - Right after a move the worker can still hold the old head commit. GitHub refuses that merge, the worker logs it, and the next check reviews the new commit.
 - A task with one merged and one open dependency starts on the open branch only when that branch holds the merged work: the open task came after the merged one, or git finds the merge commit in it. Otherwise it waits for the merge; if git cannot tell, it waits too.
+- While new work is held for an app update or a shutdown, following stacked pull requests is skipped too, because it can push and change a pull request's base. It goes on at the next check after the hold.
 - End-to-end scripts delete their temporary folder with `scripts/lib/temporary-folder.mjs`. `rmSync` does not retry `EPERM`, so a git process still running there failed checks that had passed.
 - `fake-gh.mjs` lists the files git reports, and keeps `src/feature.ts` when git has none, which older scripts rely on.
 
@@ -79,12 +80,14 @@ PASS 11. create_task describes the new rules
 PASS 11. update_task describes the new rules
 PASS 11. the task writing guide says the same
 PASS 13. a file from an older version opens and its tasks do not wait for the merge
-37/37 checks passed in 74 s
+37/37 checks passed in 73 s
 
 PASS 9. each waiting card says what it waits for — "After Trang giỏ hàng is finished" | "After Bảng giá mới is merged"
 PASS 10. the form sends the earlier task and the merge choice — saved: dependsOn=["landed"] waitForMerge=true
 
-vitest run packages/daemon: 24 files, 273 tests passed
+After merging feat/task-board-and-statuses (app update, rescue gave up):
+vitest run packages/app packages/daemon packages/shared scripts: 39 files, 488 tests passed
+rescue-gave-up-check 37/37, update-check 39/39
 pr-review-check 33/33, setup-gate-check 59/59, not-needed-check 33/33, rescue-check 21/21, sweep-check exit 0
 ```
 

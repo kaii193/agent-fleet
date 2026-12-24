@@ -27,6 +27,8 @@ import { drawTrayBadge } from "./tray-badge";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { ThemeSelect } from "./components/ThemeSelect";
+import { UpdateButton } from "./components/UpdateButton";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
@@ -36,6 +38,7 @@ import { alertFor } from "./task-alerts";
 import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
+import { useUpdate } from "./use-update";
 import { buildTaskMenu, DONE_ELSEWHERE_LABEL } from "./task-menu";
 import { PullRequestsView } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
@@ -70,6 +73,8 @@ function toAction(notification: DaemonNotification): AppAction {
 }
 
 function keepOpen(): void {}
+
+function ignoreUntilConnected(): void {}
 
 function useNow(): Date {
   const [now, setNow] = useState(() => new Date());
@@ -189,6 +194,9 @@ export function App() {
   const reportError = useCallback((error: unknown) => {
     dispatch({ type: "error-raised", message: error instanceof Error ? error.message : String(error) });
   }, []);
+
+  const showNotice = useCallback((message: string) => dispatch({ type: "notice-raised", message }), []);
+  const update = useUpdate(showNotice, reportError);
 
   const tasksRef = useRef(state.tasks);
   tasksRef.current = state.tasks;
@@ -549,6 +557,9 @@ export function App() {
   const isAttentionKnown = state.areTasksLoaded && pullRequestData !== undefined;
   useAttention(attentionItems, isAttentionKnown, openAttentionItem, reportError);
   const stoppedTasks = filteredTasks.filter((task) => task.stage === "failed" && !task.integrationBranch).length;
+  const hasDaemonAnswered = state.daemonInfo !== null;
+  const panelKey = `${refreshCount}-${hasDaemonAnswered}`;
+  const reportPanelError = hasDaemonAnswered ? reportError : ignoreUntilConnected;
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
@@ -582,6 +593,7 @@ export function App() {
               Reconnect
             </button>
           )}
+          {update.status && <UpdateButton status={update.status} onOpen={update.openDialog} />}
           <ThemeSelect />
         </header>
         <div className="toolbar">
@@ -660,7 +672,7 @@ export function App() {
             ) : state.view === "tasks" ? (
               <>
                 <ActivityPanel
-                  key={refreshCount}
+                  key={panelKey}
                   agents={activeAgents}
                   pausedUntil={state.daemonInfo?.pausedUntil ?? null}
                   maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null}
@@ -671,7 +683,7 @@ export function App() {
                       .then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo }))
                       .catch(reportError)
                   }
-                  onError={reportError}
+                  onError={reportPanelError}
                 />
                 <div className="task-view-tools">
                 <div className="layout-switch" role="tablist">
@@ -799,12 +811,15 @@ export function App() {
                 }}
               />
             ) : state.view === "workflows" ? (
-              <TeamView key={refreshCount} onError={reportError} section="workflows" />
+              <TeamView key={panelKey} onError={reportPanelError} section="workflows" />
             ) : (
               <>
                 <AgentsView
                   daemonInfo={state.daemonInfo}
                   onSetMaxConcurrentRuns={setMaxConcurrentRuns}
+                  currentVersion={update.status?.currentVersion ?? null}
+                  isCheckingForUpdates={update.isChecking}
+                  onCheckForUpdates={update.checkNow}
                   onRestartDaemon={() => {
                     if (!window.confirm("Khởi động lại daemon? Agent đang chạy sẽ dừng, rồi task chạy tiếp từ đúng bước khi daemon lên lại.")) return;
                     window.agentFleet
@@ -815,8 +830,8 @@ export function App() {
                       .catch(reportError);
                   }}
                 />
-                <TeamView key={`agents-${refreshCount}`} onError={reportError} section="agents" />
-                <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
+                <TeamView key={`agents-${panelKey}`} onError={reportPanelError} section="agents" />
+                <StoragePanel key={panelKey} onError={reportPanelError} onCleared={reloadSnapshot} />
               </>
             )}
           </div>
@@ -879,6 +894,7 @@ export function App() {
         </div>
       </section>
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
+      {update.isDialogOpen && update.status?.latest && <UpdateDialog status={update.status} latest={update.status.latest} onClose={update.closeDialog} />}
       {confirmDialog}
     </div>
   );

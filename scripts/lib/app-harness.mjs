@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,11 +10,12 @@ import { isDaemonListening, requestDaemon } from "./daemon-client.mjs";
 import { deleteTemporaryFolder } from "./temporary-folder.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
-const APP_DIR = join(ROOT, "packages", "app");
+export const APP_DIR = join(ROOT, "packages", "app");
 const BUILT_MAIN = join(APP_DIR, "out", "main", "index.js");
 const SOURCE_DIRS = [join(APP_DIR, "src"), join(ROOT, "packages", "shared", "src")];
 const DAEMON_ENTRY = join(ROOT, "packages", "daemon", "src", "main.ts");
 const EXIT_TIMEOUT_MS = 10_000;
+const UNREACHABLE_RELEASES = "http://127.0.0.1:9/releases";
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -38,7 +39,7 @@ export async function buildAppWhenOutdated() {
   await promisify(execFile)(process.execPath, [join(APP_DIR, "node_modules", "electron-vite", "bin", "electron-vite.js"), "build"], { cwd: APP_DIR });
 }
 
-function freePort() {
+export function freePort() {
   return new Promise((done, fail) => {
     const server = createServer();
     server.once("error", fail);
@@ -49,7 +50,7 @@ function freePort() {
   });
 }
 
-function isolatedEnvironment(dataDir, pipe, extra) {
+export function isolatedEnvironment(dataDir, pipe, extra) {
   const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith("AGENT_FLEET_") && name !== "ELECTRON_RUN_AS_NODE" && name !== "ELECTRON_RENDERER_URL");
   return {
     ...Object.fromEntries(inherited),
@@ -61,11 +62,12 @@ function isolatedEnvironment(dataDir, pipe, extra) {
     AGENT_FLEET_ISSUE_POLL_MINUTES: "0",
     AGENT_FLEET_SWEEP_MINUTES: "0",
     AGENT_FLEET_PR_REVIEW_MINUTES: "0",
+    AGENT_FLEET_UPDATE_TEST_API: UNREACHABLE_RELEASES,
     ...extra,
   };
 }
 
-function waitForExit(child) {
+export function waitForExit(child) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
   return new Promise((done) => {
     const timer = setTimeout(() => done(false), EXIT_TIMEOUT_MS);
@@ -76,7 +78,7 @@ function waitForExit(child) {
   });
 }
 
-function startRecordingRelay(relayPipe, daemonPipe, changeTask) {
+function startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods) {
   const requests = [];
   const sockets = new Set();
   const changeReply = (line) => {
@@ -99,7 +101,9 @@ function startRecordingRelay(relayPipe, daemonPipe, changeTask) {
       });
     }
     createInterface({ input: client }).on("line", (line) => {
-      requests.push({ ...JSON.parse(line), ok: null });
+      const request = JSON.parse(line);
+      requests.push({ ...request, ok: null });
+      if (swallowedMethods.has(request.method)) return;
       upstream.write(`${line}\n`);
     });
     createInterface({ input: upstream }).on("line", (line) => client.write(`${changeReply(line)}\n`));
@@ -159,7 +163,7 @@ async function connectToWindow(port) {
   return socket;
 }
 
-async function openPage(port, shotsDir) {
+export async function openPage(port, shotsDir) {
   const socket = await connectToWindow(port);
   const pending = new Map();
   const events = [];
@@ -229,7 +233,15 @@ async function openPage(port, shotsDir) {
   };
 }
 
-export async function withIsolatedApp({ name, projects, createState, environment = {}, shotsDir, changeTask = (task) => task, viewport }, use) {
+export function deleteFolder(path) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch (error) {
+    console.log(`Could not delete ${path}: ${error.message}`);
+  }
+}
+
+export async function withIsolatedApp({ name, projects, createState, environment = {}, shotsDir, changeTask = (task) => task, swallowedMethods = new Set(), viewport }, use) {
   const work = mkdtempSync(join(tmpdir(), `agent-fleet-${name}-`));
   const dataDir = join(work, "data");
   const daemonPipe = `\\\\.\\pipe\\agent-fleet-${name}-${process.pid}`;
@@ -297,7 +309,7 @@ export async function withIsolatedApp({ name, projects, createState, environment
   };
   try {
     await startDaemon();
-    relay = await startRecordingRelay(relayPipe, daemonPipe, changeTask);
+    relay = await startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods);
     await startApp();
     await use({ ...sandbox, page, daemon, requests: relay.requests, restartDaemon, restartApp, reloadPage, openMain: () => openMain() });
   } finally {

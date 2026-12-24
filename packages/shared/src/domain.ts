@@ -176,6 +176,9 @@ export interface Task {
   isCodeUnreviewed?: boolean | undefined;
   // A problem with the task itself found only after it was handed over: intake should have caught it.
   specEscape?: { at: string; reason: string } | null | undefined;
+  rescueAttempts?: TaskRescueAttempt[] | undefined;
+  rescueFailures?: number | undefined;
+  rescueGaveUp?: TaskRescueGiveUp | null | undefined;
   isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
@@ -404,6 +407,24 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   codeReview: true,
   codeReviewModel: null,
 };
+
+export type RescueGiveUpCode = "out-of-rescues" | "left" | "worker-error";
+
+export interface TaskRescueAttempt {
+  at: string;
+  verdict: "rewrite-proof" | "fix-command" | "decide" | "retry" | "person-part";
+  stoppedBecause: string;
+  reason: string;
+}
+
+export interface TaskRescueGiveUp {
+  code: RescueGiveUpCode;
+  rootCause: string;
+  why: string;
+  needed: string;
+  rescues: number;
+  at: string;
+}
 
 export interface TaskDecision {
   by: "person" | "rescue-worker" | "evaluator" | "planner";

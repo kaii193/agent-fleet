@@ -53,16 +53,37 @@ async function connectWithRetry(pipePath: string, callbacks: DaemonClientCallbac
   throw new DaemonUnavailableError(`The daemon did not start listening on ${pipePath} within ${CONNECT_TIMEOUT_MS} ms`);
 }
 
+export async function connectWhenListening(pipePath: string, callbacks: DaemonClientCallbacks): Promise<DaemonClient | null> {
+  try {
+    return await DaemonClient.connect(pipePath, callbacks);
+  } catch (error) {
+    if (isDaemonNotListening(error)) return null;
+    throw error;
+  }
+}
+
+export async function isDaemonListening(pipePath: string): Promise<boolean> {
+  const client = await connectWhenListening(pipePath, { onNotification: () => undefined, onDisconnected: () => undefined, onProtocolError: () => undefined });
+  client?.close();
+  return client !== null;
+}
+
+export function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+  }
+}
+
 export async function connectOrLaunchDaemon(
   pipePath: string,
   daemonEntryPath: string,
   callbacks: DaemonClientCallbacks,
 ): Promise<DaemonClient> {
-  try {
-    return await DaemonClient.connect(pipePath, callbacks);
-  } catch (error) {
-    if (!isDaemonNotListening(error)) throw error;
-  }
+  const running = await connectWhenListening(pipePath, callbacks);
+  if (running) return running;
   await launchDetachedDaemon(daemonEntryPath);
   return connectWithRetry(pipePath, callbacks);
 }

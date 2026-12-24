@@ -2,7 +2,7 @@ import type { Task, TaskStage, WorkflowStep } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import type { GroupKey } from "./board-groups";
 import { formatClock } from "./format";
-import { makeClosure, makeLanding, makeTask } from "./sample-task";
+import { makeClosure, makeLanding, makeRescueGiveUp, makeTask } from "./sample-task";
 import { dependencyNamesOf, dependencyWaitTextOf, statusLineOf } from "./task-status-line";
 
 const LONG_TEXT = `Choose where to store the export ${"and explain the choice ".repeat(20)}`.trim();
@@ -28,6 +28,10 @@ describe("statusLineOf", () => {
 
     expect(lineOf({ stage: "failed", failureReason, failureSummary: "Rules disagree" })).toBe("pick one rule");
     expect(lineOf({ stage: "failed", failureReason: "raw", failureSummary: "Plain" })).toBe("Plain");
+  });
+
+  it("says what to decide on a task the rescuer gave up on, unshortened", () => {
+    expect(lineOf({ stage: "failed", failureReason: "raw", failureSummary: "Plain", rescueGaveUp: makeRescueGiveUp({ needed: LONG_TEXT }) }, "rescue-gave-up")).toBe(LONG_TEXT);
   });
 
   it("names which approval is waiting", () => {

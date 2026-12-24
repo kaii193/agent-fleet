@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
-import type { AgentProfile, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
+import type { AgentProfile, DaemonInfo, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
@@ -10,7 +10,7 @@ import { NewRunForm } from "./components/NewRunForm";
 import { NewTaskForm, type TaskDraft } from "./components/NewTaskForm";
 import { RunDetail } from "./components/RunDetail";
 import { TaskDetail } from "./components/TaskDetail";
-import { SweepPanel } from "./components/SweepPanel";
+import { ActivityPanel } from "./components/ActivityPanel";
 import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
 import { holdGroupFor, startGroupFor } from "./task-groups";
@@ -19,7 +19,7 @@ import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
 import { TaskList } from "./components/TaskList";
 import { groupByTask, listActiveAgents } from "./active-agents";
-import { ActiveAgents } from "./components/ActiveAgents";
+import type { BoardContext } from "./board-groups";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
@@ -44,6 +44,7 @@ const FEATURE_FILTER_KEY = "agent-fleet.feature-filter";
 const TIME_RANGE_KEY = "agent-fleet.time-range";
 const CUSTOM_FROM_KEY = "agent-fleet.time-from";
 const CUSTOM_TO_KEY = "agent-fleet.time-to";
+const TASK_RESCUER_ID = "task-rescuer";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
@@ -69,6 +70,11 @@ function useNow(): Date {
     return () => clearInterval(timer);
   }, []);
   return now;
+}
+
+function doesRescuerAct(daemonInfo: DaemonInfo | null): boolean {
+  if (!daemonInfo) return true;
+  return daemonInfo.workers.some((worker) => worker.id === TASK_RESCUER_ID && worker.isEnabled && worker.mode === "merge");
 }
 
 function describeBoardTitle(filter: BoardFilter, groups: readonly WorkspaceGroup[]): string {
@@ -470,6 +476,8 @@ export function App() {
         ? { kind: "feature", id: featureFilterValue }
         : { kind: "all" };
   const filteredTasks = filterByTime(filterByFeature(visibleTasks, featureFilter), state.runs, timeRange, now, customRange);
+  const board: BoardContext = { tasksById: new Map(state.tasks.map((task) => [task.id, task])), now, rescuerActs: doesRescuerAct(state.daemonInfo) };
+  const stoppedTasks = filteredTasks.filter((task) => task.stage === "failed" && !task.integrationBranch).length;
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
@@ -489,7 +497,7 @@ export function App() {
       <section className="main">
         <header className="top">
           <h1>{title}</h1>
-          <StatsBar runs={visibleRuns} stoppedTasks={visibleTasks.filter((task) => task.stage === "failed" || task.stage === "rejected").length} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
+          <StatsBar runs={visibleRuns} stoppedTasks={stoppedTasks} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
           <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
             daemon {state.connectionStatus}
           </span>
@@ -574,8 +582,20 @@ export function App() {
               </>
             ) : state.view === "tasks" ? (
               <>
-                <SweepPanel key={refreshCount} onError={reportError} />
-                <ActiveAgents agents={activeAgents} pausedUntil={state.daemonInfo?.pausedUntil ?? null} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} onResumeNow={() => callDaemon("resumeAfterUsageLimit", {}).then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo })).catch(reportError)} />
+                <ActivityPanel
+                  key={refreshCount}
+                  agents={activeAgents}
+                  pausedUntil={state.daemonInfo?.pausedUntil ?? null}
+                  maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null}
+                  now={now}
+                  onSelectRun={selectRun}
+                  onResumeNow={() =>
+                    callDaemon("resumeAfterUsageLimit", {})
+                      .then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo }))
+                      .catch(reportError)
+                  }
+                  onError={reportError}
+                />
                 <div className="task-view-tools">
                 <div className="layout-switch" role="tablist">
                   {(["board", "list"] as const).map((layout) => (
@@ -626,24 +646,24 @@ export function App() {
                 ) : taskLayout === "list" ? (
                   <TaskList
                     tasks={filteredTasks}
+                    board={board}
                     projects={state.projects}
                     activeAgentsByTask={groupByTask(activeAgents)}
                     onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onDeleteTasks={deleteTasks}
                     onTaskContextMenu={openTaskMenu}
-                    now={now}
                   />
                 ) : (
                 <TasksView
                   activeAgentsByTask={groupByTask(activeAgents)}
                   tasks={filteredTasks}
+                  board={board}
                   projects={state.projects}
                   selectedTaskId={state.selectedTaskId}
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                   onStartTask={startTask}
                   onHoldTask={holdTask}
                   onTaskContextMenu={openTaskMenu}
-                  now={now}
                 />
                 )}
               </>

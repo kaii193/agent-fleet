@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, userTestOf } from "@agent-fleet/shared";
 import { featureProgress, parentOf, subTasksOf } from "../feature-tasks";
+import { FAILURE_KIND_LABELS, maxRetriesOf } from "../failure-text";
+import { formatClock } from "../format";
 import { canReopen } from "../task-menu";
+import { unfinishedDependenciesOf } from "../task-status-line";
 import { Markdown } from "./Markdown";
 import { TaskDocumentTabs } from "./TaskDocumentTabs";
 import { StatusBadge } from "./StatusBadge";
@@ -77,6 +80,36 @@ function FeatureLinks({ task, tasks, onSelectTask }: FeatureLinksProps) {
 }
 
 const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+
+const UNSTARTED_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog"]);
+
+function describeDependencies(task: Task, tasks: readonly Task[]): string | null {
+  if (task.dependsOn.length === 0) return null;
+  const unfinished = unfinishedDependenciesOf(task, new Map(tasks.map((candidate) => [candidate.id, candidate])));
+  if (unfinished.length === 0) return "the tasks it depends on are done";
+  return `waits for ${unfinished.map((dependency) => dependency.title).join(", ")}`;
+}
+
+function describeRetry(task: Task): string | null {
+  if (task.stage !== "failed" || !task.isRetryable) return null;
+  const attempt = `retry ${task.retryCount + 1} of ${maxRetriesOf(task)}`;
+  return task.nextAttemptAt ? `${attempt} at ${formatClock(task.nextAttemptAt)}` : `${attempt} soon`;
+}
+
+function describeMeta(task: Task, tasks: readonly Task[]): string {
+  const readiness = task.isChecked ? "checked" : "not checked yet";
+  const mode = task.mode.kind === "auto" ? "workflow chosen by risk" : task.mode.kind === "goal-only" ? "goal only" : "fixed workflow";
+  const parts = [
+    task.priority,
+    task.risk ? `${task.risk} risk` : "risk judged by the supervisor",
+    mode,
+    UNSTARTED_STAGES.has(task.stage) ? readiness : null,
+    describeDependencies(task, tasks),
+    task.stage === "failed" && task.failureKind ? `failure: ${FAILURE_KIND_LABELS[task.failureKind]}` : null,
+    describeRetry(task),
+  ];
+  return parts.filter((part) => part !== null).join(" · ");
+}
 
 function describeGoal(run: Run): string {
   if (run.goalOutcome === "met") return `goal met · ${run.goalFeedbackCount} retries`;
@@ -264,9 +297,7 @@ export function TaskDetail(props: TaskDetailProps) {
         </ul>
       )}
       <p className="muted" data-testid="task-meta">
-        {task.priority} · {task.risk ? `${task.risk} risk` : "risk judged by the supervisor"} ·{" "}
-        {task.mode.kind === "auto" ? "workflow chosen by risk" : task.mode.kind === "goal-only" ? "goal only" : "fixed workflow"}
-        {task.dependsOn.length > 0 && <> · waits for {task.dependsOn.length} task(s)</>}
+        {describeMeta(task, tasks)}
       </p>
       {task.readinessNote && (
         <p className={task.stage === "needs-input" ? "failure" : "muted"} data-testid="task-readiness">
@@ -354,7 +385,7 @@ export function TaskDetail(props: TaskDetailProps) {
               Unarchive
             </button>
           ) : (
-            <button type="button" className="ghost" data-testid="archive-task-button" disabled={isBusy} onClick={() => act(() => onArchive(task.id))} title="Hide it from the Done column now; it stays in the List view under Archived">
+            <button type="button" className="ghost" data-testid="archive-task-button" disabled={isBusy} onClick={() => act(() => onArchive(task.id))} title="Move it to the Archived group now">
               Archive
             </button>
           )}

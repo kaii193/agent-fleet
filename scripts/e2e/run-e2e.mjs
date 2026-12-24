@@ -150,15 +150,20 @@ function uiSetValue(testId, value) {
   })()`);
 }
 
-function uiDrag(cardTitle, columnTitle) {
-  return cdp.evaluate(`(() => {
+function uiDrag(cardTitle, groupKey) {
+  return cdp.evaluate(`(async () => {
     const card = [...document.querySelectorAll('[data-testid="task-item"]')].find((element) => element.textContent.includes(${JSON.stringify(cardTitle)}));
-    const column = document.querySelector('[data-testid="task-column-${columnTitle}"]');
-    if (!card || !column) return "missing";
+    if (!card) return "missing";
     const transfer = new DataTransfer();
     card.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer }));
-    column.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
-    column.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    await new Promise((done) => setTimeout(done, 200));
+    const group = document.querySelector('[data-testid="task-group-${groupKey}"]');
+    if (!group) {
+      card.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
+      return "missing";
+    }
+    group.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    group.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
     card.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: transfer }));
     return "dropped";
   })()`);
@@ -482,6 +487,7 @@ async function phaseSweepPanel() {
   await launchApp();
   await uiClick("tab-tasks");
   const before = await waitUntil("sweep panel", async () => uiText("sweep-summary"), 10_000, 300);
+  await uiClick("activity-toggle");
   await uiClick("sweep-now");
   const after = await waitUntil("sweep result", async () => {
     const text = await uiText("sweep-summary");
@@ -584,7 +590,7 @@ async function checkRefreshKeepsTheTab() {
   await uiClick("refresh-button");
   await sleep(800);
   const afterRefresh = await isTasksTabSelected();
-  const sweepStillShown = (await uiCount("sweep-panel")) === 1;
+  const sweepStillShown = (await uiCount("activity-panel")) === 1;
   await cdp.evaluate("location.reload()");
   await sleep(1500);
   await waitUntil("daemon connected after reload", async () => (await uiText("connection-status")) === "daemon connected", 30_000, 500);

@@ -212,6 +212,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       const { taskId, note } = parseParams("requestTaskChanges", taskChangesSchema, params);
       return orchestrator.requestTaskChanges(taskId, note);
     },
+    async summarizeTaskOnOpen(params) {
+      return orchestrator.summarizeTaskOnOpen(parseParams("summarizeTaskOnOpen", taskIdSchema, params).taskId);
+    },
     async getTaskDocuments(params) {
       return orchestrator.getTaskDocuments(parseParams("getTaskDocuments", taskIdSchema, params).taskId);
     },

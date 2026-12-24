@@ -190,6 +190,7 @@ const taskSchema = z.object({
   failureKind: z.enum(["code", "conflict", "environment", "permission", "spec"]).nullable().default(null),
   diagnosisNote: z.string().nullable().default(null),
   failureSummary: z.string().nullable().default(null),
+  descriptionSummary: z.string().nullable().default(null),
   reviewSummary: z.string().nullable().default(null),
   passedSteps: z.array(z.string()).default([]),
   archivedAt: z.string().nullable().default(null),

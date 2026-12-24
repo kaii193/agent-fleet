@@ -108,6 +108,7 @@ export interface DaemonMethods {
   closeTaskDoneElsewhere: { params: { taskId: string; commit?: string | null; pullRequest?: string | null; closedBy: "app-user" | "mcp-user" }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
   getTaskDocuments: { params: { taskId: string }; result: TaskDocuments };
+  summarizeTaskOnOpen: { params: { taskId: string }; result: { accepted: true } };
   listWorkspaces: { params: Record<string, never>; result: Workspace[] };
   createWorkspace: { params: { name: string; rootPath: string }; result: Workspace };
   addWorkspaceRepo: { params: { workspaceId: string; projectId: string; role: string; hint: string }; result: Workspace };
@@ -237,6 +238,7 @@ export const DAEMON_METHOD_NAMES = [
   "reopenTask",
   "answerTask",
   "getTaskDocuments",
+  "summarizeTaskOnOpen",
   "listWorkspaces",
   "createWorkspace",
   "addWorkspaceRepo",

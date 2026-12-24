@@ -271,6 +271,12 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
    - **PR đang mở:** review và **merge**. Task phụ thuộc chỉ chạy sau khi merge.
 3. CI của PR đỏ: bạn hoặc người phụ trách sửa. Fleet không tự sửa PR.
 
+### Đọc một task
+
+Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.
+
+Tóm tắt lấy từ dòng `Tóm tắt:` ở đầu mô tả. Mô tả không bắt đầu bằng dòng này thì daemon nhờ model `haiku` viết một lần rồi lưu lại, và viết lại khi mô tả đổi; task đã kết thúc chỉ được viết khi bạn mở nó. Giá trị trong các file env được che trước khi gửi.
+
 ### Task không cần làm nữa
 
 Task không cần làm nữa nằm ở nhóm **No longer needed** trong cột **Finished**, tách khỏi **Rejected** (task bạn từ chối). Trang chi tiết ghi ai đóng, lúc nào, và commit hoặc pull request liên quan. Có hai cách vào nhóm này:

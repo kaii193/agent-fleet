@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -16,7 +16,7 @@ import { suspectChangesOf } from "./suspect-changes.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
-import type { FailureToSummarize } from "./plain-summary.ts";
+import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
@@ -162,6 +162,7 @@ export interface TaskHost {
   notifyTask(task: Task): void;
   reportError(message: string, error: unknown): void;
   summarizePlainly(failure: FailureToSummarize): Promise<string | null>;
+  summarizeDescription(task: DescriptionToSummarize): Promise<string | null>;
   antiStuckOf(projectId: string): AntiStuckSettings;
   checkEnvironment(projectId: string): Promise<EnvironmentCheck>;
   snapshotRun(runId: string, ref: string, message: string): Promise<string | null>;
@@ -341,6 +342,7 @@ const ANTI_STUCK_START = {
   installedWorktrees: [],
 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
+const ENDED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "rejected", "not-needed"]);
 const SETTLED_PROGRESS = {
   failureKind: null,
   isRetryable: false,
@@ -507,6 +509,9 @@ export class TaskCoordinator {
   private readonly tasks: Map<string, Task>;
   private readonly summarizing = new Set<string>();
   private readonly summarizedReasons = new Map<string, string>();
+  private readonly describing = new Set<string>();
+  private readonly triedDescriptions = new Map<string, string>();
+  private isFillingDescriptions = false;
   private readonly spentRuns = new Set<string>();
   private readonly probing = new Set<string>();
 
@@ -564,6 +569,7 @@ export class TaskCoordinator {
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,
       closure: null,
+      descriptionSummary: null,
       preChecked: checked ?? null,
       retryCount: 0,
       isHeld: false,
@@ -636,6 +642,7 @@ export class TaskCoordinator {
     if (this.listTasks().some((candidate) => candidate.parentId === taskId)) throw new TaskError(`Task ${taskId} still has sub-tasks; delete or move them first`);
     this.linkToParent(taskId, task.parentId, null);
     this.tasks.delete(taskId);
+    this.triedDescriptions.delete(taskId);
   }
 
   private assertValidParent(parentId: string | null, homeProjectId: string, taskId: string | null): void {
@@ -741,6 +748,48 @@ export class TaskCoordinator {
         this.summarizing.delete(task.id);
       }
     }
+  }
+
+  async fillDescriptionSummaries(): Promise<void> {
+    if (this.isFillingDescriptions) return;
+    this.isFillingDescriptions = true;
+    try {
+      for (let task = this.nextTaskToDescribe(); task; task = this.nextTaskToDescribe()) await this.summarizeDescriptionOf(task.id);
+    } finally {
+      this.isFillingDescriptions = false;
+    }
+  }
+
+  private nextTaskToDescribe(): Task | undefined {
+    return this.listTasks().find((task) => !ENDED_STAGES.has(task.stage) && this.lacksSummary(task) && this.triedDescriptions.get(task.id) !== task.description);
+  }
+
+  private lacksSummary(task: Task): boolean {
+    return !task.descriptionSummary && !this.describing.has(task.id) && task.description.trim() !== "" && writtenSummaryOf(task.description) === null;
+  }
+
+  async summarizeDescriptionOf(taskId: string): Promise<void> {
+    const task = this.tasks.get(taskId);
+    if (!task || !this.lacksSummary(task)) return;
+    const { title, description } = task;
+    this.describing.add(taskId);
+    this.triedDescriptions.set(taskId, description);
+    try {
+      const summary = await this.host.summarizeDescription({ title, description });
+      const current = this.tasks.get(taskId);
+      if (!summary || current?.description !== description) return;
+      this.saveWithoutActivity({ ...current, descriptionSummary: summary });
+      await this.host.persist();
+    } catch (error) {
+      this.host.reportError(`Could not summarize what task ${taskId} does`, error);
+    } finally {
+      this.describing.delete(taskId);
+    }
+  }
+
+  private saveWithoutActivity(task: Task): void {
+    this.tasks.set(task.id, task);
+    this.host.notifyTask(task);
   }
 
   async archive(taskIds: readonly string[]): Promise<Task[]> {
@@ -3006,7 +3055,9 @@ export class TaskCoordinator {
   }
 
   private update(taskId: string, patch: Partial<Task>): Task {
-    const next: Task = { ...this.requireTask(taskId), ...patch, updatedAt: this.host.now().toISOString() };
+    const current = this.requireTask(taskId);
+    const isDescriptionChanged = patch.description !== undefined && patch.description !== current.description;
+    const next: Task = { ...current, ...patch, ...(isDescriptionChanged ? { descriptionSummary: null } : {}), updatedAt: this.host.now().toISOString() };
     this.tasks.set(taskId, next);
     this.host.notifyTask(next);
     return next;

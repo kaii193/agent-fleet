@@ -100,6 +100,7 @@ The rules below for acceptance criteria (AC) and proof are the **default**. When
 
 - **Title:** outcome-first, under 80 characters. For example "Saved searches send an email when a new listing matches", not "Implement alerts".
 - **Description:** a task prompt, not a story.
+  - The first line starts with `Tóm tắt:` and holds one to three plain Vietnamese sentences on what the user gets: no file name, no function or command, no technical term. The task page in the app shows this line at the top, and folds the rest away as the full brief for the agents.
   - The end state and who it is for: one to three sentences.
   - Constraints that are real: an API that must not change, no new dependency, which repositories are in scope.
   - A **"Done when"** list: these are the acceptance criteria, and the reviewer checks the code against them.
@@ -146,6 +147,9 @@ A task in mvp written with the defaults above:
 Title: Signing the handover in AI mode does not reload the chat (#1385)
 
 Description:
+  Tóm tắt: Người thuê ký biên bản bàn giao xong vẫn ở nguyên cuộc trò chuyện đang mở,
+  không phải chờ trang tải lại từ đầu.
+
   In AI mode, after a tenant signs the handover record, they stay in the same chat;
   today the AI mode layout mounts again and the chat reloads.
   Constraints: mvp only; no API change; no new dependency.
@@ -177,6 +181,9 @@ A second task, in gf-assistant-server, whose result comes from a model, written 
 Title: Questions about tenancy law route to the law agent (#2816)
 
 Description:
+  Tóm tắt: Câu hỏi về luật thuê nhà được trợ lý chuyên về luật trả lời, thay vì đôi khi
+  nhận câu trả lời chung chung.
+
   Today the router sends some tenancy-law questions to the general agent. After this
   change they reach the `law` agent.
   Constraints: gf-assistant-server only; no new dependency.
@@ -211,6 +218,7 @@ Rounds: 4
 The user is here only now: after `create_task`, nobody can fix the task itself, and a problem found later ends as a draft pull request with a question. So do the supervisor's check yourself, here, and let Agent Fleet run its own:
 
 1. **Review each task as the supervisor would**, reading the workspace context and the repository where you can:
+   - the description starts with a `Tóm tắt:` line that someone who does not code understands;
    - every "Done when" line ends with `— Proof: <a request, a screen or a script, and what it must show>`, or with `(kiểm tay)` when the user will check it on the pull request;
    - nothing the request asks for is left without a line;
    - no line contradicts another, the goal or an acceptance command;

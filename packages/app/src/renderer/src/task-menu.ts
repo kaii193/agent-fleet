@@ -2,7 +2,7 @@ import type { Task } from "@agent-fleet/shared";
 import { canMarkDoneElsewhere } from "@agent-fleet/shared";
 import type { ContextMenuItem } from "./components/ContextMenu";
 
-const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
+export const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
 
 export const DONE_ELSEWHERE_LABEL = "Đã xong ở nơi khác";
 

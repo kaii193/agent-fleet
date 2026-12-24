@@ -106,6 +106,7 @@ export interface Task {
   diagnosisCount: number;
   diagnosisNote: string | null;
   failureSummary: string | null;
+  descriptionSummary: string | null;
   reviewSummary: string | null;
   passedSteps: string[];
   archivedAt: string | null;

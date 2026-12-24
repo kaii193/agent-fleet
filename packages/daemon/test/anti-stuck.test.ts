@@ -80,6 +80,7 @@ describe("snapshots and regressions", () => {
   it("saves and restores a worktree, including new and deleted files, without moving its branch", async () => {
     const repo = await mkdtemp(join(tmpdir(), "agent-fleet-snapshot-test-"));
     await runGit(["init", "-q", "-b", "main"], repo);
+    await runGit(["config", "core.autocrlf", "false"], repo);
     await writeFile(join(repo, "keep.txt"), "v1\n");
     await writeFile(join(repo, "gone.txt"), "will be deleted\n");
     await runGit(["add", "-A"], repo);

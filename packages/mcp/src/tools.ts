@@ -1,4 +1,5 @@
 import type { AgentProfile, Project, Run, Task, TaskMode, TaskStage, Workflow, Workspace } from "@agent-fleet/shared";
+import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { CallDaemon } from "./daemon-caller.ts";
 import { readTaskWritingGuide, skillsDirectory } from "./writing-guide.ts";
@@ -19,7 +20,7 @@ const MAX_DOCUMENT_CHARACTERS = 20_000;
 const MIN_TASK_ID_PREFIX = 4;
 const DEFAULT_TASK_LIMIT = 20;
 const MAX_TASK_LIMIT = 100;
-const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
+const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected", "not-needed"] as const satisfies readonly TaskStage[];
 const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 const DEFAULT_GOAL_ROUNDS = 8;
@@ -117,6 +118,11 @@ function resolveMode(workflows: readonly Workflow[], args: { workflow?: string |
   return { kind: "auto" };
 }
 
+function describeNoLongerNeeded(task: Task): string {
+  const closing = task.closure ? describeClosure(task.closure) : "No longer needed.";
+  return isDoneElsewhere(task) ? `${closing} Tasks that depend on it go on.` : `${closing} Tasks that depend on it stay blocked until their dependencies are changed with update_task.`;
+}
+
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
   if (task.stage === "on-hold" && task.readinessNote && !task.isChecked) return `Blocked and put back On hold: ${task.readinessNote}. Fix the task with update_task (it is checked again), then start it with start_tasks when the user asks.`;
@@ -129,6 +135,7 @@ function describeNextStep(task: Task): string {
   if (task.stage === "done") return "Finished; the developers' work was gathered into a fleet/ branch of each repository.";
   if (task.stage === "failed") return `Stopped: ${task.failureSummary ?? task.failureReason ?? "unknown reason"}. When the user asks, start_tasks resumes it from the step that stopped.`;
   if (task.stage === "rejected") return "Rejected by a person.";
+  if (task.stage === "not-needed") return describeNoLongerNeeded(task);
   return `Agents are working on the ${step?.role ?? task.stage} step.`;
 }
 
@@ -415,6 +422,7 @@ export const TOOLS: readonly McpTool[] = [
         currentStep: task.steps[task.stepIndex]?.role ?? null,
         repositoryOrder: task.repoOrder.map((group) => group.map(projectName)),
         reviewVerdict: task.reviewVerdict,
+        closure: task.closure ?? null,
         failureSummary: task.failureSummary,
         failureReason: task.failureReason,
         runs: runs
@@ -478,6 +486,22 @@ export const TOOLS: readonly McpTool[] = [
         }
       }
       return { stopped, refused };
+    },
+  }),
+  defineTool({
+    name: "mark_done_elsewhere",
+    title: "Mark an Agent Fleet task as done elsewhere",
+    description:
+      "Close a task whose work was already done outside it, and record where: exactly one of `commit` (on the branch the task's work goes into) or `pull_request` (merged). The task moves to No longer needed and the tasks that depend on it go on. It works on a task that is On hold, Queued, waiting for a person, Stopped or Rejected, with no agent running and no unfinished sub-task. Use it only when the user says the work is done elsewhere; it cannot be undone.",
+    input: z.object({
+      task_id: z.string().min(1).describe(`Task id, or a unique prefix of at least ${MIN_TASK_ID_PREFIX} characters.`),
+      commit: z.string().optional().describe("The commit that did the work: 7 to 40 characters of its hash."),
+      pull_request: z.string().optional().describe("Full link of the merged pull request that did the work, in this or another repository."),
+    }),
+    async run(args, daemon) {
+      const [tasks, projects] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {})]);
+      const task = await daemon("closeTaskDoneElsewhere", { taskId: findTask(tasks, args.task_id).id, commit: args.commit ?? null, pullRequest: args.pull_request ?? null, closedBy: "mcp-user" });
+      return { ...summarizeTask(task, projects), closure: task.closure ?? null, next: describeNextStep(task) };
     },
   }),
   defineTool({

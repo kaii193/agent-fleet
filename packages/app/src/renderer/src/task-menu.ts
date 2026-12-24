@@ -1,13 +1,17 @@
 import type { Task } from "@agent-fleet/shared";
+import { canMarkDoneElsewhere } from "@agent-fleet/shared";
 import type { ContextMenuItem } from "./components/ContextMenu";
 
-const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
+
+export const DONE_ELSEWHERE_LABEL = "Đã xong ở nơi khác";
 
 export interface TaskMenuActions {
   open: (taskId: string) => void;
   start: (taskId: string) => void;
   hold: (taskId: string) => void;
   pass: (taskId: string) => void;
+  markDoneElsewhere: (taskId: string) => void;
   archive: (taskId: string) => void;
   unarchive: (taskId: string) => void;
   openUrl: (url: string) => void;
@@ -28,6 +32,7 @@ export function buildTaskMenu(task: Task, actions: TaskMenuActions): ContextMenu
   if (task.stage === "backlog") items.push({ label: "Put on hold", onSelect: () => actions.hold(task.id) });
   if (task.stage === "failed") items.push({ label: "Resume", onSelect: () => actions.start(task.id) });
   if (task.stage === "failed" && task.steps.length > 0) items.push({ label: "Pass → Done", onSelect: () => actions.pass(task.id) });
+  if (canMarkDoneElsewhere(task.stage)) items.push({ label: DONE_ELSEWHERE_LABEL, onSelect: () => actions.markDoneElsewhere(task.id) });
   if (canReopen(task)) items.push({ label: "Reopen…", onSelect: () => actions.open(task.id) });
   if (task.stage === "done" && task.archivedAt) items.push({ label: "Unarchive", onSelect: () => actions.unarchive(task.id) });
   if (task.stage === "done" && !task.archivedAt) items.push({ label: "Archive", onSelect: () => actions.archive(task.id) });

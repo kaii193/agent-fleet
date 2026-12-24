@@ -105,6 +105,7 @@ export interface DaemonMethods {
   runWorkerNow: { params: { id: string }; result: WorkerInfo[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
+  closeTaskDoneElsewhere: { params: { taskId: string; commit?: string | null; pullRequest?: string | null; closedBy: "app-user" | "mcp-user" }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
   getTaskDocuments: { params: { taskId: string }; result: TaskDocuments };
   listWorkspaces: { params: Record<string, never>; result: Workspace[] };
@@ -231,6 +232,7 @@ export const DAEMON_METHOD_NAMES = [
   "runWorkerNow",
   "unarchiveTasks",
   "rejectTask",
+  "closeTaskDoneElsewhere",
   "requestTaskChanges",
   "reopenTask",
   "answerTask",

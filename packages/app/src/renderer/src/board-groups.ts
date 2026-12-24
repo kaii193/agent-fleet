@@ -2,7 +2,7 @@ import type { Task, TaskPriority } from "@agent-fleet/shared";
 import { isArchived } from "./task-archive";
 
 export type ColumnKey = "needs-you" | "waiting" | "working" | "finished";
-export type GroupKey = "decide" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "archived";
+export type GroupKey = "decide" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
 export type GroupOrder = "priority" | "recent";
 
 export interface BoardGroup {
@@ -61,6 +61,7 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
       { key: "waiting-merge", title: "Waiting for merge", order: "recent" },
       { key: "done", title: "Done", order: "recent" },
       { key: "rejected", title: "Rejected", order: "recent", startsCollapsed: true },
+      { key: "not-needed", title: "No longer needed", order: "recent", startsCollapsed: true },
       { key: "archived", title: "Archived", order: "recent", startsCollapsed: true },
     ],
   },
@@ -104,6 +105,8 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
       return isHandledByAgentFleet(task, context.rescuerActs) ? "retrying" : "decide";
     case "rejected":
       return "rejected";
+    case "not-needed":
+      return "not-needed";
   }
 }
 

@@ -178,7 +178,7 @@ const isStopSummaryPlain = stoppedSummary.startsWith("Bạn đã dừng task nà
 log(`${isStopSummaryPlain ? "PASS" : "FAIL"} a task a person stopped says so plainly, with what Resume, Pass and Delete do, instead of a model's summary that reads like an error — ${stoppedSummary.slice(0, 90)}`);
 const fixMerged = taskById("fix-merged");
 const fixOpen = taskById("fix-open");
-const isObsoleteClosed = fixMerged?.stage === "rejected" && (fixMerged.failureSummary ?? "").includes("đã merge") && fixOpen?.stage === "on-hold";
+const isObsoleteClosed = fixMerged?.stage === "not-needed" && (fixMerged.failureSummary ?? "").includes("đã merge") && fixOpen?.stage === "on-hold";
 log(`${isObsoleteClosed ? "PASS" : "FAIL"} a task fixing a pull request that is already merged is closed by the sweep with that reason, while one whose pull request is still open is left alone — merged=${fixMerged?.stage} (${fixMerged?.failureSummary}) open=${fixOpen?.stage}`);
 log(`${waitingKeptAt25 && waitingStoppedAt40 ? "PASS" : "FAIL"} a run that scheduled a wake-up in 25 minutes is not stopped at 25 minutes idle, and is stopped once the wake-up time and its grace have passed — kept at 25=${waitingKeptAt25} stopped at 40=${waitingStoppedAt40}`);
 log(`after retry: hung run active again=${Boolean(activeRunOf(hung.id))}`);

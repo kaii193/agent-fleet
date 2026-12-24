@@ -1,4 +1,4 @@
-import type { Task } from "@agent-fleet/shared";
+import type { Task, TaskClosure } from "@agent-fleet/shared";
 
 export const SAMPLE_NOW = new Date("2026-12-24T12:00:00.000Z");
 const SAMPLE_TIME = "2026-12-24T11:00:00.000Z";
@@ -75,6 +75,10 @@ export function makeTask(overrides: Partial<Task>): Task {
     updatedAt: SAMPLE_TIME,
     ...overrides,
   };
+}
+
+export function makeClosure(overrides: Partial<TaskClosure>): TaskClosure {
+  return { kind: "done-elsewhere", closedBy: "app-user", reference: { kind: "pull-request", url: "https://example.invalid/pull/7" }, at: SAMPLE_TIME, ...overrides };
 }
 
 export function makeLanding(state: Task["landings"][number]["state"]): Task["landings"][number] {

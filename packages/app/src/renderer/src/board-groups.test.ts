@@ -1,7 +1,7 @@
 import type { Task, WorkflowStep } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import { BOARD_COLUMNS, BOARD_GROUPS, groupKeyOf, sortForGroup, type GroupKey } from "./board-groups";
-import { makeLanding, makeTask, SAMPLE_NOW } from "./sample-task";
+import { makeClosure, makeLanding, makeTask, SAMPLE_NOW } from "./sample-task";
 
 const EIGHT_DAYS_AGO = "2026-12-16T11:00:00.000Z";
 const steps: WorkflowStep[] = [{ role: "dev", agentId: "a1", waitForApproval: false }];
@@ -16,8 +16,8 @@ describe("BOARD_COLUMNS", () => {
     expect(BOARD_COLUMNS.map((column) => column.title)).toEqual(["Needs you", "Waiting", "Agents working", "Finished"]);
   });
 
-  it("collapses only rejected and archived at the start", () => {
-    expect(BOARD_GROUPS.filter((group) => group.startsCollapsed).map((group) => group.key)).toEqual(["rejected", "archived"]);
+  it("collapses only rejected, no longer needed and archived at the start", () => {
+    expect(BOARD_GROUPS.filter((group) => group.startsCollapsed).map((group) => group.key)).toEqual(["rejected", "not-needed", "archived"]);
   });
 });
 
@@ -34,6 +34,8 @@ describe("groupKeyOf", () => {
     ["reviewing", { stage: "reviewing", isChecking: false }, "reviewing"],
     ["landing", { stage: "landing" }, "reviewing"],
     ["rejected", { stage: "rejected" }, "rejected"],
+    ["closed by Agent Fleet", { stage: "not-needed", closure: makeClosure({ kind: "pull-request-merged", closedBy: "agent-fleet" }) }, "not-needed"],
+    ["done elsewhere", { stage: "not-needed", closure: makeClosure({}) }, "not-needed"],
     ["failed and retryable", { stage: "failed", isRetryable: true }, "retrying", { rescuerActs: false }],
     ["failed with the rescuer on", { stage: "failed", steps }, "retrying"],
     ["failed with the rescuer off", { stage: "failed", steps }, "decide", { rescuerActs: false }],
@@ -45,6 +47,7 @@ describe("groupKeyOf", () => {
     ["done and archived by hand with an open pull request", { stage: "done", archivedAt: EIGHT_DAYS_AGO, landings: [makeLanding("open")] }, "archived"],
     ["done eight days ago", { stage: "done", updatedAt: EIGHT_DAYS_AGO }, "archived"],
     ["done as part of a finished feature", { stage: "done", parentId: "f1" }, "archived", { others: [makeTask({ id: "f1", stage: "done" })] }],
+    ["done as part of a feature that was done elsewhere", { stage: "done", parentId: "f1" }, "archived", { others: [makeTask({ id: "f1", stage: "not-needed", closure: makeClosure({}) })] }],
   ];
 
   it.each(cases)("puts a task that is %s in one known group", (_name, overrides, expected, options) => {

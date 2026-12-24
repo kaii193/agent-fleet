@@ -4,6 +4,7 @@ import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type B
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
 import { ContextEditor } from "./components/ContextEditor";
+import { DoneElsewhereForm, type DoneElsewhereReference } from "./components/DoneElsewhereForm";
 import { FeatureStrip } from "./components/FeatureStrip";
 import { Modal } from "./components/Modal";
 import { NewRunForm } from "./components/NewRunForm";
@@ -31,7 +32,7 @@ import { alertFor } from "./task-alerts";
 import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
-import { buildTaskMenu } from "./task-menu";
+import { buildTaskMenu, DONE_ELSEWHERE_LABEL } from "./task-menu";
 import { PullRequestsView } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
 import { filterByTime, TIME_RANGE_LABELS, toDateInput, type CustomRange, type TimeRange } from "./task-time";
@@ -62,6 +63,8 @@ function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "pull-request-reviews-updated") return { type: "pull-request-reviews-loaded", reviews: notification.reviews };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
 }
+
+function keepOpen(): void {}
 
 function useNow(): Date {
   const [now, setNow] = useState(() => new Date());
@@ -140,6 +143,8 @@ export function App() {
   const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
   const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
   const closeNewTask = useCallback(() => setIsNewTaskOpen(false), []);
+  const [doneElsewhereTaskId, setDoneElsewhereTaskId] = useState<string | null>(null);
+  const closeDoneElsewhere = useCallback(() => setDoneElsewhereTaskId(null), []);
   const now = useNow();
 
   const reportError = useCallback((error: unknown) => {
@@ -316,6 +321,12 @@ export function App() {
       if (!isConfirmed) return;
       dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
     });
+  const markDoneElsewhere = async (taskId: string, reference: DoneElsewhereReference) => {
+    const task = await callDaemon("closeTaskDoneElsewhere", { taskId, ...reference, closedBy: "app-user" });
+    dispatch({ type: "task-updated", task });
+    dispatch({ type: "task-selected", taskId });
+    closeDoneElsewhere();
+  };
   const archiveTask = (taskId: string) =>
     runSafely(async () => {
       for (const task of await callDaemon("archiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
@@ -339,6 +350,7 @@ export function App() {
       start: startTask,
       hold: holdTask,
       pass: passTask,
+      markDoneElsewhere: setDoneElsewhereTaskId,
       archive: archiveTask,
       unarchive: unarchiveTask,
       openUrl: (url) => window.open(url, "_blank"),
@@ -467,6 +479,7 @@ export function App() {
   const editingWorkspace = state.workspaces.find((workspace) => workspace.id === state.editingContextWorkspaceId);
   const preferredProjectId = visibleGroups.length === 1 && visibleGroups[0]?.members.length === 1 ? (visibleGroups[0].members[0]?.project.id ?? null) : null;
   const title = describeBoardTitle(state.filter, visibleGroups);
+  const doneElsewhereTask = state.tasks.find((task) => task.id === doneElsewhereTaskId);
   const selectedTask = state.tasks.find((task) => task.id === state.selectedTaskId);
   const visibleTasks = state.tasks.filter((task) => visibleProjectIds.has(task.homeProjectId));
   const featureFilter: FeatureFilter =
@@ -630,7 +643,7 @@ export function App() {
                 </div>
                 {taskLayout === "board" && (
                   <FeatureStrip
-                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active.filter((feature) => feature.stage !== "done")}
+                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active.filter((feature) => feature.stage !== "done" && feature.stage !== "not-needed")}
                     tasks={state.tasks}
                     onOpen={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onStart={startFeature}
@@ -752,6 +765,7 @@ export function App() {
               onResubmit={resubmitTask}
               onStart={startTask}
               onPass={passTask}
+              onMarkDoneElsewhere={setDoneElsewhereTaskId}
               onHold={holdTask}
               onDelete={deleteTask}
               onRequestChanges={requestTaskChanges}
@@ -761,8 +775,13 @@ export function App() {
               onOpenFile={openTaskFile}
               onArchive={archiveTask}
               onUnarchive={unarchiveTask}
-              onClose={() => dispatch({ type: "task-deselected" })}
+              onClose={doneElsewhereTask ? keepOpen : () => dispatch({ type: "task-deselected" })}
             />
+          )}
+          {doneElsewhereTask && (
+            <Modal title={DONE_ELSEWHERE_LABEL} onClose={closeDoneElsewhere}>
+              <DoneElsewhereForm key={doneElsewhereTask.id} task={doneElsewhereTask} onSubmit={(reference) => markDoneElsewhere(doneElsewhereTask.id, reference)} />
+            </Modal>
           )}
           {editingWorkspace && (
             <ContextEditor

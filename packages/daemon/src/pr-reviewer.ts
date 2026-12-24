@@ -21,7 +21,7 @@ const MAX_ACTIVITY = 200;
 const MAX_FIX_TASKS_PER_PULL_REQUEST = 3;
 const MAX_LOG_LENGTH = 6_000;
 const ATTENTION_REASON_LENGTH = 80;
-const FINISHED_TASK_STAGES = new Set<Task["stage"]>(["done", "failed", "rejected"]);
+const FINISHED_TASK_STAGES = new Set<Task["stage"]>(["done", "failed", "rejected", "not-needed"]);
 const KEEP_MERGED_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MergeableState = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";

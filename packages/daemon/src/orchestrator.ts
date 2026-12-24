@@ -16,6 +16,7 @@ import type {
   SweepPullRequest,
   SweepReport,
   SweepTaskNote,
+  TaskClosure,
   SweepStoppedRun,
   IssueSource,
   RepositorySettings,
@@ -76,6 +77,7 @@ import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { PlainSummarizer } from "./plain-summary.ts";
+import { parseClosureReference, verifyClosureReference, type ClosureReferenceInput } from "./closure-reference.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
@@ -205,8 +207,8 @@ const WAITING_FOR_PERSON_LIMIT_MS = 2 * MS_PER_HOUR;
 const STALE_PULL_REQUEST_HOURS = 24;
 const MIN_CONCURRENT_RUNS = 1;
 const MAX_CONCURRENT_RUNS = 16;
-const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
-const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected", "not-needed"]);
+const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
 const DEFAULT_REVIEW_ROUNDS = 20;
 const DEFAULT_CHECK_RETRY_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
 const DEFAULT_READY_POLL_MS = 3000;
@@ -1223,6 +1225,31 @@ export class RunOrchestrator {
     return task;
   }
 
+  async closeTaskDoneElsewhere({ taskId, closedBy, ...given }: ClosureReferenceInput & { taskId: string; closedBy: Exclude<TaskClosure["closedBy"], "agent-fleet"> }): Promise<Task> {
+    const reference = parseClosureReference(given);
+    const task = this.requireTask(taskId);
+    this.assertNoAgentOn(task);
+    this.taskCoordinator.assertCanCloseDoneElsewhere(taskId);
+    const { repoPath } = this.requireProject(task.homeProjectId);
+    const verified = await verifyClosureReference(reference, { repoPath, branch: this.branchReceivingWorkOf(task), landingGit: this.deps.landingGit });
+    this.assertNoAgentOn(task);
+    const closed = await this.taskCoordinator.closeDoneElsewhere(taskId, { closedBy, reference: verified });
+    this.pumpTasks();
+    return closed;
+  }
+
+  private assertNoAgentOn(task: Task): void {
+    if (this.hasActiveRun(task.id) || this.pulling.has(task.id)) throw new OrchestratorError(`Task "${task.title}" has an agent working on it or about to start; stop the task first`);
+  }
+
+  private hasActiveRun(taskId: string): boolean {
+    return this.listRuns().some((run) => run.taskId === taskId && (run.status === "queued" || run.status === "running"));
+  }
+
+  private branchReceivingWorkOf(task: Task): string {
+    return task.fixesPullRequest?.branch ?? this.findTask(task.parentId)?.integrationBranch ?? this.targetBranchFor(task.homeProjectId, task.id);
+  }
+
   requestTaskChanges(taskId: string, note: string): Promise<Task> {
     return this.taskCoordinator.requestChanges(taskId, note);
   }
@@ -1522,11 +1549,17 @@ export class RunOrchestrator {
         errors.push(`Checking ${url} for task ${shortId(task.id)} failed: ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      if (state === "OPEN") continue;
-      const isWorking = this.listRuns().some((run) => run.taskId === task.id && (run.status === "queued" || run.status === "running"));
-      if (isWorking) await this.stopTasks([task.id]);
+      const current = this.taskCoordinator.fixTasksToCheck().find((candidate) => candidate.id === task.id);
+      if (state === "OPEN" || !current) continue;
+      const isOwnPullRequestClosed = state === "CLOSED" && current.landings.some((landing) => landing.prUrl === url);
+      if (isOwnPullRequestClosed && current.stage === "failed" && current.isStoppedByPerson) continue;
+      if (this.hasActiveRun(task.id)) await this.stopTasks([task.id]);
+      if (isOwnPullRequestClosed) {
+        await this.taskCoordinator.stopForClosedPullRequest(task.id, url);
+        continue;
+      }
       const reason = `Không cần làm nữa: pull request ${url} đã ${state === "MERGED" ? "merge" : "đóng"}, nên không còn gì để sửa trên nó.`;
-      await this.taskCoordinator.closeAsObsolete(task.id, reason);
+      await this.taskCoordinator.closeAsObsolete(task.id, reason, url, state);
       closed.push({ taskId: task.id, title: task.title, note: reason });
     }
     return closed;
@@ -1677,7 +1710,7 @@ export class RunOrchestrator {
     const inUse = new Set(
       this.taskCoordinator
         .listTasks()
-        .filter((task) => !task.archivedAt && (task.stage !== "done" || task.landings.some((landing) => landing.state === "open")))
+        .filter((task) => !task.archivedAt && task.stage !== "not-needed" && (task.stage !== "done" || task.landings.some((landing) => landing.state === "open")))
         .map((task) => task.id.slice(0, 8)),
     );
     const known = new Set(this.taskCoordinator.listTasks().map((task) => task.id.slice(0, 8)));
@@ -1710,6 +1743,7 @@ export class RunOrchestrator {
     const now = this.deps.now();
     const stale: SweepPullRequest[] = [];
     for (const task of this.taskCoordinator.listTasks()) {
+      if (task.stage === "not-needed") continue;
       for (const landing of task.landings) {
         if (landing.state !== "open" || !landing.prUrl) continue;
         try {

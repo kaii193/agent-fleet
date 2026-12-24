@@ -1,0 +1,67 @@
+import type { Task, TaskStage, WorkflowStep } from "@agent-fleet/shared";
+import { describe, expect, it } from "vitest";
+import type { GroupKey } from "./board-groups";
+import { formatClock } from "./format";
+import { makeLanding, makeTask } from "./sample-task";
+import { dependencyNamesOf, statusLineOf } from "./task-status-line";
+
+const LONG_TEXT = `Choose where to store the export ${"and explain the choice ".repeat(20)}`.trim();
+const STAGES: TaskStage[] = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "landing", "done", "failed", "rejected"];
+const step = (role: WorkflowStep["role"]): WorkflowStep => ({ role, agentId: "a1", waitForApproval: true });
+
+const lineOf = (overrides: Partial<Task>, group: GroupKey = "decide", waitsFor: string[] = []) => statusLineOf(makeTask(overrides), { group, waitsFor });
+
+describe("statusLineOf", () => {
+  it.each(STAGES)("says something for a bare task in %s", (stage) => {
+    expect(lineOf({ stage })).not.toBe("");
+    expect(lineOf({ stage }, "retrying")).not.toBe("");
+  });
+
+  it("never shortens what a person must do", () => {
+    expect(lineOf({ stage: "needs-input", readinessNote: LONG_TEXT })).toBe(LONG_TEXT);
+    expect(lineOf({ stage: "failed", needsPerson: LONG_TEXT, failureReason: "other" })).toBe(LONG_TEXT);
+    expect(lineOf({ stage: "failed", failureReason: `code: ${LONG_TEXT}\nmore` })).toBe(LONG_TEXT);
+  });
+
+  it("prefers the needed action, then the plain summary, over the raw reason", () => {
+    const failureReason = "spec: Two rules disagree\nNeeded: pick one rule";
+
+    expect(lineOf({ stage: "failed", failureReason, failureSummary: "Rules disagree" })).toBe("pick one rule");
+    expect(lineOf({ stage: "failed", failureReason: "raw", failureSummary: "Plain" })).toBe("Plain");
+  });
+
+  it("names which approval is waiting", () => {
+    expect(lineOf({ stage: "awaiting-approval", steps: [step("plan")] })).toContain("Approve the plan");
+    expect(lineOf({ stage: "awaiting-approval", steps: [step("plan"), step("review")], stepIndex: 1 })).toContain("Approve the finished review");
+  });
+
+  it("says when a failed task goes on", () => {
+    const nextAttemptAt = "2026-12-24T13:30:00.000Z";
+
+    expect(lineOf({ stage: "failed", isRetryable: true, nextAttemptAt, failureReason: "The service was down" }, "retrying")).toBe(`Retries by itself at ${formatClock(nextAttemptAt)} · The service was down`);
+    expect(lineOf({ stage: "failed" }, "retrying")).toBe("Waiting for the Task Rescue Worker");
+  });
+
+  it("says what a waiting task waits for", () => {
+    expect(lineOf({ stage: "backlog", isChecked: true }, "queued", ["#31", "Export"])).toBe("After #31, Export");
+    expect(lineOf({ stage: "backlog" }, "queued")).toBe("Not checked yet");
+    expect(lineOf({ stage: "on-hold", isChecked: true }, "on-hold")).toBe("Ready to start");
+    expect(lineOf({ stage: "on-hold", checkRunId: "r1" }, "on-hold")).toBe("Supervisor is checking it");
+    expect(lineOf({ stage: "on-hold", readinessNote: "Which page?" }, "on-hold", ["#31"])).toBe("Which page?");
+  });
+
+  it("says how a finished task ended", () => {
+    expect(lineOf({ stage: "done", landings: [makeLanding("open")] }, "waiting-merge")).toContain("waiting for a merge");
+    expect(lineOf({ stage: "done", landings: [makeLanding("merged")] }, "done")).toBe("Merged");
+    expect(lineOf({ stage: "rejected", failureReason: "Already fixed" }, "rejected")).toBe("Rejected: Already fixed");
+  });
+});
+
+describe("dependencyNamesOf", () => {
+  it("names only unfinished dependencies, by their issue number when they have one", () => {
+    const others = [makeTask({ id: "a", title: "Add export (SHOP #31)" }), makeTask({ id: "b", stage: "done" }), makeTask({ id: "c", title: "A title that is much longer than the card allows" })];
+    const task = makeTask({ id: "t", dependsOn: ["a", "b", "c", "gone"] });
+
+    expect(dependencyNamesOf(task, new Map(others.map((entry) => [entry.id, entry])))).toEqual(["#31", "A title that is much longer …"]);
+  });
+});

@@ -1,0 +1,92 @@
+import type { Task } from "@agent-fleet/shared";
+import type { GroupKey } from "./board-groups";
+import { summarizeFailure } from "./failure-text";
+import { formatClock } from "./format";
+
+export interface StatusLineContext {
+  group: GroupKey;
+  waitsFor: readonly string[];
+}
+
+const TRAILING_REFERENCE_PATTERN = /\s*\(([^()]*#\d+)\)\s*$/;
+const SHORT_TITLE_LENGTH = 28;
+
+function shortNameOf(title: string): string {
+  const reference = TRAILING_REFERENCE_PATTERN.exec(title)?.[1];
+  if (reference) return reference.slice(reference.indexOf("#"));
+  return title.length <= SHORT_TITLE_LENGTH ? title : `${title.slice(0, SHORT_TITLE_LENGTH)}…`;
+}
+
+export function unfinishedDependenciesOf(task: Task, tasksById: ReadonlyMap<string, Task>): Task[] {
+  return task.dependsOn.map((dependencyId) => tasksById.get(dependencyId)).filter((dependency): dependency is Task => dependency !== undefined && dependency.stage !== "done");
+}
+
+export function dependencyNamesOf(task: Task, tasksById: ReadonlyMap<string, Task>): string[] {
+  return unfinishedDependenciesOf(task, tasksById).map((dependency) => shortNameOf(dependency.title));
+}
+
+function describeStop(task: Task): string {
+  const failure = summarizeFailure(task);
+  return task.needsPerson || failure?.needed || task.failureSummary || failure?.headline || "Stopped. Open it to resume or answer.";
+}
+
+function describeRetry(task: Task): string {
+  const retry = task.nextAttemptAt ? `Retries by itself at ${formatClock(task.nextAttemptAt)}` : "Retries by itself soon";
+  const next = task.isRetryable ? retry : "Waiting for the Task Rescue Worker";
+  const cause = summarizeFailure(task)?.cause;
+  return cause ? `${next} · ${cause}` : next;
+}
+
+function describeWait(task: Task, waitsFor: readonly string[]): string {
+  const isParked = task.stage === "on-hold" && !task.isChecked;
+  if (isParked && task.readinessNote) return task.readinessNote;
+  if (task.stage === "checking" || (task.checkRunId && !task.isChecked)) return "Supervisor is checking it";
+  if (waitsFor.length > 0) return `After ${waitsFor.join(", ")}`;
+  if (!task.isChecked) return "Not checked yet";
+  return task.stage === "on-hold" ? "Ready to start" : "Ready, waiting for a free slot";
+}
+
+function describePlanning(task: Task): string {
+  return task.planRunIds.length > 1 ? `Writing the plan again (round ${task.planRunIds.length})` : "Writing the plan";
+}
+
+function describeDevelopment(task: Task): string {
+  if (task.fixRunIds.length > 0 && task.reviewSummary) return `Review asked for fixes: ${task.reviewSummary}`;
+  if (task.repoOrder.length > 1) return `Writing the code, step ${Math.min(task.devStepIndex + 1, task.repoOrder.length)} of ${task.repoOrder.length}`;
+  return "Writing the code";
+}
+
+function describeResult(task: Task): string {
+  if (task.parentId) return "Merged into the feature branch";
+  if (task.landings.some((landing) => landing.state === "open")) return "Pull request open, waiting for a merge";
+  if (task.landings.some((landing) => landing.state === "merged")) return "Merged";
+  if (task.landings.some((landing) => landing.state === "closed")) return "Pull request closed without a merge";
+  return "Finished";
+}
+
+export function statusLineOf(task: Task, { group, waitsFor }: StatusLineContext): string {
+  switch (task.stage) {
+    case "needs-input":
+      return task.readinessNote || "Needs more information. Open it to answer.";
+    case "awaiting-approval":
+      return task.steps[task.stepIndex]?.role === "plan" ? "Approve the plan, or ask for changes" : "Approve the finished review, or reject it";
+    case "backlog":
+    case "checking":
+    case "on-hold":
+      return describeWait(task, waitsFor);
+    case "planning":
+      return describePlanning(task);
+    case "developing":
+      return describeDevelopment(task);
+    case "reviewing":
+      return task.isChecking ? "Agent Fleet is running the gates and acceptance commands" : "Testing every criterion and reviewing the code";
+    case "landing":
+      return "Opening the pull request";
+    case "done":
+      return describeResult(task);
+    case "failed":
+      return group === "retrying" ? describeRetry(task) : describeStop(task);
+    case "rejected":
+      return task.failureReason ? `Rejected: ${task.failureReason}` : "Rejected";
+  }
+}

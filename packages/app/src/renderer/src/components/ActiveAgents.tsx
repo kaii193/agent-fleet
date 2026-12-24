@@ -29,32 +29,15 @@ function elapsed(startedAt: string | null, now: Date): string {
   return minutes < 1 ? "just started" : `${minutes} min`;
 }
 
-interface ActiveAgentsProps {
+interface ActiveAgentListProps {
   agents: readonly ActiveAgent[];
-  pausedUntil: string | null;
-  onResumeNow: () => void;
-  maxConcurrentRuns: number | null;
   now: Date;
   onSelectRun: (runId: string) => void;
 }
 
-export function ActiveAgents({ agents, pausedUntil, maxConcurrentRuns, now, onSelectRun, onResumeNow }: ActiveAgentsProps) {
+export function ActiveAgentList({ agents, now, onSelectRun }: ActiveAgentListProps) {
   return (
-    <section className="active-agents" data-testid="active-agents">
-      {pausedUntil && (
-        <p className="paused-banner" data-testid="paused-banner">
-          Paused: the Claude usage limit was reached. Agents start again at {new Date(pausedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; queued and interrupted work resumes from where it stopped.{" "}
-          <button type="button" className="ghost" data-testid="resume-now" title="Đã nạp thêm credit? Chạy lại ngay; nếu vẫn hết hạn mức, Agent Fleet tự tạm dừng lại" onClick={onResumeNow}>
-            Chạy lại ngay
-          </button>
-        </p>
-      )}
-      <header className="active-agents-head">
-        <strong>Running now</strong>
-        <span className="muted">
-          {agents.filter((agent) => agent.status === "running" && agent.role !== "pr-review").length} of {maxConcurrentRuns ?? "?"} task slots
-        </span>
-      </header>
+    <div className="active-agents" data-testid="active-agents">
       {agents.length === 0 && <p className="muted active-agents-empty">No agent is working right now.</p>}
       {agents.map((agent) => (
         <button type="button" key={agent.runId} className={`active-agent role-${agent.role}`} data-testid="active-agent" onClick={() => onSelectRun(agent.runId)}>
@@ -76,6 +59,6 @@ export function ActiveAgents({ agents, pausedUntil, maxConcurrentRuns, now, onSe
           </span>
         </button>
       ))}
-    </section>
+    </div>
   );
 }

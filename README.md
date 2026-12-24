@@ -174,7 +174,7 @@ Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn ti
 - **Task chờ bạn quá 2 giờ:** Needs input, hoặc chờ duyệt plan.
 - **PR cần xem:** mở quá 24 giờ, hoặc CI đỏ. Sweep **chỉ báo**, không sửa và không merge.
 
-Xem báo cáo ở tab **Tasks** của app (nút **Sweep now** để quét ngay), hỏi Claude *"fleet đang thế nào"*, hoặc đọc file trong `%LOCALAPPDATA%\agent-fleet\sweeps\`.
+Xem báo cáo ở tab **Tasks** của app (bấm dòng **Running now · Sweep** để mở, trong đó có nút **Sweep now** để quét ngay), hỏi Claude *"fleet đang thế nào"*, hoặc đọc file trong `%LOCALAPPDATA%\agent-fleet\sweeps\`.
 
 ---
 

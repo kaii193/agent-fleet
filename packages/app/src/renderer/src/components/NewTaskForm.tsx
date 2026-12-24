@@ -31,7 +31,7 @@ function canRunBefore(task: Task): boolean {
 
 export function NewTaskForm({ projects, tasks, preferredProjectId, onCreateTask, onError }: NewTaskFormProps) {
   const [mode, setMode] = useState<ModeChoice>("auto");
-  const [chosenProjectId, setChosenProjectId] = useState("");
+  const [projectId, setProjectId] = useState(preferredProjectId ?? projects[0]?.id ?? "");
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [chosenWorkflowId, setChosenWorkflowId] = useState("");
   const [title, setTitle] = useState("");
@@ -46,7 +46,6 @@ export function NewTaskForm({ projects, tasks, preferredProjectId, onCreateTask,
   const [isWaitingForMerge, setIsWaitingForMerge] = useState(false);
   const [targetBranch, setTargetBranch] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
   const workflowId = chosenWorkflowId || workflows[0]?.id || "";
   const workflow = workflows.find((candidate) => candidate.id === workflowId);
   const earlierTasks = tasks.filter(canRunBefore).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
@@ -99,7 +98,7 @@ export function NewTaskForm({ projects, tasks, preferredProjectId, onCreateTask,
         ))}
       </div>
       <label htmlFor="task-project">Main repository</label>
-      <select id="task-project" data-testid="task-project-select" value={projectId} onChange={(event) => setChosenProjectId(event.target.value)}>
+      <select id="task-project" data-testid="task-project-select" value={projectId} onChange={(event) => setProjectId(event.target.value)}>
         {projects.map((project) => (
           <option key={project.id} value={project.id}>
             {project.name}

@@ -298,6 +298,17 @@ body.is-resizing {
   color: var(--failed);
 }
 
+.notification-switch {
+  padding: 5px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.notification-switch[aria-checked="false"] {
+  color: var(--muted);
+  border-style: dashed;
+}
+
 .theme-select {
   padding: 5px 8px;
   font-size: 13px;
@@ -1068,6 +1079,10 @@ tbody tr.selected {
   place-items: start center;
   padding: 8vh 16px 16px;
   background: color-mix(in srgb, #000 45%, transparent);
+}
+
+.modal-backdrop[hidden] {
+  display: none;
 }
 
 .modal {
@@ -2964,6 +2979,11 @@ button.skill-option:hover {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
+}
+
+.delivery-row[aria-current="true"] {
+  outline: 2px solid var(--attention);
+  outline-offset: -2px;
 }
 
 .delivery-row.state-merged,

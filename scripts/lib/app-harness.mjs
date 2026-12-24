@@ -81,6 +81,7 @@ export function waitForExit(child) {
 function startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods) {
   const requests = [];
   const sockets = new Set();
+  const clients = new Set();
   const changeReply = (line) => {
     const message = JSON.parse(line);
     const request = message.id === undefined ? undefined : requests.findLast((candidate) => candidate.id === message.id && candidate.ok === null);
@@ -91,6 +92,8 @@ function startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods
   };
   const server = createServer((client) => {
     const upstream = connect(daemonPipe);
+    clients.add(client);
+    client.on("close", () => clients.delete(client));
     for (const socket of [client, upstream]) {
       sockets.add(socket);
       socket.on("error", () => socket.destroy());
@@ -108,13 +111,16 @@ function startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods
     });
     createInterface({ input: upstream }).on("line", (line) => client.write(`${changeReply(line)}\n`));
   });
+  const sendToApp = (notification) => {
+    for (const client of clients) client.write(`${JSON.stringify(notification)}\n`);
+  };
   const stop = () => {
     for (const socket of sockets) socket.destroy();
     server.close();
   };
   return new Promise((done, fail) => {
     server.once("error", fail);
-    server.listen(relayPipe, () => done({ requests, stop }));
+    server.listen(relayPipe, () => done({ requests, sendToApp, stop }));
   });
 }
 
@@ -311,7 +317,7 @@ export async function withIsolatedApp({ name, projects, createState, environment
     await startDaemon();
     relay = await startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods);
     await startApp();
-    await use({ ...sandbox, page, daemon, requests: relay.requests, restartDaemon, restartApp, reloadPage, openMain: () => openMain() });
+    await use({ ...sandbox, page, daemon, requests: relay.requests, sendToApp: relay.sendToApp, restartDaemon, restartApp, reloadPage, openMain: () => openMain() });
   } finally {
     await stopApp();
     relay?.stop();

@@ -299,7 +299,7 @@ Task đã xong mà PR còn chờ bạn thì vẫn nằm ở **Needs you**: nhóm
 
 Task mà Task Rescue Worker không cứu tiếp (đã cứu 3 lần mà không có code để mở PR, worker để nguyên, hoặc worker lỗi 3 lần) nằm ở nhóm **Rescue gave up** của **Needs you**. Thẻ ghi lý do gốc và việc cần quyết, trang chi tiết ghi từng lần đã cứu. Trả lời hoặc bấm **Resume** thì task chạy tiếp; sửa task thì worker xem lại từ đầu. Task còn chờ cứu hoặc chờ tự chạy lại nằm ở **Agents working**.
 
-Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần; bấm vào thông báo để mở đúng task.
+Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần, chậm nhất 10 giây sau khi nó cần bạn; từ ba việc trở lên trong khoảng đó thì gộp thành một thông báo, bấm vào để mở board; nếu bộ lọc repository, tính năng hoặc thời gian đang giấu một task được báo thì các bộ lọc đó trở về "tất cả" và không tự đổi lại. Bấm vào thông báo của một task để mở đúng task đó, của một pull request không thuộc task nào để mở tab **PRs** ở đúng dòng của nó. Nút **Notifications on/off** ở đầu trang tắt hoặc bật thông báo; tắt rồi thì số việc cần bạn vẫn hiện.
 
 Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.
 

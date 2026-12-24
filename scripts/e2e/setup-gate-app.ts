@@ -11,6 +11,7 @@ const OPEN_PORT = "[before-merge] Mở cổng 8443 trên server staging";
 const DIALOG_ANIMATION_MS = 400;
 const VIEWPORT = { width: 1500, height: 1000 };
 const TALL_VIEWPORT = { width: 1500, height: 1500 };
+const ANNOUNCE_TIMEOUT_MS = 15_000;
 const ANNOUNCED = "agent-fleet.announced";
 const TABS = ["fleet", "tasks", "prs", "workers", "agents", "workflows"];
 const MAP = "Hiện bản đồ cửa hàng";
@@ -251,6 +252,7 @@ async function checkNotifications({ page, restartApp, openMain }: AppSession, ch
   await checkNow(page);
   await waitForGroup(page, "pending", "setup");
   await checkNow(page);
+  await waitUntil("the notification", async () => (await shownNotifications(page)).length > 0, ANNOUNCE_TIMEOUT_MS);
   const entered = await shownNotifications(page);
   check("4. a task that moves into Needs you is announced once, with its title and what to do", entered.length === 1 && entered[0]?.title.includes(PENDING) === true && entered[0].body.includes("MAP_API_KEY"), JSON.stringify(entered));
 

@@ -1,9 +1,9 @@
 import type { CriterionResult, CriterionSection, ProofCheck, Task } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, describeClosure, labelLineOf, quotedLinesOf, splitCriterion, writtenSummaryOf } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, describeClosure, labelLineOf, quotedLinesOf, splitCriterion, withoutFileNames, writtenSummaryOf } from "@agent-fleet/shared";
 import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { FAILURE_KIND_LABELS, summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
-import { dependencyWaitTextOf, statusLineOf } from "./task-status-line";
+import { dependencyWaitTextOf, shortNameOf, statusLineOf } from "./task-status-line";
 
 export type StepState = "done" | "current" | "stopped" | "next";
 export type StepName = Task["steps"][number]["role"] | "gather";
@@ -87,9 +87,13 @@ export function endReasonOf(task: Task, board: BoardContext): string | null {
   }
 }
 
+export function shortNameWithoutFiles(title: string): string {
+  return shortNameOf(withoutFileNames(title));
+}
+
 export function currentActivityOf(task: Task, board: BoardContext, waitsFor: readonly string[]): string | null {
   if (ENDED_STAGES.has(task.stage) || task.stage === "failed" || personActionOf(task, board) !== null) return null;
-  return statusLineOf({ ...task, reviewSummary: null }, { group: groupKeyOf(task, board), waitsFor, waitText: dependencyWaitTextOf(task, board.tasksById), pullRequestAction: pullRequestActionOf(task, board) });
+  return statusLineOf({ ...task, reviewSummary: null }, { group: groupKeyOf(task, board), waitsFor, waitText: dependencyWaitTextOf(task, board.tasksById, shortNameWithoutFiles), pullRequestAction: pullRequestActionOf(task, board) });
 }
 
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing"]);

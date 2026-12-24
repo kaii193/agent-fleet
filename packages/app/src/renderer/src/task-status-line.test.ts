@@ -2,7 +2,8 @@ import type { Task, TaskStage, WorkflowStep } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import type { GroupKey } from "./board-groups";
 import { formatClock } from "./format";
-import { makeClosure, makeLanding, makeRescueGiveUp, makeTask } from "./sample-task";
+import { makeClosure, makeLanding, makeRescueGiveUp, makeTask, SAMPLE_NOW } from "./sample-task";
+import { currentActivityOf } from "./task-detail-model";
 import { dependencyNamesOf, dependencyWaitTextOf, statusLineOf } from "./task-status-line";
 
 const LONG_TEXT = `Choose where to store the export ${"and explain the choice ".repeat(20)}`.trim();
@@ -83,6 +84,16 @@ describe("dependencyWaitTextOf", () => {
   it("wins over the names the app works out itself, and says nothing without a recorded wait", () => {
     expect(statusLineOf(makeTask({ stage: "backlog", isChecked: true }), { group: "queued", waitsFor: ["Import"], waitText: "After Export is merged" })).toBe("After Export is merged");
     expect(dependencyWaitTextOf(makeTask({}), others)).toBeNull();
+  });
+});
+
+describe("currentActivityOf", () => {
+  it("hides a file name in the title of the task it waits for", () => {
+    const earlier = makeTask({ id: "earlier", title: "Fix rounding in src/refunds/calc.ts", stage: "on-hold" });
+    const waiting = makeTask({ id: "waiting", stage: "backlog", isChecked: true, dependsOn: ["earlier"], dependencyWait: { finish: ["earlier"], merge: [], reason: null } });
+    const board = { tasksById: new Map([[earlier.id, earlier], [waiting.id, waiting]]), now: SAMPLE_NOW, rescuerActs: false };
+
+    expect(currentActivityOf(waiting, board, [])).toBe("After Fix rounding in (tệp) is finished");
   });
 });
 

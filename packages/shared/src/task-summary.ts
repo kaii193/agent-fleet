@@ -18,6 +18,8 @@ const FILE_SOURCE = String.raw`(?<![\p{L}\p{N}_.@])(?:${PATH_SOURCE}|${BARE_FILE
 const FILE_NAME_PATTERN = new RegExp(String.raw`${URL_SOURCE}|\x60(${FILE_SOURCE})\x60|(${FILE_SOURCE})`, "gu");
 const PRODUCT_NAME_PATTERN = /^(?:node|next|vue|nuxt|nest|express|react|angular|ember|backbone|alpine|three|d3|chart|p5|discord|socket|electron|svelte|solid)(?:\.js)?$/i;
 
+const LINE_SUFFIX_PATTERN = /:\d+(?:[:-]\d+)?$/;
+
 export const HIDDEN_FILE_TEXT = "(tệp)";
 
 export interface LabelLine {
@@ -75,6 +77,17 @@ function isFileName(match: string): boolean {
 
 export function namesFile(text: string): boolean {
   return [...text.matchAll(FILE_NAME_PATTERN)].some((match) => isFileName(match[1] ?? match[0]));
+}
+
+function shortFileNameOf(fileName: string): string {
+  return fileName.replace(LINE_SUFFIX_PATTERN, "").split(/[\\/]/).at(-1) ?? fileName;
+}
+
+export function withShortFileNames(text: string): string {
+  return text.replace(FILE_NAME_PATTERN, (match: string, quoted: string | undefined) => {
+    if (!isFileName(quoted ?? match)) return match;
+    return quoted ? `\`${shortFileNameOf(quoted)}\`` : shortFileNameOf(match);
+  });
 }
 
 export function withoutFileNames(text: string): string {

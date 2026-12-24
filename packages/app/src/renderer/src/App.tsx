@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useCallback, useEffect, useReducer, useState, type CSSProperties, type MouseEvent } from "react";
 import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type Task, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
@@ -20,10 +20,11 @@ import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
 import { TaskList } from "./components/TaskList";
 import { groupByTask, listActiveAgents } from "./active-agents";
-import { attentionItemsOf, planAnnouncements, readAnnouncedKeys, saveAnnouncedKeys, type AttentionItem } from "./attention";
+import { attentionItemsOf, settlingKeysOf, type AttentionItem } from "./attention";
 import type { BoardContext } from "./board-groups";
 import { collectPullRequestData, type SetupTarget } from "./board-pull-requests";
-import { drawTrayBadge } from "./tray-badge";
+import { readNotificationChoice, saveNotificationChoice } from "./notification-choice";
+import { useAttention } from "./use-attention";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { ThemeSelect } from "./components/ThemeSelect";
@@ -34,13 +35,13 @@ import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
 import { callDaemon } from "./daemon-api";
 import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
-import { alertFor } from "./task-alerts";
 import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
 import { useUpdate } from "./use-update";
 import { buildTaskMenu, DONE_ELSEWHERE_LABEL } from "./task-menu";
-import { PullRequestsView } from "./components/PullRequestsView";
+import { NotificationSwitch } from "./components/NotificationSwitch";
+import { PullRequestsView, type FocusedPullRequest } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
 import { filterByTime, TIME_RANGE_LABELS, toDateInput, type CustomRange, type TimeRange } from "./task-time";
 
@@ -70,6 +71,12 @@ function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "task-deleted") return { type: "task-deleted", taskId: notification.taskId, runIds: notification.runIds };
   if (notification.notification === "pull-request-reviews-updated") return { type: "pull-request-reviews-loaded", reviews: notification.reviews };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
+}
+
+type FormDialogState = "closed" | "open" | "set-aside";
+
+function setAsideWhenOpen(dialog: FormDialogState): FormDialogState {
+  return dialog === "open" ? "set-aside" : dialog;
 }
 
 function keepOpen(): void {}
@@ -108,40 +115,6 @@ async function fetchWorkspaces(): Promise<AppAction> {
   return { type: "workspaces-loaded", workspaces, contextStatus };
 }
 
-function useAttention(items: readonly AttentionItem[], isKnown: boolean, open: (item: AttentionItem) => void, reportError: (error: unknown) => void): void {
-  const announced = useRef(readAnnouncedKeys());
-  const shown = useRef(new Map<string, Notification>());
-  const latest = useRef({ items, open });
-  latest.current = { items, open };
-  const signature = items.map((item) => item.key).join("\n");
-  const count = items.length;
-
-  useEffect(() => {
-    if (!isKnown) return;
-    const { toAnnounce, announcedKeys } = planAnnouncements(latest.current.items, announced.current);
-    announced.current = announcedKeys;
-    saveAnnouncedKeys(announcedKeys);
-    for (const key of shown.current.keys()) if (!announcedKeys.includes(key)) shown.current.delete(key);
-    if (!("Notification" in window)) return;
-    for (const item of toAnnounce) {
-      const notification = new Notification(`Needs you: ${item.title}`, { body: item.action });
-      notification.onclick = () => latest.current.open(item);
-      shown.current.set(item.key, notification);
-    }
-  }, [isKnown, signature]);
-
-  useEffect(() => {
-    if (!isKnown) return;
-    let isCurrent = true;
-    drawTrayBadge(count)
-      .then((badge) => (isCurrent ? window.agentFleet.setAttention({ count, badge }) : undefined))
-      .catch(reportError);
-    return () => {
-      isCurrent = false;
-    };
-  }, [isKnown, count, reportError]);
-}
-
 export function App() {
   const [state, dispatch] = useReducer(appReducer, INITIAL_APP_STATE, (initial) => ({ ...initial, view: readSavedView(initial.view), filter: readSavedFilter(initial.filter) }));
   const [refreshCount, setRefreshCount] = useState(0);
@@ -160,6 +133,16 @@ export function App() {
     } catch {
       // Remembering the layout is a convenience: without storage the board shows by default.
     }
+  };
+  const [areNotificationsOn, setAreNotificationsOn] = useState(readNotificationChoice);
+  const changeNotifications = (areOn: boolean) => {
+    setAreNotificationsOn(areOn);
+    saveNotificationChoice(areOn);
+  };
+  const [focusedPullRequest, setFocusedPullRequest] = useState<FocusedPullRequest | null>(null);
+  const chooseView = (view: BoardView) => {
+    setFocusedPullRequest(null);
+    dispatch({ type: "view-changed", view });
   };
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
   const [featureFilterValue, setFeatureFilterValue] = useState(() => readSavedText(FEATURE_FILTER_KEY, (value): value is string => value.length > 0, ALL_FEATURES));
@@ -183,10 +166,10 @@ export function App() {
     saveItem(CUSTOM_FROM_KEY, customRange.from);
     saveItem(CUSTOM_TO_KEY, customRange.to);
   }, [customRange]);
-  const [isNewRunOpen, setIsNewRunOpen] = useState(false);
-  const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
-  const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
-  const closeNewTask = useCallback(() => setIsNewTaskOpen(false), []);
+  const [newRunDialog, setNewRunDialog] = useState<FormDialogState>("closed");
+  const closeNewRun = useCallback(() => setNewRunDialog("closed"), []);
+  const [newTaskDialog, setNewTaskDialog] = useState<FormDialogState>("closed");
+  const closeNewTask = useCallback(() => setNewTaskDialog("closed"), []);
   const [doneElsewhereTaskId, setDoneElsewhereTaskId] = useState<string | null>(null);
   const closeDoneElsewhere = useCallback(() => setDoneElsewhereTaskId(null), []);
   const now = useNow();
@@ -198,20 +181,11 @@ export function App() {
   const showNotice = useCallback((message: string) => dispatch({ type: "notice-raised", message }), []);
   const update = useUpdate(showNotice, reportError);
 
-  const tasksRef = useRef(state.tasks);
-  tasksRef.current = state.tasks;
-
   const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
 
   useEffect(() => {
     const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
-    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => {
-      if (notification.notification === "task-updated") {
-        const alert = alertFor(tasksRef.current.find((task) => task.id === notification.task.id), notification.task);
-        if (alert && "Notification" in window) new Notification(alert.title, { body: alert.body });
-      }
-      dispatch(toAction(notification));
-    });
+    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => dispatch(toAction(notification)));
     window.agentFleet
       .getStatus()
       .then((status) => dispatch({ type: "connection-changed", status }))
@@ -263,7 +237,7 @@ export function App() {
     void refreshWorkspaces();
   }, [state.connectionStatus, reloadSnapshot, refreshWorkspaces]);
 
-  const { confirm, dialog: confirmDialog } = useConfirm();
+  const { confirm, cancel: cancelConfirm, dialog: confirmDialog } = useConfirm();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const runSafely = async (action: () => Promise<void>) => {
@@ -318,7 +292,7 @@ export function App() {
       const run = await callDaemon("createRun", { projectId, prompt });
       dispatch({ type: "run-updated", run });
       dispatch({ type: "run-selected", runId: run.id, events: [] });
-      setIsNewRunOpen(false);
+      closeNewRun();
       return true;
     } catch (error) {
       reportError(error);
@@ -337,7 +311,7 @@ export function App() {
       dispatch({ type: "task-updated", task });
       dispatch({ type: "view-changed", view: "tasks" });
       dispatch({ type: "task-selected", taskId: task.id });
-      setIsNewTaskOpen(false);
+      closeNewTask();
       return true;
     } catch (error) {
       reportError(error);
@@ -522,11 +496,27 @@ export function App() {
       await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: true });
     });
 
-  const openAttentionItem = (item: AttentionItem) => {
+  const showWindowWithoutDialogs = () => {
     window.agentFleet.showWindow().catch(reportError);
+    dispatch({ type: "task-deselected" });
+    dispatch({ type: "run-deselected" });
+    closeMenu();
+    cancelConfirm();
+    closeDoneElsewhere();
+    update.closeDialog();
+    setNewRunDialog(setAsideWhenOpen);
+    setNewTaskDialog(setAsideWhenOpen);
+  };
+
+  const openAttentionItem = (item: AttentionItem) => {
+    showWindowWithoutDialogs();
     dispatch({ type: "view-changed", view: item.taskId ? "tasks" : "prs" });
-    if (item.taskId) dispatch({ type: "task-selected", taskId: item.taskId });
-    else dispatch({ type: "task-deselected" });
+    if (item.taskId) {
+      dispatch({ type: "task-selected", taskId: item.taskId });
+      return;
+    }
+    const [url] = item.pullRequestUrls;
+    setFocusedPullRequest(url ? { url } : null);
   };
 
   const allGroups = groupProjectsByWorkspace(state.workspaces, state.projects);
@@ -555,7 +545,17 @@ export function App() {
   const board: BoardContext = { tasksById: new Map(state.tasks.map((task) => [task.id, task])), now, rescuerActs: doesRescuerAct(state.daemonInfo), pullRequests: pullRequestData };
   const attentionItems = attentionItemsOf(state.tasks, board);
   const isAttentionKnown = state.areTasksLoaded && pullRequestData !== undefined;
-  useAttention(attentionItems, isAttentionKnown, openAttentionItem, reportError);
+  const openBoardFor = (items: readonly AttentionItem[]) => {
+    showWindowWithoutDialogs();
+    chooseView("tasks");
+    setTaskLayout("board");
+    const isHidden = (taskId: string | null) => state.tasks.some((task) => task.id === taskId) && !filteredTasks.some((task) => task.id === taskId);
+    if (!items.some((item) => isHidden(item.taskId))) return;
+    dispatch({ type: "filter-changed", filter: { kind: "all" } });
+    setFeatureFilterValue(ALL_FEATURES);
+    setTimeRange("all");
+  };
+  useAttention({ items: attentionItems, settlingKeys: settlingKeysOf(state.tasks, board), isKnown: isAttentionKnown, areNotificationsOn, openItem: openAttentionItem, openBoard: openBoardFor, reportError });
   const stoppedTasks = filteredTasks.filter((task) => task.stage === "failed" && !task.integrationBranch).length;
   const hasDaemonAnswered = state.daemonInfo !== null;
   const panelKey = `${refreshCount}-${hasDaemonAnswered}`;
@@ -581,7 +581,7 @@ export function App() {
           <h1>{title}</h1>
           <StatsBar runs={visibleRuns} stoppedTasks={stoppedTasks} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
           {isAttentionKnown && (
-            <button type="button" className={attentionItems.length > 0 ? "needs-you-count active" : "needs-you-count"} data-testid="needs-you-count" onClick={() => dispatch({ type: "view-changed", view: attentionItems.length > 0 && attentionItems.every((item) => item.taskId === null) ? "prs" : "tasks" })}>
+            <button type="button" className={attentionItems.length > 0 ? "needs-you-count active" : "needs-you-count"} data-testid="needs-you-count" onClick={() => chooseView(attentionItems.length > 0 && attentionItems.every((item) => item.taskId === null) ? "prs" : "tasks")}>
               <b>{attentionItems.length}</b> {attentionItems.length === 1 ? "thing needs you" : "things need you"}
             </button>
           )}
@@ -594,6 +594,7 @@ export function App() {
             </button>
           )}
           {update.status && <UpdateButton status={update.status} onOpen={update.openDialog} />}
+          <NotificationSwitch areOn={areNotificationsOn} onChange={changeNotifications} />
           <ThemeSelect />
         </header>
         <div className="toolbar">
@@ -606,7 +607,7 @@ export function App() {
                 data-testid={`tab-${view}`}
                 aria-selected={state.view === view}
                 className={state.view === view ? "on" : undefined}
-                onClick={() => dispatch({ type: "view-changed", view })}
+                onClick={() => chooseView(view)}
               >
                 {label}
               </button>
@@ -616,21 +617,21 @@ export function App() {
             <button type="button" className="ghost" data-testid="refresh-button" title="Reload everything from the daemon, keeping this tab" disabled={state.connectionStatus !== "connected"} onClick={refreshAll}>
               ↻ Refresh
             </button>
-            <button type="button" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setIsNewRunOpen(true)}>
+            <button type="button" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setNewRunDialog("open")}>
               + Quick run
             </button>
-            <button type="button" className="primary" data-testid="open-new-task" disabled={state.projects.length === 0} onClick={() => setIsNewTaskOpen(true)}>
+            <button type="button" className="primary" data-testid="open-new-task" disabled={state.projects.length === 0} onClick={() => setNewTaskDialog("open")}>
               + New task
             </button>
           </div>
         </div>
-        {isNewRunOpen && (
-          <Modal title="Quick run (one agent, no plan)" onClose={closeNewRun}>
+        {newRunDialog !== "closed" && (
+          <Modal title="Quick run (one agent, no plan)" isSetAside={newRunDialog === "set-aside"} onClose={closeNewRun}>
             <NewRunForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateRun={createRun} />
           </Modal>
         )}
-        {isNewTaskOpen && (
-          <Modal title="New task for the agent team" onClose={closeNewTask}>
+        {newTaskDialog !== "closed" && (
+          <Modal title="New task for the agent team" isSetAside={newTaskDialog === "set-aside"} onClose={closeNewTask}>
             <NewTaskForm projects={state.projects} tasks={state.tasks} preferredProjectId={preferredProjectId} onCreateTask={createTask} onError={reportError} />
           </Modal>
         )}
@@ -765,6 +766,7 @@ export function App() {
                 worker={prReviewer}
                 data={pullRequestData}
                 rescuerActs={board.rescuerActs}
+                focus={focusedPullRequest}
                 onConfirmSetup={confirmSetup}
                 now={now}
                 onOpenTask={(taskId) => dispatch({ type: "task-selected", taskId })}

@@ -82,6 +82,7 @@ const workerSettingsSchema = z.object({
 const MAX_TASK_GROUP = 100;
 const taskGroupSchema = z.object({ taskIds: z.array(z.string()).min(1).max(MAX_TASK_GROUP) });
 const clearStorageSchema = z.object({ target: z.enum(["finished-tasks", "leftover-worktrees", "sweep-reports", "daemon-log"]) });
+const confirmPullRequestSetupSchema = z.object({ url: z.string().min(1).max(500), items: z.array(z.string().min(1).max(2000)).min(1).max(50) });
 const closeTaskDoneElsewhereSchema = z.object({ taskId: z.string(), commit: z.string().nullish(), pullRequest: z.string().nullish(), closedBy: z.enum(["app-user", "mcp-user"]) });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
@@ -181,6 +182,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     },
     async listPullRequestReviews() {
       return orchestrator.listPullRequestReviews();
+    },
+    async confirmPullRequestSetup(params) {
+      const { url, items } = parseParams("confirmPullRequestSetup", confirmPullRequestSetupSchema, params);
+      return orchestrator.confirmPullRequestSetup(url, items);
     },
     async reviewPullRequestsNow(params) {
       return orchestrator.reviewPullRequestsNow(parseParams("reviewPullRequestsNow", z.object({ id: z.string().optional() }), params).id);

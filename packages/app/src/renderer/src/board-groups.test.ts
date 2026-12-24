@@ -43,6 +43,7 @@ describe("groupKeyOf", () => {
     ["failed and needing a person", { stage: "failed", steps, isRetryable: true, needsPerson: "Choose one" }, "decide"],
     ["failed because a person stopped it", { stage: "failed", steps, isRetryable: true, isStoppedByPerson: true }, "decide"],
     ["done with an open pull request", { stage: "done", landings: [makeLanding("open")] }, "waiting-merge"],
+    ["done with an open pull request, as a feature with sub-tasks", { stage: "done", integrationBranch: "feat/whole", landings: [makeLanding("open")] }, "waiting-merge"],
     ["done and merged", { stage: "done", landings: [makeLanding("merged")] }, "done"],
     ["done and archived by hand with an open pull request", { stage: "done", archivedAt: EIGHT_DAYS_AGO, landings: [makeLanding("open")] }, "archived"],
     ["done eight days ago", { stage: "done", updatedAt: EIGHT_DAYS_AGO }, "archived"],

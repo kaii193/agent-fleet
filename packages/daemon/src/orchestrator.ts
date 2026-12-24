@@ -1,5 +1,6 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
@@ -20,6 +21,7 @@ import type {
   SweepStoppedRun,
   IssueSource,
   RepositorySettings,
+  SetupConfirmation,
   SkillSummary,
   TaskDraftParams,
   TaskRisk,
@@ -79,6 +81,7 @@ import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { DescriptionSummarizer, DescriptionToSummarize, PlainSummarizer } from "./plain-summary.ts";
 import { parseClosureReference, verifyClosureReference, type ClosureReferenceInput } from "./closure-reference.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
+import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
 import { metadataProblems } from "./pr-metadata.ts";
@@ -343,6 +346,8 @@ export class RunOrchestrator {
   private pausedUntil: Date | null = null;
   private sweepInFlight: Promise<SweepReport> | null = null;
   private readonly pullRequestReviewer: PullRequestReviewer | null;
+  private readonly confirmingSetup = new Map<string, Promise<unknown>>();
+  private setupConfirmations: SetupConfirmation[] = [];
   private readonly workerSettings = new Map<string, WorkerSettings>();
   private pullRequestTimer: ReturnType<typeof setInterval> | null = null;
   private readonly taskRescuer: TaskRescuer | null;
@@ -370,6 +375,7 @@ export class RunOrchestrator {
       now: () => this.deps.now(),
     });
     this.pullRequestReviewer = deps.pullRequests ? new PullRequestReviewer(this.createPullRequestReviewerHost(), deps.pullRequests.source, deps.pullRequests.dataDir) : null;
+    this.setupConfirmations = [...(state.setupConfirmations ?? [])];
     for (const settings of state.workerSettings ?? []) this.workerSettings.set(settings.id, settings);
     this.taskRescuer = deps.rescueTask ? new TaskRescuer(this.createTaskRescuerHost(), deps.rescueTask, dirname(deps.tasksRoot)) : null;
     if (this.taskRescuer && !this.workerSettings.has(TASK_RESCUER_ID)) {
@@ -620,9 +626,66 @@ export class RunOrchestrator {
 
   async reviewPullRequestsNow(id: string | undefined): Promise<PullRequestReview[]> {
     if (!this.pullRequestReviewer) throw new OrchestratorError("The PR Reviewer Worker is not available in this daemon");
-    if (id) await this.pullRequestReviewer.reviewAgain(id);
-    else await this.pullRequestReviewer.poll();
+    if (id) {
+      await this.pullRequestReviewer.reviewAgain(id);
+      return this.pullRequestReviewer.list();
+    }
+    await this.pullRequestReviewer.poll();
+    await this.taskCoordinator.checkLandings({ isForced: true });
     return this.pullRequestReviewer.list();
+  }
+
+  private isWatchedByWorker(projectId: string, url: string): boolean {
+    const settings = this.pullRequestReviewerSettings();
+    return Boolean(settings?.isEnabled && settings.projectIds.includes(projectId) && this.pullRequestReviewer?.reviewOf(url));
+  }
+
+  listSetupConfirmations(): SetupConfirmation[] {
+    return [...this.setupConfirmations];
+  }
+
+  async confirmPullRequestSetup(url: string, items: readonly string[]): Promise<PullRequestReview[]> {
+    const previous = this.confirmingSetup.get(url) ?? Promise.resolve();
+    const confirming = previous.catch(() => undefined).then(() => this.confirmSetupOnce(url, items));
+    this.confirmingSetup.set(url, confirming);
+    try {
+      await confirming;
+    } finally {
+      if (this.confirmingSetup.get(url) === confirming) this.confirmingSetup.delete(url);
+    }
+    return this.listPullRequestReviews();
+  }
+
+  private projectOfPullRequest(url: string): Project {
+    const landing = this.taskCoordinator.listTasks().flatMap((task) => task.landings).find((candidate) => candidate.prUrl === url);
+    const projectId = landing?.projectId ?? this.pullRequestReviewer?.reviewOf(url)?.projectId;
+    if (!projectId) throw new OrchestratorError(`Agent Fleet does not know the pull request ${url}`);
+    return this.requireProject(projectId);
+  }
+
+  private async writePullRequestBody(source: PullRequestSource, repoPath: string, url: string, body: string): Promise<string> {
+    try {
+      return await source.writeBody(repoPath, url, body);
+    } catch (error) {
+      throw new OrchestratorError(`GitHub did not accept the change, so the setup of ${url} is not confirmed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+
+  private async confirmSetupOnce(url: string, items: readonly string[]): Promise<void> {
+    const source = this.deps.pullRequests?.source;
+    if (!source) throw new OrchestratorError("This daemon cannot change pull requests");
+    const project = this.projectOfPullRequest(url);
+    const { body, isOpen } = await source.readBody(project.repoPath, url);
+    if (!isOpen) throw new OrchestratorError(`The pull request ${url} is not open any more`);
+    const ticked = tickBoxes(body, items);
+    if (ticked.missing.length > 0) throw new OrchestratorError(`The pull request description changed: it no longer has "${ticked.missing.join('", "')}". Check pull requests again, then confirm what is listed.`);
+    const written = ticked.body === body ? body : await this.writePullRequestBody(source, project.repoPath, url, ticked.body);
+    const stillOpen = new Set(openBoxesOf(written));
+    if (items.some((item) => stillOpen.has(item))) throw new OrchestratorError(`GitHub kept the setup boxes of ${url} open; try again`);
+    this.setupConfirmations = [...this.setupConfirmations, { url, projectId: project.id, items: [...items], confirmedBy: userInfo().username, confirmedAt: this.deps.now().toISOString() }];
+    this.taskCoordinator.applyPullRequestBody(url, written);
+    await this.pullRequestReviewer?.applyBody(url, written);
+    await this.persist();
   }
 
   static async create(unlockedDeps: OrchestratorDependencies): Promise<RunOrchestrator> {
@@ -1182,7 +1245,7 @@ export class RunOrchestrator {
     const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile, draft: request.isDraft === true });
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
-      const note = settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
+      const note = request.openSetupCount ? `Waiting for a person to confirm ${request.openSetupCount} setup item(s)` : settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
       return { agentHead, prUrl, autoMerge: false, state: "open", note };
     }
     try {
@@ -1310,6 +1373,10 @@ export class RunOrchestrator {
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
       pullRequestHead: (projectId, prUrl) => this.deps.landingGit.pullRequestHead?.(this.requireProject(projectId).repoPath, prUrl) ?? Promise.resolve(null),
+      pullRequestFacts: async (projectId, prUrl) => {
+        if (this.isWatchedByWorker(projectId, prUrl)) return null;
+        return (await this.deps.landingGit.pullRequestFacts?.(this.requireProject(projectId).repoPath, prUrl)) ?? null;
+      },
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
@@ -2449,6 +2516,7 @@ export class RunOrchestrator {
       maxConcurrentRuns: this.maxConcurrentRunsOverride,
       pausedUntil: this.pausedUntil?.toISOString() ?? null,
       workerSettings: [...this.workerSettings.values()],
+      setupConfirmations: [...this.setupConfirmations],
     });
   }
 

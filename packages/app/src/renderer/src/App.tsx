@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
-import type { AgentProfile, DaemonInfo, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
+import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type Task, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
@@ -20,7 +20,10 @@ import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
 import { TaskList } from "./components/TaskList";
 import { groupByTask, listActiveAgents } from "./active-agents";
+import { attentionItemsOf, planAnnouncements, readAnnouncedKeys, saveAnnouncedKeys, type AttentionItem } from "./attention";
 import type { BoardContext } from "./board-groups";
+import { collectPullRequestData, type SetupTarget } from "./board-pull-requests";
+import { drawTrayBadge } from "./tray-badge";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
@@ -46,6 +49,7 @@ const TIME_RANGE_KEY = "agent-fleet.time-range";
 const CUSTOM_FROM_KEY = "agent-fleet.time-from";
 const CUSTOM_TO_KEY = "agent-fleet.time-to";
 const TASK_RESCUER_ID = "task-rescuer";
+const PR_REVIEWER_ID = "pr-reviewer";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
@@ -96,6 +100,40 @@ async function fetchWorkspaces(): Promise<AppAction> {
     workspaces.map((workspace, index) => [workspace.id, { path: contexts[index]?.path ?? "", hasContent: Boolean(contexts[index]?.content?.trim()) }]),
   );
   return { type: "workspaces-loaded", workspaces, contextStatus };
+}
+
+function useAttention(items: readonly AttentionItem[], isKnown: boolean, open: (item: AttentionItem) => void, reportError: (error: unknown) => void): void {
+  const announced = useRef(readAnnouncedKeys());
+  const shown = useRef(new Map<string, Notification>());
+  const latest = useRef({ items, open });
+  latest.current = { items, open };
+  const signature = items.map((item) => item.key).join("\n");
+  const count = items.length;
+
+  useEffect(() => {
+    if (!isKnown) return;
+    const { toAnnounce, announcedKeys } = planAnnouncements(latest.current.items, announced.current);
+    announced.current = announcedKeys;
+    saveAnnouncedKeys(announcedKeys);
+    for (const key of shown.current.keys()) if (!announcedKeys.includes(key)) shown.current.delete(key);
+    if (!("Notification" in window)) return;
+    for (const item of toAnnounce) {
+      const notification = new Notification(`Needs you: ${item.title}`, { body: item.action });
+      notification.onclick = () => latest.current.open(item);
+      shown.current.set(item.key, notification);
+    }
+  }, [isKnown, signature]);
+
+  useEffect(() => {
+    if (!isKnown) return;
+    let isCurrent = true;
+    drawTrayBadge(count)
+      .then((badge) => (isCurrent ? window.agentFleet.setAttention({ count, badge }) : undefined))
+      .catch(reportError);
+    return () => {
+      isCurrent = false;
+    };
+  }, [isKnown, count, reportError]);
 }
 
 export function App() {
@@ -152,8 +190,6 @@ export function App() {
   }, []);
 
   const tasksRef = useRef(state.tasks);
-  const pullRequestReviewsRef = useRef(state.pullRequestReviews);
-  pullRequestReviewsRef.current = state.pullRequestReviews;
   tasksRef.current = state.tasks;
 
   const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
@@ -161,13 +197,6 @@ export function App() {
   useEffect(() => {
     const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
     const unsubscribeNotifications = window.agentFleet.onNotification((notification) => {
-      if (notification.notification === "pull-request-reviews-updated" && "Notification" in window) {
-        for (const review of notification.reviews) {
-          const before = pullRequestReviewsRef.current.find((candidate) => candidate.id === review.id);
-          if (review.decision !== "needs-human" || before?.decision === "needs-human") continue;
-          new Notification(`PR cần bạn: ${review.repository} #${review.number}`, { body: review.reasons[0] ?? review.title });
-        }
-      }
       if (notification.notification === "task-updated") {
         const alert = alertFor(tasksRef.current.find((task) => task.id === notification.task.id), notification.task);
         if (alert && "Notification" in window) new Notification(alert.title, { body: alert.body });
@@ -364,6 +393,20 @@ export function App() {
       const opened = await window.agentFleet.openTaskFile(path);
       if (!opened.ok) throw new Error(opened.error);
     });
+  const confirmSetup = (targets: readonly SetupTarget[]) =>
+    runSafely(async () => {
+      if (targets.length === 0) return;
+      const describeItem = (target: SetupTarget, item: string) => (targets.length > 1 ? `PR #${target.number}: ${personTodoText(item)}` : personTodoText(item));
+      const isConfirmed = await confirm({
+        title: "Is this setup done?",
+        message: "Agent Fleet ticks these boxes in the pull request and notes that you confirmed them. The pull request still merges only when CI passes, the review is clear and there is no conflict.",
+        items: [...new Set(targets.flatMap((target) => target.items.map((item) => describeItem(target, item))))],
+        confirmLabel: "Yes, it is done",
+        tone: "default",
+      });
+      if (!isConfirmed) return;
+      for (const { url, items } of targets) dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("confirmPullRequestSetup", { url, items }) });
+    });
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
   const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
     runSafely(async () => {
@@ -470,6 +513,13 @@ export function App() {
       await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: true });
     });
 
+  const openAttentionItem = (item: AttentionItem) => {
+    window.agentFleet.showWindow().catch(reportError);
+    dispatch({ type: "view-changed", view: item.taskId ? "tasks" : "prs" });
+    if (item.taskId) dispatch({ type: "task-selected", taskId: item.taskId });
+    else dispatch({ type: "task-deselected" });
+  };
+
   const allGroups = groupProjectsByWorkspace(state.workspaces, state.projects);
   const visibleGroups = applyBoardFilter(allGroups, state.filter);
   const visibleProjectIds = new Set(visibleGroups.flatMap((group) => group.members.map((member) => member.project.id)));
@@ -491,7 +541,12 @@ export function App() {
         ? { kind: "feature", id: featureFilterValue }
         : { kind: "all" };
   const filteredTasks = filterByTime(filterByFeature(visibleTasks, featureFilter), state.runs, timeRange, now, customRange);
-  const board: BoardContext = { tasksById: new Map(state.tasks.map((task) => [task.id, task])), now, rescuerActs: doesRescuerAct(state.daemonInfo) };
+  const prReviewer = state.daemonInfo?.workers.find((worker) => worker.id === PR_REVIEWER_ID) ?? null;
+  const pullRequestData = state.daemonInfo && state.areReviewsLoaded ? collectPullRequestData(state.tasks, state.pullRequestReviews, prReviewer) : undefined;
+  const board: BoardContext = { tasksById: new Map(state.tasks.map((task) => [task.id, task])), now, rescuerActs: doesRescuerAct(state.daemonInfo), pullRequests: pullRequestData };
+  const attentionItems = attentionItemsOf(state.tasks, board);
+  const isAttentionKnown = state.areTasksLoaded && pullRequestData !== undefined;
+  useAttention(attentionItems, isAttentionKnown, openAttentionItem, reportError);
   const stoppedTasks = filteredTasks.filter((task) => task.stage === "failed" && !task.integrationBranch).length;
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
@@ -513,6 +568,11 @@ export function App() {
         <header className="top">
           <h1>{title}</h1>
           <StatsBar runs={visibleRuns} stoppedTasks={stoppedTasks} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
+          {isAttentionKnown && (
+            <button type="button" className={attentionItems.length > 0 ? "needs-you-count active" : "needs-you-count"} data-testid="needs-you-count" onClick={() => dispatch({ type: "view-changed", view: attentionItems.length > 0 && attentionItems.every((item) => item.taskId === null) ? "prs" : "tasks" })}>
+              <b>{attentionItems.length}</b> {attentionItems.length === 1 ? "thing needs you" : "things need you"}
+            </button>
+          )}
           <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
             daemon {state.connectionStatus}
           </span>
@@ -678,6 +738,7 @@ export function App() {
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                   onStartTask={startTask}
                   onHoldTask={holdTask}
+                  onConfirmSetup={confirmSetup}
                   onTaskContextMenu={openTaskMenu}
                 />
                 )}
@@ -687,7 +748,10 @@ export function App() {
                 tasks={state.tasks}
                 projects={state.projects}
                 reviews={state.pullRequestReviews}
-                worker={state.daemonInfo?.workers.find((worker) => worker.id === "pr-reviewer") ?? null}
+                worker={prReviewer}
+                data={pullRequestData}
+                rescuerActs={board.rescuerActs}
+                onConfirmSetup={confirmSetup}
                 now={now}
                 onOpenTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                 onReviewAgain={(id) => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", { id }) }))}
@@ -724,7 +788,7 @@ export function App() {
                 }}
                 onRunNow={async (workerId) => {
                   try {
-                    if (workerId === "pr-reviewer") dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
+                    if (workerId === PR_REVIEWER_ID) dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
                     else await callDaemon("runWorkerNow", { id: workerId });
                     dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
                   } catch (error) {
@@ -780,6 +844,7 @@ export function App() {
               onOpenFile={openTaskFile}
               onArchive={archiveTask}
               onUnarchive={unarchiveTask}
+              onConfirmSetup={confirmSetup}
               onClose={doneElsewhereTask ? keepOpen : () => dispatch({ type: "task-deselected" })}
             />
           )}

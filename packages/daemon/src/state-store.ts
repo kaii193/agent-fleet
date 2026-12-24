@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, Task, WorkerSettings, Workflow, Workspace } from "@agent-fleet/shared";
+import type { AgentProfile, IssueSource, Project, RepositorySettings, Run, SetupConfirmation, Task, WorkerSettings, Workflow, Workspace } from "@agent-fleet/shared";
 import { DEFAULT_EXCLUSIVE_PATHS } from "@agent-fleet/shared";
 import { z } from "zod";
 import { convertObsoleteTasks } from "./state-migration.ts";
@@ -19,6 +19,7 @@ export interface DaemonState {
   maxConcurrentRuns?: number | null | undefined;
   pausedUntil?: string | null | undefined;
   workerSettings?: WorkerSettings[] | undefined;
+  setupConfirmations?: SetupConfirmation[] | undefined;
 }
 
 export class CorruptStateError extends Error {
@@ -151,6 +152,15 @@ const workflowStepSchema = z.object({ role: stepRoleSchema, agentId: z.string(),
 
 const workflowSchema = z.object({ id: z.string(), name: z.string(), steps: z.array(workflowStepSchema) });
 
+const landingPullRequestSchema = z.object({
+  setupTodos: z.array(z.string()),
+  isDraft: z.boolean(),
+  mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
+  checks: z.enum(["passing", "failing", "pending", "none"]),
+  failingChecks: z.array(z.string()),
+  checkedAt: z.string(),
+});
+
 const taskSchema = z.object({
   id: z.string(),
   homeProjectId: z.string(),
@@ -208,6 +218,7 @@ const taskSchema = z.object({
         settledAt: z.string().nullable().default(null),
         agentHead: z.string().nullable().optional(),
         changedByPerson: z.boolean().nullable().optional(),
+        pullRequest: landingPullRequestSchema.nullable().default(null),
       }),
     )
     .default([]),
@@ -319,12 +330,13 @@ const stateSchema = z.object({
     )
     .default([]),
   workspaces: z.array(workspaceSchema).default([]),
+  setupConfirmations: z.array(z.object({ url: z.string(), projectId: z.string(), items: z.array(z.string()), confirmedBy: z.string(), confirmedAt: z.string() })).default([]),
   projects: z.array(projectSchema),
   runs: z.array(runSchema),
 });
 
 const BACKUP_HASH_LENGTH = 12;
-const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] };
+const EMPTY_STATE: DaemonState = { workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [], setupConfirmations: [] };
 
 function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";

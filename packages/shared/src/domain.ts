@@ -407,6 +407,24 @@ export interface TaskLanding {
   // The last commit Agent Fleet pushed, and, once merged, whether a person added commits first.
   agentHead?: string | null | undefined;
   changedByPerson?: boolean | null | undefined;
+  pullRequest?: LandingPullRequest | null | undefined;
+}
+
+export interface LandingPullRequest {
+  setupTodos: string[];
+  isDraft: boolean;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  checks: PullRequestChecks;
+  failingChecks: string[];
+  checkedAt: string;
+}
+
+export interface SetupConfirmation {
+  url: string;
+  projectId: string;
+  items: string[];
+  confirmedBy: string;
+  confirmedAt: string;
 }
 
 // How Agent Fleet checked one criterion the verifier passed: it ran the verifier's command again
@@ -472,6 +490,7 @@ export interface PullRequestReview {
   protectedPaths: string[];
   manualChecks: string[];
   manualChecksDone: string[];
+  afterMergeTodos?: string[];
   reviewedSha: string | null;
   reviewRunId: string | null;
   reviewVerdict: ReviewVerdict | null;
@@ -485,6 +504,7 @@ export interface PullRequestReview {
   fixTaskIds?: string[];
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
+  fixError?: string | null;
   statusComment?: string | null;
 }
 

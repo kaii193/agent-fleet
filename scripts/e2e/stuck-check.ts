@@ -450,7 +450,7 @@ check(
 const draftBudget = byId(budgetDraft.id);
 check(
   "T6c in a repository that lands by pull request, a task at its budget opens what it has as a draft pull request instead of waiting for a person",
-  draftBudget.stage === "done" && draftBudget.stopKind === "budget" && draftBudget.spent.rounds === 2 && draftOf("Runs out on a pull request repository")?.draft === true && (draftOf("Runs out on a pull request repository")?.body ?? "").includes("- [ ] Task chưa xong"),
+  draftBudget.stage === "done" && draftBudget.stopKind === "budget" && draftBudget.spent.rounds === 2 && draftOf("Runs out on a pull request repository")?.draft === true && (draftOf("Runs out on a pull request repository")?.body ?? "").includes("- [ ] [before-merge] Task chưa xong"),
   `stage=${draftBudget.stage} stop=${draftBudget.stopKind} rounds=${draftBudget.spent.rounds} draft=${draftOf("Runs out on a pull request repository")?.draft}`,
 );
 const followUp = orchestrator.listTasks().find((task) => task.title === "Làm nốt: Runs out on a pull request repository");
@@ -517,7 +517,7 @@ check(
 const noCodeReportTask = byId(noCodeReport.id);
 check(
   "B5 a code review that ends with no report is not a pass: it runs once more, then the code is left for a person to read and cannot merge on its own",
-  noCodeReportTask.stage === "done" && codeReviews.get("Code review never reports") === 2 && noCodeReportTask.isCodeUnreviewed === true && !isProven(noCodeReportTask) && (draftOf("Code review never reports")?.body ?? "").includes("- [ ] Đọc code trước khi merge"),
+  noCodeReportTask.stage === "done" && codeReviews.get("Code review never reports") === 2 && noCodeReportTask.isCodeUnreviewed === true && !isProven(noCodeReportTask) && (draftOf("Code review never reports")?.body ?? "").includes("- [ ] [before-merge] Đọc code trước khi merge"),
   `stage=${noCodeReportTask.stage} codeReviews=${codeReviews.get("Code review never reports")} unreviewed=${noCodeReportTask.isCodeUnreviewed}`,
 );
 const forgetsOnceTask = byId(forgetsOnce.id);
@@ -616,7 +616,7 @@ check(
 const questionTask = byId(questions.id);
 check(
   "T11 questions never stop a running task: both become assumptions in the pull request, and a high-impact one is a box the person ticks before merging",
-  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions to confirm") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] Xác nhận lựa chọn của developer: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
+  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions to confirm") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] [before-merge] Xác nhận lựa chọn của developer: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
   `stage=${questionTask.stage} stop=${questionTask.stopKind} questions=${JSON.stringify(questionTask.questions.map((question) => `${question.impact}:${question.status}`))}`,
 );
 const shadowTask = byId(shadow.id);

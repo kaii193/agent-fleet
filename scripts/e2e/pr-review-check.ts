@@ -98,6 +98,8 @@ const source: PullRequestSource = {
     sourceCalls.push(`diff#${number}`);
     writeFileSync(path, `diff of #${number}\n`);
   },
+  readBody: async () => ({ body: "", isOpen: true }),
+  writeBody: async (_repoPath, _url, body) => body,
   fetchHead: async (_repoPath, number) => {
     sourceCalls.push(`fetch#${number}`);
   },

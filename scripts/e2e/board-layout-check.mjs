@@ -138,10 +138,12 @@ const SAMPLES = [
   { group: "developing", task: sampleTask("developing", "Support SampleShopInternationalAddressValidationProviderFactory (SHOP #40)", "developing", { steps: workSteps, stepIndex: 1, devRunIds: ["run-dev"], parentId: FEATURE_ID, isChecked: true }), run: "dev" },
   { group: "checking", task: sampleTask("reviewing-gates", "Count returned items", "reviewing", { steps: workSteps, stepIndex: 2, reviewRunId: "run-gates", isChecking: true, isChecked: true }), run: "review" },
   { group: "reviewing", task: sampleTask("reviewing", "Show stock per store", "reviewing", { steps: workSteps, stepIndex: 2, reviewRunId: "run-review", isChecked: true }), run: "review" },
-  { group: "reviewing", task: sampleTask("landing", "Sort orders by date", "landing", { steps: workSteps, stepIndex: 2, landings: [landing(11, "open", true)], isChecked: true }) },
+  { group: "waiting-merge", task: sampleTask("landing", "Sort orders by date", "landing", { steps: workSteps, stepIndex: 2, landings: [landing(11, "open", true)], isChecked: true }) },
   { group: "retrying", task: sampleTask("failed-retryable", "Send the receipt again", "failed", { steps: workSteps, stepIndex: 1, isRetryable: true, nextAttemptAt: at(HOUR_MS), failureKind: "environment", failureReason: "environment: The mail service did not answer" }) },
   { group: "retrying", task: sampleTask("failed-waiting-rescue", "Round the tax to cents", "failed", { steps: workSteps, stepIndex: 1, failureReason: "code: Two checks still fail" }) },
   { group: "waiting-merge", task: sampleTask("done-open-pr", "Add a wish list", "done", { steps: workSteps, stepIndex: 2, landings: [landing(12, "open")] }) },
+  { group: "setup", task: sampleTask("done-setup", "Show the store map", "done", { homeProjectId: API, landings: [{ ...landing(15, "open"), projectId: API, pullRequest: { setupTodos: ["[before-merge] Add MAP_API_KEY to the test server"], isDraft: false, mergeable: "MERGEABLE", checks: "passing", failingChecks: [], checkedAt: at(0) } }] }) },
+  { group: "pull-request", task: sampleTask("done-outside-worker", "Change the order button", "done", { homeProjectId: API, landings: [{ ...landing(16, "open"), projectId: API }] }) },
   { group: "done", task: sampleTask("done-merged", "Fix the empty cart message", "done", { steps: workSteps, stepIndex: 2, landings: [landing(13, "merged")] }) },
   { group: "rejected", task: sampleTask("rejected", "Add a second logo", "rejected", { failureReason: "Not needed any more" }) },
   { group: "not-needed", task: sampleTask("not-needed", "Resolve the conflicts of the gift card page", "not-needed", { closure: FLEET_CLOSURE, failureReason: "Không cần làm nữa: pull request đã merge" }) },
@@ -150,6 +152,8 @@ const SAMPLES = [
 ];
 const COLUMN_OF_GROUP = {
   decide: "needs-you",
+  setup: "needs-you",
+  "pull-request": "needs-you",
   queued: "waiting",
   "on-hold": "waiting",
   planning: "working",
@@ -163,6 +167,7 @@ const COLUMN_OF_GROUP = {
   "not-needed": "finished",
   archived: "finished",
 };
+const PR_REVIEWER = { id: "pr-reviewer", isEnabled: true, mode: "merge", projectIds: [SHOP], intervalMinutes: 60, agentId: null, maxParallelReviews: 1 };
 const COLLAPSED_GROUPS = { rejected: "Rejected", "not-needed": "No longer needed", archived: "Archived" };
 const RUN_IDS = { supervise: "checkRunId", plan: "planRunIds", dev: "devRunIds", review: "reviewRunId" };
 
@@ -320,7 +325,7 @@ async function withBoard(name, { tasks, runs = [] }, { throughRelay = false, gh 
   ];
   for (const directory of [dataDir, ...projects.map((project) => project.repoPath)]) mkdirSync(directory, { recursive: true });
   prepare(work, projects);
-  writeFileSync(join(dataDir, "state.json"), JSON.stringify({ projects, runs, tasks, pausedUntil: at(HOUR_MS) }));
+  writeFileSync(join(dataDir, "state.json"), JSON.stringify({ projects, runs, tasks, workerSettings: [PR_REVIEWER], pausedUntil: at(HOUR_MS) }));
   const daemon = (method, params = {}) => requestDaemon(daemonPipe, method, params);
   let daemonProcess = null;
   let app = null;

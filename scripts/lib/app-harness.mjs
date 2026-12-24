@@ -113,6 +113,33 @@ function startRecordingRelay(relayPipe, daemonPipe, changeTask) {
   });
 }
 
+async function openMainProcess(port) {
+  const [target] = await waitUntil("the app's main process", async () => (await fetch(`http://127.0.0.1:${port}/json/list`).catch(() => null))?.json(), 60_000, 300);
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((done, fail) => {
+    socket.onopen = done;
+    socket.onerror = () => fail(new Error("The debug connection to the main process failed"));
+  });
+  const pending = new Map();
+  let nextId = 1;
+  socket.onmessage = (message) => {
+    const data = JSON.parse(message.data);
+    pending.get(data.id)?.(data);
+    pending.delete(data.id);
+  };
+  const evaluate = async (expression) => {
+    const id = nextId++;
+    const response = await new Promise((done) => {
+      pending.set(id, done);
+      socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true, includeCommandLineAPI: true } }));
+    });
+    const failure = response.result?.exceptionDetails;
+    if (response.error || failure) throw new Error(`In the main process: ${response.error?.message ?? failure.exception?.description ?? failure.text}`);
+    return response.result.result.value;
+  };
+  return { evaluate, close: () => socket.close() };
+}
+
 async function connectToWindow(port) {
   const target = await waitUntil(
     "the app window",
@@ -134,9 +161,11 @@ async function connectToWindow(port) {
 async function openPage(port, shotsDir) {
   const socket = await connectToWindow(port);
   const pending = new Map();
+  const events = [];
   let nextId = 1;
   socket.onmessage = (message) => {
     const data = JSON.parse(message.data);
+    if (data.method) events.push(data);
     pending.get(data.id)?.(data);
     pending.delete(data.id);
   };
@@ -158,6 +187,15 @@ async function openPage(port, shotsDir) {
   await send("Page.enable");
   return {
     evaluate,
+    send,
+    events,
+    centerOf: (cssSelector) =>
+      evaluate(`(() => {
+        const box = document.querySelector(${JSON.stringify(cssSelector)}).getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      })()`),
+    runBeforeLoad: (source) => send("Page.addScriptToEvaluateOnNewDocument", { source }),
+    reload: () => send("Page.reload"),
     close: () => socket.close(),
     exists: (testId) => evaluate(`Boolean(document.querySelector(${selector(testId)}))`),
     text: (testId) => evaluate(`document.querySelector(${selector(testId)})?.textContent ?? null`),
@@ -221,23 +259,43 @@ export async function withIsolatedApp({ name, projects, createState, environment
     await page.evaluate(`[...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Reconnect").click()`);
     await waitForConnection();
   };
-  try {
-    await startDaemon();
-    relay = await startRecordingRelay(relayPipe, daemonPipe, changeTask);
-    const port = await freePort();
+  let openMain = null;
+  const startApp = async () => {
+    const [port, mainPort] = [await freePort(), await freePort()];
+    openMain = () => openMainProcess(mainPort);
     const electron = createRequire(join(APP_DIR, "package.json"))("electron");
-    const switches = [`--remote-debugging-port=${port}`, `--user-data-dir=${join(work, "user-data")}`, "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
+    const switches = [`--inspect=127.0.0.1:${mainPort}`, `--remote-debugging-port=${port}`, `--user-data-dir=${join(work, "user-data")}`, "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
     app = spawn(electron, [APP_DIR, ...switches], { env: isolatedEnvironment(dataDir, relayPipe, environment), stdio: "ignore" });
     page = await openPage(port, shotsDir);
     await waitForConnection();
     await page.resize(viewport.width, viewport.height, "light");
-    await use({ ...sandbox, page, daemon, requests: relay.requests, restartDaemon });
-  } finally {
+    return { page, openMain };
+  };
+  const stopApp = async () => {
     page?.close();
-    if (app) {
-      app.kill();
-      await waitForExit(app);
-    }
+    page = null;
+    if (!app) return;
+    app.kill();
+    await waitForExit(app);
+    app = null;
+  };
+  const restartApp = async () => {
+    const main = await openMain();
+    page.close();
+    page = null;
+    await main.evaluate(`(() => { const { app } = require("electron"); setTimeout(() => app.quit(), 300); })()`);
+    main.close();
+    if (!(await waitForExit(app))) throw new Error("The app did not quit");
+    app = null;
+    return startApp();
+  };
+  try {
+    await startDaemon();
+    relay = await startRecordingRelay(relayPipe, daemonPipe, changeTask);
+    await startApp();
+    await use({ ...sandbox, page, daemon, requests: relay.requests, restartDaemon, restartApp, openMain: () => openMain() });
+  } finally {
+    await stopApp();
     relay?.stop();
     await stopDaemon();
     await sleep(500);

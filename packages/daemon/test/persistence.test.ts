@@ -13,6 +13,7 @@ const SAMPLE_STATE: DaemonState = {
   issueSources: [],
   teamFile: null,
   repositorySettings: [],
+  setupConfirmations: [],
   projects: [{ id: "p1", name: "demo", repoPath: "C:/repos/demo" }],
   runs: [],
 };
@@ -40,7 +41,7 @@ describe("StateStore", () => {
   it("loads an empty state when no file exists yet", async () => {
     const store = new StateStore(join(await createTempDir(), "state.json"));
 
-    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [] });
+    expect(await store.load()).toEqual({ workspaces: [], projects: [], runs: [], tasks: [], agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [], setupConfirmations: [] });
   });
 
   it("round-trips a saved state and leaves no temporary file behind", async () => {
@@ -68,6 +69,19 @@ describe("StateStore", () => {
     await writeFile(filePath, JSON.stringify({ projects: SAMPLE_STATE.projects, runs: [] }));
 
     expect(await new StateStore(filePath).load()).toEqual(SAMPLE_STATE);
+  });
+
+  it("loads an open landing written before Agent Fleet read pull request descriptions, and keeps saved confirmations", async () => {
+    const landing = { projectId: "p1", branch: "feat/seven", prUrl: "https://example.invalid/pull/7", autoMerge: false, state: "open", note: null };
+    const { filePath } = await writeState([savedTask("old", { stage: "done", landings: [landing] })]);
+    const store = new StateStore(filePath);
+    const confirmation = { url: landing.prUrl, projectId: "p1", items: ["[before-merge] Thêm khoá"], confirmedBy: "app-user", confirmedAt: "2026-12-24T08:00:00.000Z" };
+
+    const loaded = await store.load();
+    await store.save({ ...loaded, setupConfirmations: [confirmation] });
+
+    expect(loaded.tasks[0]?.landings[0]).toMatchObject(landing);
+    expect((await store.load()).setupConfirmations).toEqual([confirmation]);
   });
 
   it("refuses to load a file that is not JSON instead of silently resetting it", async () => {

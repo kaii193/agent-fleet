@@ -30,7 +30,7 @@ Tài liệu này có ba phần: [bắt đầu nhanh](#bắt-đầu-nhanh), [hi�
    Mới chỉ có ý tưởng, chưa có plan? Nói *"brainstorm: <yêu cầu>"*. Skill `af-brainstorm` cùng bạn chọn cách làm, chốt output mong đợi bằng ví dụ, kiểm task có chạy xong được không, rồi mới chuyển sang bảng nháp.
 3. **Đọc bảng nháp Claude đưa ra**: tiêu đề, loại task, tiêu chí "Done when", cách chứng minh từng tiêu chí, rủi ro. Sửa chỗ sai, rồi trả lời **"ok tạo"**. Việc chưa muốn làm thì nói *"chưa làm"*: task vào On hold, khi nào muốn chạy thì kéo sang Queued.
 4. **Đi làm việc khác.** Hỏi *"fleet đang thế nào"* khi muốn biết tình hình. Claude báo những việc cần bạn trước.
-5. **Làm các ô tím:** trả lời Needs input trong chat, duyệt plan rủi ro cao trong app, tick các ô kiểm tay trong PR rồi merge. Merge xong, task phụ thuộc tự chạy.
+5. **Làm các ô tím:** trả lời Needs input trong chat, duyệt plan rủi ro cao trong app, làm các việc setup trong cột **Needs you** rồi bấm **Confirm setup is done**. PR Reviewer Worker ở chế độ *merge* tự merge; worker tắt hoặc không phụ trách repo đó thì bạn merge. Merge xong, task phụ thuộc tự chạy.
 
 Một task tốt nhỏ (một kết quả, PR đọc được trong một lần), và mỗi tiêu chí chỉ ra được bằng chứng: ảnh màn hình, request và response, hoặc output của một lệnh. Chi tiết ở [Một goal tốt](#một-goal-tốt).
 
@@ -100,7 +100,7 @@ flowchart LR
 
 5. **Dev lặp theo goal.** Agent làm, tự chạy lệnh kiểm, và chỉ dừng khi một bộ kiểm riêng xác nhận goal đã đạt. Mặc định tối đa 8 vòng, chỉnh theo từng task (`goal_rounds`).
 6. **Kiểm chứng và review.** Daemon tự chạy gates của repo và các lệnh nghiệm thu của task. Một verifier không biết gì về lượt chạy của dev tái hiện lại từng tiêu chí. Trượt kiểm, hoặc review chặn, thì dev sửa tiếp trong cùng worktree: mặc định tối đa 20 vòng (mỗi repo đặt được 1–30), và dừng sớm khi cùng một lỗi lặp lại 3 vòng liên tiếp. Mỗi task có file `proof.md` ghi goal, lệnh đã chạy kèm kết quả, và kết luận review.
-7. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. Bước kiểm tay chưa làm hiện thành ô chưa tick trong PR. Ai merge tuỳ **PR Reviewer Worker** (bật trong tab **Workers**): ở chế độ *shadow* nó chỉ nói nó sẽ làm gì và bạn merge; ở chế độ *merge* nó tự squash-merge PR khi review sạch, CI qua và mọi ô kiểm tay đã tick.
+7. **Mở PR.** Agent đẩy nhánh `<type>/<slug>-<id>` và mở PR vào nhánh đích. Thân PR có `Closes #N` hoặc `Refs #N` và proof. Task chuyển **Done**. Việc cần người làm có một trong ba nhãn: `[before-merge]` là setup phải xong trước, hiện thành ô chưa tick và chặn merge tới khi người xác nhận (agent không gỡ được); `[after-merge]` nằm ở mục "Làm sau khi merge (không chặn merge)"; `[note]` chỉ để đọc. Dòng không có nhãn vẫn được đoán theo câu chữ như trước. Ai merge tuỳ **PR Reviewer Worker** (bật trong tab **Workers**): ở chế độ *shadow* nó chỉ nói nó sẽ làm gì và bạn merge; ở chế độ *merge* nó tự squash-merge PR khi review sạch, CI qua, không conflict và mọi ô chặn merge đã tick.
 
 ### Repo và nhánh đích
 
@@ -272,6 +272,10 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 3. CI của PR đỏ: bạn hoặc người phụ trách sửa. Fleet không tự sửa PR.
 
 ### Đọc một task
+
+Task đã xong mà PR còn chờ bạn thì vẫn nằm ở **Needs you**: nhóm **Waiting for setup** khi còn việc setup, nhóm **Pull request needs you** khi PR không tự đi tiếp được (repo ngoài phạm vi worker, worker tắt hoặc ở chế độ *shadow*, CI, review hay conflict đang chặn mà không có task sửa). PR mà agent còn lo thì ở **Waiting for merge**. Làm xong setup, bấm **Confirm setup is done** trên thẻ, hoặc kéo thẻ sang **Finished**, hoặc xác nhận ở tab **PRs**: Agent Fleet tick đúng các ô đó trên GitHub và ghi lại ai xác nhận, lúc nào. PR được merge ở lượt kiểm tra sau nếu CI, review và conflict đều ổn. Tick thẳng trên GitHub cũng được.
+
+Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần; bấm vào thông báo để mở đúng task.
 
 Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.
 

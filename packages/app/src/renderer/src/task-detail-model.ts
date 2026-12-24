@@ -1,6 +1,6 @@
 import type { CriterionResult, CriterionSection, ProofCheck, Task } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, describeClosure, labelLineOf, quotedLinesOf, splitCriterion, writtenSummaryOf } from "@agent-fleet/shared";
-import { groupKeyOf, type BoardContext, type GroupKey } from "./board-groups";
+import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { FAILURE_KIND_LABELS, summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
 import { statusLineOf } from "./task-status-line";
@@ -46,7 +46,16 @@ function stopActionOf(task: Task): string {
   return task.needsPerson || summarizeFailure(task)?.needed || task.failureSummary || DEFAULT_STOP_ACTION;
 }
 
+const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request", "waiting-merge"]);
+
+export function pullRequestActionOf(task: Task, board: BoardContext): string | null {
+  if (!PULL_REQUEST_GROUPS.has(groupKeyOf(task, board))) return null;
+  return pullRequestsOf(task, board)[0]?.standing.action ?? null;
+}
+
 export function personActionOf(task: Task, board: BoardContext): string | null {
+  const pullRequestAction = pullRequestActionOf(task, board);
+  if (pullRequestAction && isNeedsYouGroup(groupKeyOf(task, board))) return pullRequestAction;
   if (ENDED_STAGES.has(task.stage)) return null;
   const group = groupKeyOf(task, board);
   if (task.stage === "failed") return group === "decide" ? stopActionOf(task) : null;
@@ -79,7 +88,7 @@ export function endReasonOf(task: Task, board: BoardContext): string | null {
 
 export function currentActivityOf(task: Task, board: BoardContext, waitsFor: readonly string[]): string | null {
   if (ENDED_STAGES.has(task.stage) || task.stage === "failed" || personActionOf(task, board) !== null) return null;
-  return statusLineOf({ ...task, reviewSummary: null }, { group: groupKeyOf(task, board), waitsFor });
+  return statusLineOf({ ...task, reviewSummary: null }, { group: groupKeyOf(task, board), waitsFor, pullRequestAction: pullRequestActionOf(task, board) });
 }
 
 const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting-approval", "developing", "reviewing"]);

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
@@ -17,6 +17,7 @@ import { deleteRunWorktree } from "../../packages/daemon/src/worktree-cleanup.ts
 import { computeWorktreeDiff } from "../../packages/daemon/src/worktree-diff.ts";
 import { prepareRunWorktree } from "../../packages/daemon/src/worktree-prep.ts";
 import { DEFAULT_ANTI_STUCK, mergePersonTodos } from "../../packages/shared/src/index.ts";
+import { deleteTemporaryFolder } from "../lib/temporary-folder.mjs";
 import { AFTER_MERGE_LOGIN, bodyWithBoxes, changePullRequest, createFakeRepository, FAILING_CI, FAKE_GH, ghCallsOf, NOTE, openPullRequest, PENDING_CI, pullRequestIn, readLedger, SETUP_AFTER_WORDING, SETUP_KEY, urlOf, type Check, type FakeRepository } from "./setup-gate-samples.ts";
 
 registerHooks({
@@ -464,6 +465,6 @@ export async function checkDaemon(check: Check): Promise<void> {
     const tools = await listMcpTools();
     check("14. no MCP tool confirms setup", tools.length > 0 && !tools.some((tool) => /confirm|setup/i.test(tool)), tools.join(", "));
   } finally {
-    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    await deleteTemporaryFolder(work);
   }
 }

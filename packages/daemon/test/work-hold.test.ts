@@ -19,7 +19,9 @@ interface StartedRun {
   succeed(): void;
 }
 
-async function createFleet(overrides: Partial<OrchestratorDependencies> = {}) {
+type FleetOverrides = Partial<Omit<OrchestratorDependencies, "landingGit">> & { landingGit?: Partial<OrchestratorDependencies["landingGit"]> };
+
+async function createFleet({ landingGit = {}, ...overrides }: FleetOverrides = {}) {
   const started: StartedRun[] = [];
   const saved: DaemonState[] = [];
   const notifications: DaemonNotification[] = [];
@@ -98,6 +100,11 @@ async function createFleet(overrides: Partial<OrchestratorDependencies> = {}) {
       ensureRemoteBranch: async () => undefined,
       mergeIntoBranch: async () => undefined,
       mergeForResolution: async () => [],
+      mergeOntoNewBase: async () => ({ conflicted: [], previous: null }),
+      abortMerge: async () => undefined,
+      setPullRequestBase: async () => undefined,
+      mergeCommitOf: async () => null,
+      ...landingGit,
     },
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: null, maxBudgetUsd: null, model: null },
     maxConcurrentRuns: 2,
@@ -233,6 +240,55 @@ describe("holding new work for an app update", () => {
     started[1]?.succeed();
     await settle();
     expect(orchestrator.getUpdateReadiness().isIdle).toBe(true);
+  });
+
+  it("leaves a stacked pull request alone when the hold begins during a check, and follows it after release", async () => {
+    const earlierUrl = "https://example.invalid/pr/1";
+    const laterUrl = "https://example.invalid/pr/2";
+    const first = await createFleet();
+    first.orchestrator.holdNewWork(true);
+    const { id: laterTaskId } = await createTask(first.orchestrator);
+    const state = structuredClone(first.saved.at(-1));
+    if (!state) throw new Error("Nothing was saved");
+    state.tasks = state.tasks.map((task) => ({
+      ...task,
+      stage: "done",
+      stack: { taskId: "earlier", prUrl: earlierUrl, branch: "feat/earlier", head: "abc", closedAt: null },
+      landings: [{ projectId: "p1", branch: "feat/later", prUrl: laterUrl, autoMerge: false, state: "open", note: null }],
+    }));
+    const readUrls: string[] = [];
+    let finishFirstRead: () => void = () => undefined;
+    const firstRead = new Promise<void>((resolve) => {
+      finishFirstRead = resolve;
+    });
+    const pushBranch = vi.fn(async () => undefined);
+    const setPullRequestBase = vi.fn(async () => undefined);
+    const { orchestrator } = await createFleet({
+      store: { load: async () => state, save: async () => undefined },
+      landingGit: {
+        pullRequestState: async (_repoPath, url) => {
+          readUrls.push(url);
+          if (url === laterUrl) await firstRead;
+          return url === earlierUrl ? "CLOSED" : "OPEN";
+        },
+        pushBranch,
+        setPullRequestBase,
+      },
+    });
+    orchestrator.pumpTasks();
+    await vi.waitFor(() => expect(readUrls).toContain(laterUrl));
+
+    orchestrator.holdNewWork(true);
+    finishFirstRead();
+    await vi.waitFor(() => expect(orchestrator.getUpdateReadiness().isIdle).toBe(true));
+    expect(readUrls).not.toContain(earlierUrl);
+    expect(orchestrator.listTasks().find((task) => task.id === laterTaskId)?.stage).toBe("done");
+    expect(pushBranch).not.toHaveBeenCalled();
+    expect(setPullRequestBase).not.toHaveBeenCalled();
+
+    orchestrator.holdNewWork(false);
+    await vi.waitFor(() => expect(orchestrator.listTasks().find((task) => task.id === laterTaskId)?.stage).toBe("failed"));
+    expect(readUrls).toContain(earlierUrl);
   });
 
   it("saves nothing about the hold", async () => {

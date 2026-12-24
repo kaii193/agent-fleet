@@ -31,6 +31,7 @@ A Windows notification appears only when a person has something to do, once per 
 
 - After the merge with the app update and "Rescue gave up": a click also hides the update dialog, which does not cancel a running update. A task in "Rescue gave up" is announced for itself, like one in "Decide or approve", even when its pull request was announced before.
 - While GitHub works out mergeability, a task stays remembered only in `landing` and `done`. A reopened task that asks a question is a new need and is announced.
+- After the merge with `88df0ed` (dependent tasks): the "New task" form keeps both the set-aside state and the new "Run after" list. The new line "After ... is finished" showed a file path from the other task's title on the task detail page, so it hides file names there like the rest of the page. `task-detail-check.mjs` expects the new wording.
 
 ## How to verify
 
@@ -41,6 +42,7 @@ node scripts/e2e/setup-gate-check.ts
 node scripts/e2e/theme-check.mjs
 node scripts/e2e/update-check.mjs
 node scripts/e2e/rescue-gave-up-check.ts
+node scripts/e2e/dependency-wait-screens.ts
 pnpm exec vitest run packages/app
 ```
 
@@ -55,10 +57,11 @@ They start isolated daemons and apps, and call no model.
 31/31 checks passed          theme-check.mjs
 39/39 checks passed          update-check.mjs
 37/37 checks passed          rescue-gave-up-check.ts
-Tests  195 passed (195)      packages/app
+2/2 checks passed            dependency-wait-screens.ts
+Tests  198 passed (198)      packages/app
 ```
 
-All lines are from the merged code. Before a click hid the update dialog, `notification-check.mjs` failed on three lines (53/56), and the two new tests in `attention.test.ts` failed before the rules changed. Before the forms kept their repository, `notification-check.mjs` failed on two lines (51/53). Before notification clicks cleared open dialogs, `notification-check.mjs` failed on 15 lines (30/45).
+All lines are from the merged code. Before the waiting line hid file names, `task-detail-check.mjs` failed on one line (88/89). Before a click hid the update dialog, `notification-check.mjs` failed on three lines (53/56), and the two new tests in `attention.test.ts` failed before the rules changed. Before the forms kept their repository, `notification-check.mjs` failed on two lines (51/53). Before notification clicks cleared open dialogs, `notification-check.mjs` failed on 15 lines (30/45).
 
 With the old "Agent decided for" block put back for one run, `notification-check.mjs` failed on that line only (22/23).
 

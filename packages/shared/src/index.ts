@@ -37,6 +37,8 @@ export type {
   TaskBudget,
   TaskQuestion,
   TaskSpent,
+  TaskStack,
+  TaskDependencyWait,
   TaskClosure,
   TaskClosureReference,
   TaskDecision,
@@ -97,5 +99,5 @@ export { acceptanceProofOf, criteriaOf, criterionKey, criterionProofsOf, criteri
 export { firstSentences, HIDDEN_FILE_TEXT, labelLineOf, namesFile, quotedLinesOf, withoutFileNames, withShortFileNames, writtenSummaryOf, type LabelLine } from "./task-summary.ts";
 export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents } from "./task-closure.ts";
 export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
-export { setupTodosOf, standingOf, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
+export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";

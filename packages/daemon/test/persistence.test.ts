@@ -71,6 +71,14 @@ describe("StateStore", () => {
     expect(await new StateStore(filePath).load()).toEqual(SAMPLE_STATE);
   });
 
+  it("loads a task written before tasks could build on an open pull request, without waiting for a merge", async () => {
+    const { filePath } = await writeState([savedTask("old", { stage: "backlog", dependsOn: ["earlier"], fixesPullRequest: FIXED_PULL_REQUEST })]);
+
+    const [task] = (await new StateStore(filePath).load()).tasks;
+
+    expect(task).toMatchObject({ dependsOn: ["earlier"], waitForMerge: false, stack: null, dependencyWait: null, fixesPullRequest: FIXED_PULL_REQUEST });
+  });
+
   it("loads an open landing written before Agent Fleet read pull request descriptions, and keeps saved confirmations", async () => {
     const landing = { projectId: "p1", branch: "feat/seven", prUrl: "https://example.invalid/pull/7", autoMerge: false, state: "open", note: null };
     const { filePath } = await writeState([savedTask("old", { stage: "done", landings: [landing] })]);

@@ -3,8 +3,8 @@ import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { withoutFileNames } from "@agent-fleet/shared";
 import { pullRequestsOf, type BoardContext } from "../board-groups";
 import type { SetupTarget } from "../board-pull-requests";
-import { currentActivityOf, endReasonOf, personActionOf, summaryTextOf } from "../task-detail-model";
-import { shortNameOf, unfinishedDependenciesOf } from "../task-status-line";
+import { currentActivityOf, endReasonOf, personActionOf, shortNameWithoutFiles, summaryTextOf } from "../task-detail-model";
+import { unfinishedDependenciesOf } from "../task-status-line";
 import { CriteriaList } from "./task-detail/CriteriaList";
 import { DetailSection } from "./task-detail/DetailSection";
 import { FeatureLinks } from "./task-detail/FeatureLinks";
@@ -59,7 +59,7 @@ export function TaskDetail(props: TaskDetailProps) {
   const [wasOpenedWithoutSummary] = useState(() => task.description.trim() !== "" && summaryTextOf(task) === null);
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
   const taskRuns = runs.filter((run) => run.taskId === task.id).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-  const waitsFor = unfinishedDependenciesOf(task, board.tasksById).map((dependency) => shortNameOf(withoutFileNames(dependency.title)));
+  const waitsFor = unfinishedDependenciesOf(task, board.tasksById).map((dependency) => shortNameWithoutFiles(dependency.title));
   const personAction = personActionOf(task, board);
 
   useEffect(() => {

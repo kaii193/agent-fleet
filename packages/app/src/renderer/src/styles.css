@@ -1882,6 +1882,33 @@ button.skill-option:hover {
   width: 120px;
 }
 
+.earlier-tasks {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.earlier-tasks legend {
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.earlier-tasks p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.earlier-task-list {
+  display: grid;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
 .activity-panel {
   background: var(--panel);
   border: 1px solid var(--line);

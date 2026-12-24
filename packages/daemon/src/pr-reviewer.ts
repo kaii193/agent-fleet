@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PullRequestChecks, type PullRequestDecision, type PullRequestReview, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
+import { openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, waitsForEarlierText, type PullRequestChecks, type PullRequestDecision, type PullRequestReview, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { FixProblem, FixTaskContext, WrittenFixTask } from "./fix-task-writer.ts";
 import { describeTestAccounts, readReviewVerdict } from "./task-coordinator.ts";
@@ -63,6 +63,7 @@ export interface FixTaskSpec {
   description: string;
   goal: string | null;
   mergeBase: string | null;
+  previousHead?: string | null;
 }
 
 export interface PullRequestSource {
@@ -95,6 +96,7 @@ export interface PullRequestReviewerHost {
   // Whether the task that opened this pull request is proven: the verifier reproduced every
   // completion criterion itself; null when no Agent Fleet task opened it.
   verificationOfPullRequest(url: string): boolean | null;
+  waitsForPullRequest(url: string): string | null;
   createFixTask(spec: FixTaskSpec): Promise<Task>;
   writeFixTask(context: FixTaskContext): Promise<WrittenFixTask | null>;
   developerCommandsOf(projectId: string): string[];
@@ -292,6 +294,11 @@ export function requireVerification(decided: { decision: PullRequestDecision; re
     decision: "needs-human",
     reasons: ["The task behind this pull request has no completion criteria proven with evidence, so it is not merged by itself. A person reviews and merges it.", ...decided.reasons.slice(1)],
   };
+}
+
+export function holdForEarlier(decided: { decision: PullRequestDecision; reasons: string[] }, earlierUrl: string | null): { decision: PullRequestDecision; reasons: string[] } {
+  if (decided.decision !== "would-merge" || !earlierUrl) return decided;
+  return { decision: "waiting", reasons: [waitsForEarlierText(earlierUrl)] };
 }
 
 export class PullRequestReviewer {
@@ -519,7 +526,7 @@ export class PullRequestReviewer {
   private put(facts: Facts): void {
     const previous = this.reviews.get(facts.id);
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
-    this.reviews.set(facts.id, { ...facts, mergedAt: null, ...requireVerification(decide(facts), this.host.verificationOfPullRequest(facts.url)) });
+    this.reviews.set(facts.id, { ...facts, mergedAt: null, ...requireVerification(holdForEarlier(decide(facts), this.host.waitsForPullRequest(facts.url)), this.host.verificationOfPullRequest(facts.url)) });
   }
 
   private async postStatuses(): Promise<void> {
@@ -645,6 +652,10 @@ export class PullRequestReviewer {
   private async mergeReady(): Promise<void> {
     for (const review of [...this.reviews.values()].filter((candidate) => candidate.decision === "would-merge")) {
       if (this.host.fixTasksOf(review.url).some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
+      if (this.host.waitsForPullRequest(review.url)) {
+        this.patch(review, {});
+        continue;
+      }
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
       if (!repository) continue;
       try {

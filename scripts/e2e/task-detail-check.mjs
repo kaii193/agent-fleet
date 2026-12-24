@@ -136,7 +136,7 @@ async function checkFileNamesInTitles({ page }) {
   await openTask(page, "part-names-file");
   const part = await shownTextOf(page);
   const activity = await blockText(page, "task-activity");
-  check("2 the feature link and the task it waits for name no file", fileNamesIn(part).length === 0 && !part.includes("src/") && activity === "After Fix rounding in (tệp) so ref…" && (await blockText(page, "task-parent")).includes(hiddenTitle), `${activity} | ${await blockText(page, "task-parent")}`);
+  check("2 the feature link and the task it waits for name no file", fileNamesIn(part).length === 0 && !part.includes("src/") && activity === "After Fix rounding in (tệp) so ref… is finished" && (await blockText(page, "task-parent")).includes(hiddenTitle), `${activity} | ${await blockText(page, "task-parent")}`);
   await closeTask(page);
 }
 

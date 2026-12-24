@@ -86,6 +86,20 @@ export interface TaskClosure {
   at: string;
 }
 
+export interface TaskStack {
+  taskId: string;
+  prUrl: string;
+  branch: string;
+  head: string | null;
+  closedAt: string | null;
+}
+
+export interface TaskDependencyWait {
+  finish: string[];
+  merge: string[];
+  reason: string | null;
+}
+
 export interface Task {
   id: string;
   homeProjectId: string;
@@ -101,6 +115,9 @@ export interface Task {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  waitForMerge: boolean;
+  stack: TaskStack | null;
+  dependencyWait: TaskDependencyWait | null;
   parentId: string | null;
   integrationBranch: string | null;
   diagnosisCount: number;
@@ -110,7 +127,7 @@ export interface Task {
   reviewSummary: string | null;
   passedSteps: string[];
   archivedAt: string | null;
-  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
+  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null; previousHead?: string | null } | null;
   closure?: TaskClosure | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;

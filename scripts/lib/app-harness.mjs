@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { isDaemonListening, requestDaemon } from "./daemon-client.mjs";
+import { deleteTemporaryFolder } from "./temporary-folder.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 export const APP_DIR = join(ROOT, "packages", "app");
@@ -322,6 +323,6 @@ export async function withIsolatedApp({ name, projects, createState, environment
     relay?.stop();
     await stopDaemon();
     await sleep(500);
-    deleteFolder(work);
+    await deleteTemporaryFolder(work);
   }
 }

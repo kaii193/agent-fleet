@@ -26,6 +26,24 @@ const fail = (message) => {
   process.exit(1);
 };
 
+function commitOf(ref) {
+  try {
+    return git(origin, "rev-parse", "-q", "--verify", ref);
+  } catch {
+    return null;
+  }
+}
+
+function changedFilesOf(pr) {
+  if (!commitOf(`refs/heads/${pr.base}`) || !commitOf(`refs/heads/${pr.head}`)) return [];
+  return git(origin, "diff", "--name-only", `refs/heads/${pr.base}...refs/heads/${pr.head}`).split("\n").filter(Boolean);
+}
+
+function filesOf(pr) {
+  const files = changedFilesOf(pr);
+  return (files.length > 0 ? files : ["src/feature.ts"]).map((path) => ({ path }));
+}
+
 function listEntryOf(pr) {
   const headRefOid = headOf(pr);
   git(origin, "update-ref", `refs/pull/${pr.number}/head`, headRefOid);
@@ -41,13 +59,21 @@ function listEntryOf(pr) {
     labels: [],
     mergeable: pr.mergeable ?? "MERGEABLE",
     statusCheckRollup: pr.checks ?? [],
-    files: [{ path: "src/feature.ts" }],
+    files: filesOf(pr),
   };
 }
 
 function answerFieldsOf(pr, fields) {
-  const known = { body: pr.body, state: pr.state, isDraft: pr.draft === true, mergeable: pr.mergeable ?? "MERGEABLE", statusCheckRollup: pr.checks ?? [] };
+  const known = { body: pr.body, state: pr.state, isDraft: pr.draft === true, mergeable: pr.mergeable ?? "MERGEABLE", statusCheckRollup: pr.checks ?? [], mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, baseRefName: pr.base };
   return Object.fromEntries(fields.split(",").map((field) => [field, known[field]]));
+}
+
+function changeField(pr, assignment) {
+  const [field, value] = [assignment.slice(0, assignment.indexOf("=")), assignment.slice(assignment.indexOf("=") + 1)];
+  if (field !== "base") fail(`fake gh does not change ${field}`);
+  if (!commitOf(`refs/heads/${value}`)) fail(`gh: Validation Failed: base ${value} does not exist (HTTP 422)`);
+  if (pr.state !== "OPEN") fail("gh: Cannot change the base branch of a closed pull request (HTTP 422)");
+  pr.base = value;
 }
 
 function callApi() {
@@ -57,9 +83,10 @@ function callApi() {
   if (method === "PATCH" && pullNumber) {
     const pr = findPullRequest(pullNumber);
     if (pr.refuseWrite) fail("gh: Resource not accessible by personal access token (HTTP 403)");
-    pr.body = JSON.parse(readFileSync(option("--input"), "utf8")).body;
+    if (args.includes("--input")) pr.body = JSON.parse(readFileSync(option("--input"), "utf8")).body;
+    else changeField(pr, option("-f"));
     save();
-    console.log(JSON.stringify({ number: pr.number, body: pr.body }));
+    console.log(JSON.stringify({ number: pr.number, body: pr.body, base: { ref: pr.base }, state: pr.state }));
     return;
   }
   const comments = readComments();
@@ -92,6 +119,7 @@ function mergeIntoBase(pr) {
     git(clone, "merge", "-q", "--squash", "FETCH_HEAD");
     git(clone, "-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "commit", "-q", "--allow-empty", "-m", pr.title);
     git(clone, "push", "-q", "origin", pr.base);
+    pr.mergeCommit = git(clone, "rev-parse", "HEAD");
   } finally {
     rmSync(clone, { recursive: true, force: true });
   }

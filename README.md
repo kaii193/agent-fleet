@@ -275,6 +275,8 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 
 Task đã xong mà PR còn chờ bạn thì vẫn nằm ở **Needs you**: nhóm **Waiting for setup** khi còn việc setup, nhóm **Pull request needs you** khi PR không tự đi tiếp được (repo ngoài phạm vi worker, worker tắt hoặc ở chế độ *shadow*, CI, review hay conflict đang chặn mà không có task sửa). PR mà agent còn lo thì ở **Waiting for merge**. Làm xong setup, bấm **Confirm setup is done** trên thẻ, hoặc kéo thẻ sang **Finished**, hoặc xác nhận ở tab **PRs**: Agent Fleet tick đúng các ô đó trên GitHub và ghi lại ai xác nhận, lúc nào. PR được merge ở lượt kiểm tra sau nếu CI, review và conflict đều ổn. Tick thẳng trên GitHub cũng được.
 
+Task mà Task Rescue Worker không cứu tiếp (đã cứu 3 lần mà không có code để mở PR, worker để nguyên, hoặc worker lỗi 3 lần) nằm ở nhóm **Rescue gave up** của **Needs you**. Thẻ ghi lý do gốc và việc cần quyết, trang chi tiết ghi từng lần đã cứu. Trả lời hoặc bấm **Resume** thì task chạy tiếp; sửa task thì worker xem lại từ đầu. Task còn chờ cứu hoặc chờ tự chạy lại nằm ở **Agents working**.
+
 Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần; bấm vào thông báo để mở đúng task.
 
 Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.

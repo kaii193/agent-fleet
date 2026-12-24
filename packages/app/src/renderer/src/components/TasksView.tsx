@@ -31,7 +31,7 @@ const DROP_TARGETS: Partial<Record<TaskStage, DropTarget>> = {
   backlog: { group: "on-hold", move: "hold" },
 };
 const SETUP_DROP_TARGET: DropTarget = { move: "confirm-setup", column: "finished" };
-const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "setup", "pull-request", "waiting-merge"]);
+const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "waiting-merge"]);
 const PRIORITIES_SHOWN: ReadonlySet<TaskPriority> = new Set(["P0", "P1"]);
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
@@ -114,6 +114,11 @@ function TaskCard({ task, group, repositoryName, pullRequestAction, setupTargets
         )}
         <strong>{task.title}</strong>
       </span>
+      {task.rescueGaveUp && (
+        <span className="task-card-cause" data-testid="task-root-cause">
+          <strong>Root cause:</strong> {task.rescueGaveUp.rootCause}
+        </span>
+      )}
       <span className={needsPerson ? "task-card-note attention" : "task-card-note clamp-2"} data-testid="task-status-line" title={needsPerson ? undefined : statusLine}>
         {statusLine}
       </span>

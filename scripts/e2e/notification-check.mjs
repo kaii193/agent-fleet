@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildAppWhenOutdated, sleep, waitUntil, withIsolatedApp } from "../lib/app-harness.mjs";
+import { startReleaseServer } from "../lib/update-fixture.mjs";
 import { DONE_ELSEWHERE_LABEL } from "../../packages/app/src/renderer/src/task-menu.ts";
 import { makeTask } from "../../packages/app/src/renderer/src/sample-task.ts";
 import { bodyWithBoxes, changePullRequest, createFakeRepository, FAKE_GH, openPullRequest, PASSING_CI, PENDING_CI, pullRequestIn, SETUP_KEY, urlOf } from "./setup-gate-samples.ts";
@@ -15,6 +16,7 @@ const NARROW_WIDTH = 1100;
 const QUIET_MS = 12_000;
 const ANNOUNCE_TIMEOUT_MS = 15_000;
 const ESCAPE = 27;
+const OFFERED_VERSION = "99.0.1";
 const FILTER_KEY = "agent-fleet.filter";
 const FILLER_NUMBERS = Array.from({ length: 24 }, (_unused, index) => 101 + index);
 const STANDALONE = { number: 20, title: "Cập nhật trang thanh toán" };
@@ -309,6 +311,7 @@ const COVERS = [
   { name: "the done-elsewhere form", testId: "done-elsewhere-form", open: (page) => chooseInMenu(page, MENU_TASK_ID, DONE_ELSEWHERE_LABEL) },
   { name: "a question to confirm", testId: "confirm-dialog", open: (page) => chooseInMenu(page, MENU_TASK_ID, "Delete task") },
   { name: "a task menu", testId: "context-menu", open: (page) => openMenuOf(page, MENU_TASK_ID) },
+  { name: "the update dialog", testId: "update-dialog", open: (page) => page.click("update-button") },
 ];
 
 const readCovering = (page, targetSelector) =>
@@ -467,8 +470,11 @@ async function checkCriterion(page) {
 }
 
 await buildAppWhenOutdated();
-await withIsolatedApp({ name: "notifications", projects: PROJECTS, createState, environment: { AGENT_FLEET_GH: FAKE_GH }, shotsDir: SHOTS, changeTask, viewport: VIEWPORT }, async (session) => {
+const releases = await startReleaseServer();
+releases.state.releases = [releases.releaseOf(OFFERED_VERSION)];
+await withIsolatedApp({ name: "notifications", projects: PROJECTS, createState, environment: { AGENT_FLEET_GH: FAKE_GH, AGENT_FLEET_UPDATE_TEST_API: releases.releasesUrl }, shotsDir: SHOTS, changeTask, viewport: VIEWPORT }, async (session) => {
   await waitUntil("the header count", () => session.page.exists("needs-you-count"));
+  await waitUntil("the update button", () => session.page.exists("update-button"));
   await recordNotifications(session.page, session.reloadPage);
   const driver = createDriver(session);
   await checkTaskNotification(driver);
@@ -479,6 +485,7 @@ await withIsolatedApp({ name: "notifications", projects: PROJECTS, createState, 
   await checkGroup(driver);
   await checkCriterion(await checkSwitch(driver));
 });
+await releases.stop();
 const failed = results.filter((passed) => !passed).length;
 console.log(`${results.length - failed}/${results.length} checks passed; screenshots in ${SHOTS}`);
 process.exit(failed > 0 ? 1 : 0);

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { announcementsOf, attentionItemsOf, planAnnouncements, settlingKeysOf, type AttentionItem } from "./attention";
 import { groupKeyOf, type BoardContext, type GroupKey } from "./board-groups";
 import { collectPullRequestData, openPullRequestsOf, setupTargetsOf } from "./board-pull-requests";
-import { makeLanding, makeTask, SAMPLE_NOW } from "./sample-task";
+import { makeLanding, makeRescueGiveUp, makeTask, SAMPLE_NOW } from "./sample-task";
 
 const URL = "https://example.invalid/pull/1";
 const SETUP = "[before-merge] Thêm khoá vào server";
@@ -186,6 +186,34 @@ describe("planAnnouncements", () => {
     expect(first.toAnnounce).toHaveLength(1);
     expect(during.toAnnounce).toEqual([]);
     expect(after.toAnnounce).toEqual([]);
+  });
+
+  it("announces a reopened task that asks a question while GitHub works out mergeability", () => {
+    const { task, board } = doneTaskIn({ review: makeReview({ decision: "needs-human", reasons: ["A criterion is not proven"] }) });
+    const first = planAnnouncements(attentionItemsOf([task], board), []);
+    const planWhileRecomputing = (reopened: Task, announced: readonly string[]) => {
+      const recomputing = boardOf([reopened], { review: makeReview({ mergeable: "UNKNOWN", decision: "waiting" }) });
+      return planAnnouncements(attentionItemsOf([reopened], recomputing), announced, settlingKeysOf([reopened], recomputing));
+    };
+
+    const developing = planWhileRecomputing({ ...task, stage: "developing" }, first.announcedKeys);
+    const asking = planWhileRecomputing({ ...task, stage: "needs-input" }, developing.announcedKeys);
+
+    expect(first.toAnnounce).toHaveLength(1);
+    expect(developing).toEqual({ toAnnounce: [], announcedKeys: [`pull-request:${URL}`] });
+    expect(asking.toAnnounce.map(({ key }) => key)).toEqual(["task:done"]);
+  });
+
+  it("announces a task the rescue worker gave up on, though its pull request was announced before", () => {
+    const situation = { review: makeReview({ manualChecks: [SETUP] }) };
+    const { task } = doneTaskIn(situation);
+    const stopped: Task = { ...task, stage: "failed", rescueGaveUp: makeRescueGiveUp() };
+    const board = boardOf([stopped], situation);
+
+    const { toAnnounce } = planAnnouncements(attentionItemsOf([stopped], board), [`pull-request:${URL}`]);
+
+    expect(groupKeyOf(stopped, board)).toBe("rescue-gave-up");
+    expect(toAnnounce.map(({ key }) => key)).toEqual(["task:done"]);
   });
 
   it("reads a list saved before pull requests had their own keys", () => {

@@ -11,6 +11,7 @@ import { FeatureLinks } from "./task-detail/FeatureLinks";
 import { FullBrief } from "./task-detail/FullBrief";
 import { NeedsYou } from "./task-detail/NeedsYou";
 import { OpenQuestions } from "./task-detail/OpenQuestions";
+import { RescueRecord } from "./task-detail/RescueRecord";
 import { TaskActions } from "./task-detail/TaskActions";
 import { TaskHeader } from "./task-detail/TaskHeader";
 import { TaskProgress } from "./task-detail/TaskProgress";
@@ -97,6 +98,7 @@ export function TaskDetail(props: TaskDetailProps) {
         <div className="task-modal-body">
           <TaskSummary task={task} />
           {personAction !== null && <NeedsYou action={personAction} pullRequests={pullRequestsOf(task, board).filter(({ standing }) => standing.kind !== "waiting")} onConfirmSetup={onConfirmSetup} {...stageControls} />}
+          <RescueRecord task={task} />
           <TaskProgress task={task} activity={currentActivityOf(task, board, waitsFor)} projectName={projectName} />
           <CriteriaList task={task} review={documents?.review?.content ?? null} images={documents?.images ?? {}} />
           <FullBrief description={task.description} />

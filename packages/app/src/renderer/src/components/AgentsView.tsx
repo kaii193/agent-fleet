@@ -4,6 +4,9 @@ interface AgentsViewProps {
   daemonInfo: DaemonInfo | null;
   onSetMaxConcurrentRuns: (count: number) => void;
   onRestartDaemon: () => void;
+  currentVersion: string | null;
+  isCheckingForUpdates: boolean;
+  onCheckForUpdates: () => void;
 }
 
 const MIN_AGENTS = 1;
@@ -18,11 +21,16 @@ export function AgentsView(props: AgentsViewProps) {
       <section className="agent-setup" data-testid="agent-setup">
         <div className="agent-setup-head">
           <h2>Agent setup</h2>
+          <button type="button" className="ghost check-for-updates" data-testid="check-for-updates" disabled={props.isCheckingForUpdates} onClick={props.onCheckForUpdates}>
+            {props.isCheckingForUpdates ? "Checking…" : "Check for updates"}
+          </button>
           <button type="button" className="ghost" data-testid="restart-daemon" title="Agent đang chạy sẽ dừng, rồi task chạy tiếp từ đúng bước khi daemon lên lại" onClick={props.onRestartDaemon}>
             ↻ Khởi động lại daemon
           </button>
         </div>
         <dl>
+          <dt>App version</dt>
+          <dd data-testid="app-version">{props.currentVersion ?? "—"}</dd>
           <dt>Model</dt>
           <dd className="mono">{agent?.model ?? "your Claude Code default"}</dd>
           <dt>Tools</dt>

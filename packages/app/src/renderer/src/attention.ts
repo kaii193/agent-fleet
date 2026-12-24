@@ -1,5 +1,5 @@
-import type { PullRequestReview, Task } from "@agent-fleet/shared";
-import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext } from "./board-groups";
+import type { PullRequestReview, Task, TaskStage } from "@agent-fleet/shared";
+import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { describePullRequest, type OpenPullRequest } from "./board-pull-requests";
 import { personActionOf } from "./task-detail-model";
 import { statusLineOf } from "./task-status-line";
@@ -28,6 +28,8 @@ export const GROUP_WINDOW_MS = 10_000;
 export const GROUP_FROM = 3;
 const TITLES_IN_SUMMARY = 3;
 const ANNOUNCED_KEY = "agent-fleet.announced";
+const GROUPS_CAUSED_BY_THE_TASK: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up"]);
+const STAGES_WAITING_ON_PULL_REQUEST: ReadonlySet<TaskStage> = new Set(["landing", "done"]);
 
 const taskKeyOf = (taskId: string): string => `task:${taskId}`;
 const pullRequestKeyOf = (url: string): string => `pull-request:${url}`;
@@ -50,7 +52,7 @@ function attentionCausesOf(pullRequests: readonly OpenPullRequest[], board: Boar
 function attentionOfTask(task: Task, board: BoardContext): AttentionItem[] {
   const group = groupKeyOf(task, board);
   if (!isNeedsYouGroup(group)) return [];
-  const causes = attentionCausesOf(group === "decide" ? [] : pullRequestsOf(task, board), board);
+  const causes = attentionCausesOf(GROUPS_CAUSED_BY_THE_TASK.has(group) ? [] : pullRequestsOf(task, board), board);
   return [{ key: taskKeyOf(task.id), taskId: task.id, title: task.title, action: personActionOf(task, board) ?? statusLineOf(task, { group, waitsFor: [] }), ...causes }];
 }
 
@@ -72,7 +74,8 @@ function isRecomputingMergeability(review: PullRequestReview): boolean {
 }
 
 export function settlingKeysOf(tasks: readonly Task[], board: BoardContext): string[] {
-  const recomputing = [...(board.pullRequests?.reviewsByUrl.values() ?? [])].filter(isRecomputingMergeability).flatMap(({ url }) => [pullRequestKeyOf(url), ...tasks.filter((task) => hasPullRequest(task, url)).map((task) => taskKeyOf(task.id))]);
+  const tasksWaitingOnPullRequest = tasks.filter((task) => STAGES_WAITING_ON_PULL_REQUEST.has(task.stage));
+  const recomputing = [...(board.pullRequests?.reviewsByUrl.values() ?? [])].filter(isRecomputingMergeability).flatMap(({ url }) => [pullRequestKeyOf(url), ...tasksWaitingOnPullRequest.filter((task) => hasPullRequest(task, url)).map((task) => taskKeyOf(task.id))]);
   const landing = tasks.filter((task) => task.stage === "landing").flatMap((task) => task.landings.flatMap(({ prUrl }) => (prUrl ? [pullRequestKeyOf(prUrl)] : [])));
   return [...new Set([...recomputing, ...landing])];
 }

@@ -199,7 +199,29 @@ Cần Node 24+ trên PATH (daemon và MCP server chạy bằng `node`), Claude C
    ```
    Gỡ: `scripts\unregister-autostart.ps1`.
 
-**Đóng gói bản mới:** tăng `version` trong `packages/app/package.json`, chạy `pnpm dist`; file cài nằm ở `packages/app/dist/`.
+### Cập nhật app
+
+App tự kiểm tra bản mới trên GitHub lúc mở và 4 giờ một lần. Khi có bản mới, đầu trang hiện nút **Update <phiên bản>**; bấm vào để xem nội dung thay đổi rồi bấm **Update**. Muốn kiểm tra ngay: tab **Agents → Check for updates**. App không tự cài khi bạn chưa bấm.
+
+App tải bộ cài, so kích thước và mã sha256 với GitHub, dừng daemon, sao lưu `state.json`, cài im lặng rồi tự mở lại. Nếu đang có agent chạy, bạn chọn:
+
+- **Update when idle (khuyên dùng):** chờ các bước đang chạy xong rồi mới cài. Trong lúc chờ, task trong hàng đợi không bắt đầu; bấm **Cancel update** thì hàng đợi chạy lại.
+- **Update now:** cài ngay. Bước đang dở chạy lại từ đầu sau khi app mở lại.
+
+**Quay về bản cũ:** thoát app bằng **Thoát và dừng daemon** ở khay, rồi chạy bộ cài của bản cũ từ trang Releases. Nếu bản cũ không đọc được dữ liệu, chép bản `state.json.before-update-…bak` mới nhất đè lên `state.json` trước khi mở app.
+
+App chạy từ source chỉ báo có bản mới; cập nhật bằng `git pull`. Bộ cài chưa ký số: app kiểm được file đúng là file trên GitHub, nhưng không chống được trường hợp tài khoản GitHub bị chiếm.
+
+### Phát hành bản mới
+
+Ở nhánh `master` mới nhất, không có thay đổi chưa commit:
+
+```
+node scripts/release.mjs             # chỉ in kế hoạch, không đổi gì
+node scripts/release.mjs --publish   # làm thật
+```
+
+Mặc định tăng số cuối của phiên bản và lấy tiêu đề các commit từ bản trước làm nội dung thay đổi. Đổi bằng `--version x.y.z` và `--notes-file <file>`. **Đọc kỹ nội dung trước khi phát hành, vì repository công khai.** Script chạy các kiểm tra, đóng gói, commit và push phiên bản, tạo bản nháp trên GitHub, so mã sha256 của file đã tải lên rồi mới công khai.
 
 ### Kết nối Claude Desktop
 
@@ -275,6 +297,8 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 
 Task đã xong mà PR còn chờ bạn thì vẫn nằm ở **Needs you**: nhóm **Waiting for setup** khi còn việc setup, nhóm **Pull request needs you** khi PR không tự đi tiếp được (repo ngoài phạm vi worker, worker tắt hoặc ở chế độ *shadow*, CI, review hay conflict đang chặn mà không có task sửa). PR mà agent còn lo thì ở **Waiting for merge**. Làm xong setup, bấm **Confirm setup is done** trên thẻ, hoặc kéo thẻ sang **Finished**, hoặc xác nhận ở tab **PRs**: Agent Fleet tick đúng các ô đó trên GitHub và ghi lại ai xác nhận, lúc nào. PR được merge ở lượt kiểm tra sau nếu CI, review và conflict đều ổn. Tick thẳng trên GitHub cũng được.
 
+Task mà Task Rescue Worker không cứu tiếp (đã cứu 3 lần mà không có code để mở PR, worker để nguyên, hoặc worker lỗi 3 lần) nằm ở nhóm **Rescue gave up** của **Needs you**. Thẻ ghi lý do gốc và việc cần quyết, trang chi tiết ghi từng lần đã cứu. Trả lời hoặc bấm **Resume** thì task chạy tiếp; sửa task thì worker xem lại từ đầu. Task còn chờ cứu hoặc chờ tự chạy lại nằm ở **Agents working**.
+
 Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần, chậm nhất 10 giây sau khi nó cần bạn; từ ba việc trở lên trong khoảng đó thì gộp thành một thông báo, bấm vào để mở board; nếu bộ lọc repository, tính năng hoặc thời gian đang giấu một task được báo thì các bộ lọc đó trở về "tất cả" và không tự đổi lại. Bấm vào thông báo của một task để mở đúng task đó, của một pull request không thuộc task nào để mở tab **PRs** ở đúng dòng của nó. Nút **Notifications on/off** ở đầu trang tắt hoặc bật thông báo; tắt rồi thì số việc cần bạn vẫn hiện.
 
 Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.
@@ -302,12 +326,13 @@ Task không cần làm nữa nằm ở nhóm **No longer needed** trong cột **
 
 ## Dữ liệu và dọn dẹp
 
-Agent Fleet **không tự xoá gì**. Bạn tự dọn khi muốn.
+Agent Fleet **không tự xoá gì**, trừ bản sao lưu cập nhật cũ hơn 5 bản gần nhất. Bạn tự dọn khi muốn.
 
 | Ở đâu | Chứa gì |
 |---|---|
 | `%LOCALAPPDATA%\agent-fleet\state.json` | Danh sách task và run |
 | `…\state.json.before-not-needed-<mã>.bak` | Bản sao nguyên vẹn của `state.json`, ghi một lần trước khi các task Agent Fleet từng tự đóng được chuyển sang "không cần làm nữa" |
+| `…\state.json.before-update-<bản cũ>-to-<bản mới>-<thời điểm>.bak` | Bản sao của `state.json` trước mỗi lần cập nhật app; app giữ 5 bản gần nhất |
 | `…\runs\`, `…\run-contexts\` | Log từng bước và ngữ cảnh của mỗi lượt agent |
 | `…\tasks\<id>\` | `plan.md`, `review.md`, `proof.md`, `pr-body.md` của task |
 | `…\sweeps\` | Báo cáo quét, **chỉ ghi khi có chuyện** |
@@ -348,6 +373,7 @@ Sửa `gofind-method/agent-fleet/team.json` qua PR, hoặc trong tab **Team** c�
 
 | Hiện tượng | Nguyên nhân thường gặp | Cách xử lý |
 |---|---|---|
+| Bấm Update xong mà app không tự mở lại | Bộ cài bị chặn hoặc lỗi giữa chừng | Mở lại app từ Start Menu. Nếu app báo bản cập nhật chưa xong, chạy bộ cài ở đường dẫn trong thông báo. Dữ liệu trước khi cập nhật nằm ở `state.json.before-update-…bak` |
 | App báo `Unknown daemon method …` | Cửa sổ app cũ còn chạy với code cũ | Đóng hết cửa sổ Agent Fleet và các tiến trình `electron.exe` của nó, rồi `pnpm dev` |
 | Claude báo không kết nối được daemon | Daemon không chạy | Mở app, hoặc đăng ký autostart |
 | Tool `agent-fleet` không có trong Desktop | Desktop chưa nạp lại MCP | Settings → Desktop app → restart `agent-fleet`, hoặc mở lại Desktop |

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { firstSentences, namesFile } from "@agent-fleet/shared";
+import { executableCommand } from "./executable-command.ts";
 
 const SUMMARY_MODEL = "haiku";
 const SUMMARY_TIMEOUT_MS = 90_000;
@@ -48,14 +49,9 @@ interface SummaryRequest {
   input: string;
 }
 
-function summaryCommand(claudeExecutable: string): { file: string; prefix: string[] } {
-  if (/\.(mjs|js)$/.test(claudeExecutable)) return { file: process.execPath, prefix: [claudeExecutable] };
-  return { file: claudeExecutable, prefix: [] };
-}
-
 function askForSummary(claudeExecutable: string, { title, systemPrompt, input }: SummaryRequest): Promise<string> {
   return new Promise((resolve, reject) => {
-    const { file, prefix } = summaryCommand(claudeExecutable);
+    const { file, prefix } = executableCommand(claudeExecutable);
     const child = spawn(
       file,
       [...prefix, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--max-turns", "1", "--output-format", "text", "--system-prompt", systemPrompt],

@@ -88,6 +88,7 @@ export function statusLineOf(task: Task, { group, waitsFor, pullRequestAction = 
     case "done":
       return describeResult(task);
     case "failed":
+      if (group === "rescue-gave-up" && task.rescueGaveUp) return task.rescueGaveUp.needed;
       return group === "retrying" ? describeRetry(task) : describeStop(task);
     case "rejected":
       return task.failureReason ? `Rejected: ${task.failureReason}` : "Rejected";

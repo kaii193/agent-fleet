@@ -10,6 +10,7 @@ export type PersonWaitCode =
   | "stopped-by-person" // a person pressed Stop or closed the pull request
   | "no-draft" // out of budget or rounds stopped buying progress, and the work cannot land as a draft pull request (local landing, sub-task, pull request fix)
   | "wait-exhausted" // blocked, environment or permission, still so after every automatic retry
+  | "rescue-gave-up"
   | "rescue-off" // stopped for the Task Rescue Worker, which is off or only watching
   | "approval-after-handover" // a workflow step after the developer waits for approval
   | "unknown"; // anything else: a broken promise to look into
@@ -20,7 +21,7 @@ export interface PersonWait {
   reason: string;
 }
 
-const ALLOWED: ReadonlySet<PersonWaitCode> = new Set(["intake", "stopped-by-person", "no-draft", "wait-exhausted"]);
+const ALLOWED: ReadonlySet<PersonWaitCode> = new Set(["intake", "stopped-by-person", "no-draft", "wait-exhausted", "rescue-gave-up"]);
 const DRAFT_KINDS = new Set(["budget", "stalled", "oscillating"]);
 const WAIT_KINDS = new Set(["blocked", "environment", "permission"]);
 
@@ -41,6 +42,7 @@ export function personWaitOf(task: Task, rescuerActs: boolean): PersonWait | nul
   if (task.stage !== "failed") return null;
   if (task.isStoppedByPerson) return wait("stopped-by-person", reason);
   if (task.isRetryable) return null;
+  if (task.rescueGaveUp) return wait("rescue-gave-up", task.rescueGaveUp.rootCause);
   if (!isHandedOver(task) || task.spent.rounds === 0) return wait("intake", reason);
   if (task.stopKind && DRAFT_KINDS.has(task.stopKind) && task.needsPerson !== null) return wait("no-draft", reason);
   if (task.stopKind && WAIT_KINDS.has(task.stopKind) && task.needsPerson !== null) return wait("wait-exhausted", reason);

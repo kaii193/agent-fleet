@@ -1,4 +1,4 @@
-import type { Task, TaskClosure } from "@agent-fleet/shared";
+import type { Task, TaskClosure, TaskRescueGiveUp } from "@agent-fleet/shared";
 
 export const SAMPLE_NOW = new Date("2026-12-24T12:00:00.000Z");
 const SAMPLE_TIME = "2026-12-24T11:00:00.000Z";
@@ -84,4 +84,8 @@ export function makeClosure(overrides: Partial<TaskClosure>): TaskClosure {
 
 export function makeLanding(state: Task["landings"][number]["state"]): Task["landings"][number] {
   return { projectId: "p1", branch: "feat/sample", prUrl: "https://example.invalid/pull/1", autoMerge: false, state, note: null };
+}
+
+export function makeRescueGiveUp(overrides: Partial<TaskRescueGiveUp> = {}): TaskRescueGiveUp {
+  return { code: "left", rootCause: "Hai quy tắc trái nhau.", why: "Worker đã xem lại và để nguyên task.", needed: "Chọn một quy tắc.", rescues: 0, at: SAMPLE_TIME, ...overrides };
 }

@@ -58,6 +58,7 @@ export function personActionOf(task: Task, board: BoardContext): string | null {
   if (pullRequestAction && isNeedsYouGroup(groupKeyOf(task, board))) return pullRequestAction;
   if (ENDED_STAGES.has(task.stage)) return null;
   const group = groupKeyOf(task, board);
+  if (group === "rescue-gave-up") return statusLineOf(task, { group, waitsFor: [] });
   if (task.stage === "failed") return group === "decide" ? stopActionOf(task) : null;
   if (group === "decide" || isParkedWithQuestion(task)) return statusLineOf(task, { group, waitsFor: [] });
   return task.needsPerson;

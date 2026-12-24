@@ -285,9 +285,12 @@ async function openPage(port) {
         field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
       })()`),
     centerOf: (css) =>
-      evaluate(`(() => {
+      evaluate(`(async () => {
         const element = document.querySelector(${JSON.stringify(css)});
         element.scrollIntoView({ block: "nearest" });
+        const nextFrame = () => new Promise((done) => requestAnimationFrame(done));
+        await nextFrame();
+        await nextFrame();
         const box = element.getBoundingClientRect();
         return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 40) };
       })()`),
@@ -518,7 +521,7 @@ async function checkInteractions(page, daemon) {
   await waitUntil("the task detail", () => page.exists("task-detail"));
   const isSelected = await page.evaluate(`document.querySelector('[data-testid="task-item"][data-task-id="backlog"]').classList.contains("selected")`);
   const meta = await page.text("task-meta");
-  check("8 a click selects a card and opens its detail, with what left the card", isSelected && meta.includes("checked") && meta.includes("waits for Support SampleShop"), meta);
+  check("8 a click selects a card and opens its detail, with what left the card", isSelected && meta.includes("checked") && meta.includes("runs after Support SampleShopInternationalAddressValidationProviderFactory (SHOP #40) is finished"), meta);
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitUntil("the detail to close", async () => !(await page.exists("task-detail")));
   await page.evaluate(`document.querySelector('[data-task-id="failed-retryable"]').click()`);

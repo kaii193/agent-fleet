@@ -301,6 +301,55 @@ describe("holding new work for an app update", () => {
   });
 });
 
+describe("passing a task that stopped because the earlier pull request was closed", () => {
+  const EARLIER_URL = "https://example.invalid/pr/1";
+  const OWN_URL = "https://example.invalid/pr/2";
+
+  async function createStoppedLaterTask(stepIndex: number, earlierState: "OPEN" | "CLOSED") {
+    const first = await createFleet();
+    first.orchestrator.holdNewWork(true);
+    const { id } = await createTask(first.orchestrator);
+    const state = structuredClone(first.saved.at(-1));
+    if (!state) throw new Error("Nothing was saved");
+    const steps = state.workflows[0]?.steps ?? [];
+    state.tasks = state.tasks.map((task) => ({
+      ...task,
+      stage: "failed",
+      steps,
+      stepIndex,
+      needsPerson: "The earlier pull request was closed",
+      isStoppedByPerson: true,
+      stack: { taskId: "earlier", prUrl: EARLIER_URL, branch: "feat/earlier", head: "abc", closedAt: "2026-12-23T00:00:00.000Z" },
+      landings: stepIndex < steps.length ? [] : [{ projectId: "p1", branch: "feat/later", prUrl: OWN_URL, autoMerge: false, state: "open", note: null }],
+    }));
+    const { orchestrator } = await createFleet({
+      store: { load: async () => state, save: async () => undefined },
+      landingGit: { pullRequestState: async (_repoPath, url) => (url === EARLIER_URL ? earlierState : "OPEN") },
+    });
+    return { orchestrator, id, laterTask: () => orchestrator.listTasks().find((task) => task.id === id) };
+  }
+
+  it.each([
+    ["in the middle of its steps", 1, 1],
+    ["while its own pull request waited to be merged", 2, 0],
+  ])("lets it follow the reopened pull request again when it stopped %s", async (_when, stepIndex, passedSteps) => {
+    const { orchestrator, id, laterTask } = await createStoppedLaterTask(stepIndex, "OPEN");
+
+    await orchestrator.passTask(id);
+
+    expect(laterTask()).toMatchObject({ stage: "done", needsPerson: null, stack: { prUrl: EARLIER_URL, closedAt: null } });
+    expect(laterTask()?.passedSteps).toHaveLength(passedSteps);
+  });
+
+  it("refuses while the earlier pull request is still closed", async () => {
+    const { orchestrator, id, laterTask } = await createStoppedLaterTask(1, "CLOSED");
+
+    await expect(orchestrator.passTask(id)).rejects.toThrow(EARLIER_URL);
+
+    expect(laterTask()).toMatchObject({ stage: "failed", passedSteps: [], stack: { closedAt: "2026-12-23T00:00:00.000Z" } });
+  });
+});
+
 describe("stopping the agents because the daemon shuts down", () => {
   const reopen = (saved: DaemonState[]) => {
     const state = structuredClone(saved.at(-1));

@@ -94,12 +94,12 @@ function createFakeClaude(seenRuns: SeenRun[], developers: ReadonlyMap<string, D
       const promptFile = input.args.includes("--append-system-prompt-file") ? input.args[input.args.indexOf("--append-system-prompt-file") + 1] : undefined;
       const text = `${input.prompt}\n${promptFile ? readFileSync(promptFile, "utf8") : ""}`;
       const title = /(?:agent-fleet task|pull request #\d+) "([^"]+)"/.exec(text)?.[1] ?? "";
+      input.onEvent({ kind: "session-started", sessionId, cwd: worktree, model: "fake" });
       seenRuns.push({ role, title, files: textFilesIn(worktree), prompt: text });
       if (role === "plan") writePlan(text, basename(resolve(worktree, "..", "..", "..")));
       if (role === "review" || role === "pr") writeReport(role, text);
       if (role === "dev") await (developers.get(title) ?? ((path: string) => writeFileSync(join(path, fileNameOf(title)), `${title}\n`)))(worktree);
       if (isStopped) return;
-      input.onEvent({ kind: "session-started", sessionId, cwd: worktree, model: "fake" });
       if (input.prompt.startsWith("/goal")) input.onEvent({ kind: "assistant-text", text: "Goal set: the criteria" });
       input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId, numTurns: 1, totalCostUsd: 0, resultText: role === "dev" ? "Goal: met — it works" : "done" });
       finish({ outcome: "exited", exitCode: 0, stderrTail: "" });

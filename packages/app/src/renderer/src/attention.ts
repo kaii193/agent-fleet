@@ -64,7 +64,7 @@ function attentionOfReview(review: PullRequestReview, board: BoardContext): Atte
 }
 
 export function attentionItemsOf(tasks: readonly Task[], board: BoardContext): AttentionItem[] {
-  const urlsWithTask = new Set(tasks.flatMap((task) => task.landings.flatMap((landing) => (landing.prUrl ? [landing.prUrl] : []))));
+  const urlsWithTask = new Set(tasks.filter((task) => task.stage !== "not-needed").flatMap((task) => task.landings.flatMap((landing) => (landing.prUrl ? [landing.prUrl] : []))));
   const reviewsWithoutTask = [...(board.pullRequests?.reviewsByUrl.values() ?? [])].filter((review) => !urlsWithTask.has(review.url));
   return [...tasks.flatMap((task) => attentionOfTask(task, board)), ...reviewsWithoutTask.flatMap((review) => attentionOfReview(review, board))];
 }

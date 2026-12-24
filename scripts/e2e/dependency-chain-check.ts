@@ -266,6 +266,54 @@ async function checkClosedEarlierPullRequest(): Promise<void> {
   await closeChainFleet(fleet);
 }
 
+async function checkPassAfterClosedEarlierPullRequest(): Promise<void> {
+  const fleet = await startChainFleet(join(work, "passed"));
+  const { shop, orchestrator, developers } = fleet;
+  const releases: Array<() => void> = [];
+  const writeThenWait = (file: string) => (path: string) => {
+    writeFileSync(join(path, file), "half done\n");
+    return new Promise<void>((done) => void releases.push(done));
+  };
+  developers.set("Half work", writeThenWait("half-work.txt"));
+  developers.set("Unfinished work", writeThenWait("unfinished-work.txt"));
+  const earlier = await addTask(fleet, { title: "Base work", workflowId: "full" });
+  const opened = await addTask(fleet, { title: "Opened work", workflowId: "full", dependsOn: [earlier.id] });
+  await untilDone(fleet, opened.id);
+  const half = await addTask(fleet, { title: "Half work", dependsOn: [earlier.id] });
+  const unfinished = await addTask(fleet, { title: "Unfinished work", dependsOn: [earlier.id] });
+  await waitUntil(fleet, "both developers to start", () => releases.length === 2);
+  const laterIds = [opened.id, half.id, unfinished.id];
+  const earlierPr = pullRequestOf(fleet, earlier.id);
+  const openedPr = pullRequestOf(fleet, opened.id);
+  changePullRequest(shop, earlierPr.number, { state: "CLOSED" });
+  await waitUntil(fleet, "the later tasks to stop", () => laterIds.every((id) => taskOf(fleet, id).stage === "failed"));
+  releases.forEach((release) => release());
+  await letItSettle(fleet, 5);
+
+  const refusals = await Promise.all([opened.id, half.id].map((id) => orchestrator.passTask(id).then(() => "passed", (error: unknown) => (error instanceof Error ? error.message : String(error)))));
+  check("14. Pass is refused while the earlier pull request stays closed", refusals.every((refusal) => refusal.includes(urlOf(earlierPr.number))) && [opened.id, half.id].every((id) => taskOf(fleet, id).stage === "failed" && taskOf(fleet, id).passedSteps.length === 0), refusals.map((refusal) => refusal.split("\n")[0]).join("\n"));
+
+  changePullRequest(shop, earlierPr.number, { state: "OPEN" });
+  await orchestrator.passTask(opened.id);
+  await orchestrator.passTask(half.id);
+  await Reflect.get(orchestrator, "taskCoordinator").landUnfinished(unfinished.id, "the rescues are used up.");
+  const describe = (id: string) => `${taskOf(fleet, id).title}: stage=${taskOf(fleet, id).stage} closedAt=${taskOf(fleet, id).stack?.closedAt} #${pullRequestOf(fleet, id).number} into ${pullRequestOf(fleet, id).base}`;
+  check("14. once it is reopened, a passed task and one opened unfinished are done and follow it again", laterIds.every((id) => taskOf(fleet, id).stage === "done" && taskOf(fleet, id).stack?.closedAt === null && pullRequestOf(fleet, id).base === earlierPr.head), laterIds.map(describe).join("\n"));
+  check("14. Pass keeps the pull request that was already open", pullRequestOf(fleet, opened.id).number === openedPr.number && readLedger(shop).filter((entry) => entry.head === openedPr.head).length === 1, describe(opened.id));
+
+  squashMergeAsPerson(shop, pullRequestOf(fleet, earlier.id));
+  await waitUntil(fleet, "the later tasks to move to main", () => laterIds.every((id) => taskOf(fleet, id).stack === null));
+  check("14. after the earlier merge every later pull request goes into the target branch with only its own file", laterIds.every((id) => pullRequestOf(fleet, id).base === "main" && filesShownIn(shop, pullRequestOf(fleet, id).number).length === 1), laterIds.map((id) => `${describe(id)}: ${filesShownIn(shop, pullRequestOf(fleet, id).number).join(", ")}`).join("\n"));
+  for (const id of [opened.id, half.id]) ciPasses(fleet, id);
+  await runReviewWorker(fleet);
+  await waitUntil(fleet, "Opened work to be merged", () => taskOf(fleet, opened.id).landings[0]?.state === "merged");
+  const halfReview = reviewOf(fleet, half.id);
+  check("14. PR Reviewer Worker merges the finished one and leaves the one with skipped steps to a person, without waiting for the earlier one", pullRequestOf(fleet, opened.id).state === "MERGED" && halfReview?.decision === "needs-human" && !halfReview.reasons.join(" ").includes(urlOf(earlierPr.number)), `Opened work: ${pullRequestOf(fleet, opened.id).state}\nHalf work: ${halfReview?.decision} ${JSON.stringify(halfReview?.reasons)}`);
+  squashMergeAsPerson(shop, pullRequestOf(fleet, half.id));
+  check("14. the code of both passed tasks reaches the target branch", ["base-work.txt", "opened-work.txt", "half-work.txt"].every((file) => filesOn(shop, "main").includes(file)), `main: ${filesOn(shop, "main").join(", ")}`);
+  await closeChainFleet(fleet);
+}
+
 async function checkSubTasks(): Promise<void> {
   const fleet = await startChainFleet(join(work, "sub-tasks"));
   const parent = await addTask(fleet, { title: "Feature", integrationBranch: "feat/feature", goal: "both parts work together" });
@@ -302,7 +350,7 @@ async function checkOldData(): Promise<void> {
   check("13. a file from an older version opens and its tasks do not wait for the merge", isMissing && loaded?.waitForMerge === false && loaded.stack === null && loaded.dependencyWait === null && loaded.dependsOn[0] === "older", `new fields in the file: ${isMissing ? "none" : "some"}\nread: ${JSON.stringify({ title: loaded?.title, dependsOn: loaded?.dependsOn, waitForMerge: loaded?.waitForMerge, stack: loaded?.stack, dependencyWait: loaded?.dependencyWait })}`);
 }
 
-const SCENARIOS: Record<string, () => Promise<void>> = { chain: checkChainAndMerge, conflict: checkMergeConflictPath, waits: checkWaits, unfinished: checkUnfinishedEarlierTask, commit: checkNewCommitWhileWorking, closed: checkClosedEarlierPullRequest, parts: checkSubTasks, guide: checkGuide, old: checkOldData };
+const SCENARIOS: Record<string, () => Promise<void>> = { chain: checkChainAndMerge, conflict: checkMergeConflictPath, waits: checkWaits, unfinished: checkUnfinishedEarlierTask, commit: checkNewCommitWhileWorking, closed: checkClosedEarlierPullRequest, passed: checkPassAfterClosedEarlierPullRequest, parts: checkSubTasks, guide: checkGuide, old: checkOldData };
 const wanted = process.argv.slice(2);
 setTimeout(() => {
   console.log("FAIL the whole check took too long");

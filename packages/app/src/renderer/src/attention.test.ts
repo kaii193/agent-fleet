@@ -93,6 +93,13 @@ describe("attentionItemsOf", () => {
     expect(attentionItemsOf([], board).map(({ key, taskId }) => [key, taskId])).toEqual([[`pull-request:${URL}`, null]]);
   });
 
+  it("lists the open pull request of a task that is no longer needed", () => {
+    const situation = { review: makeReview({ manualChecks: [SETUP] }) };
+    const closed: Task = { ...doneTaskIn(situation).task, stage: "not-needed" };
+
+    expect(attentionItemsOf([closed], boardOf([closed], situation)).map(({ key }) => key)).toEqual([`pull-request:${URL}`]);
+  });
+
   it("leaves out a pull request that only waits", () => {
     expect(attentionItemsOf([], boardOf([], {}))).toEqual([]);
   });

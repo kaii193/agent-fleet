@@ -948,6 +948,11 @@ export class TaskCoordinator {
   async passStoppedTask(taskId: string): Promise<Task> {
     const task = this.requireStage(taskId, "failed");
     if (task.steps.length === 0) throw new TaskError(`Task ${taskId} stopped before its workflow began, so there is nothing to pass; start it again instead`);
+    const returned = await this.returnFromClosedBases([task]);
+    if (returned.has(taskId)) {
+      await this.host.persist();
+      return this.requireTask(taskId);
+    }
     const step = task.steps[task.stepIndex];
     const where = step ? `at the ${STEP_LABELS[step.role]} step, skipping the steps after it,` : "while opening the pull request";
     await this.landAsItIs(taskId, `Passed by a person ${where} after it stopped with: ${task.failureSummary ?? task.failureReason ?? "no reason recorded"}`, null);
@@ -979,6 +984,7 @@ export class TaskCoordinator {
       recovery: null,
       diagnosisCount: 0,
       needsPerson: null,
+      stack: task.stack && { ...task.stack, closedAt: null },
       passedSteps: [...task.passedSteps, note],
       personTodos: todo ? mergePersonTodos(task.personTodos, [todo]) : task.personTodos,
     });

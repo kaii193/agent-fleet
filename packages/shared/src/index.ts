@@ -4,12 +4,14 @@ export type {
   GoalOutcome,
   IssueSource,
   LandingMode,
+  LandingPullRequest,
   MergeMethod,
   Project,
   PullRequestChecks,
   PullRequestDecision,
   PullRequestReview,
   RepositorySettings,
+  SetupConfirmation,
   PullRequestRules,
   TestAccount,
   ReviewVerdict,
@@ -90,4 +92,6 @@ export type { RunEvent } from "./run-event.ts";
 export { acceptanceProofOf, criteriaOf, criterionKey, criterionProofsOf, criterionSectionsOf, localImagesOf, sectionOf, splitCriterion, PERSON_TODO_HEADING, proofGapOf, PROOF_SECTION_HEADING, USER_TEST_HEADING, userTestOf, withoutLocalImages, type CriterionProof, type CriterionResult, type CriterionSection, type CriterionText } from "./acceptance-proof.ts";
 export { firstSentences, HIDDEN_FILE_TEXT, labelLineOf, namesFile, quotedLinesOf, withoutFileNames, writtenSummaryOf, type LabelLine } from "./task-summary.ts";
 export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents } from "./task-closure.ts";
+export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
+export { setupTodosOf, standingOf, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";

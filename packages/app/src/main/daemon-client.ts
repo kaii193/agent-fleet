@@ -21,7 +21,8 @@ const responseSchema = z.union([
   z.object({ id: z.number(), ok: z.literal(false), error: z.string() }),
 ]);
 
-const notificationSchema = z.object({ notification: z.enum(["run-updated", "run-event", "task-updated", "task-deleted"]) }).loose();
+const NOTIFICATION_NAMES: Record<DaemonNotification["notification"], true> = { "run-updated": true, "run-event": true, "task-updated": true, "task-deleted": true, "pull-request-reviews-updated": true };
+const notificationSchema = z.object({ notification: z.string().refine((name) => Object.hasOwn(NOTIFICATION_NAMES, name)) }).loose();
 
 export interface DaemonClientCallbacks {
   onNotification: (notification: DaemonNotification) => void;

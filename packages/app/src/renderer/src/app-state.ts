@@ -17,7 +17,9 @@ export interface AppState {
   projects: Project[];
   runs: Run[];
   tasks: Task[];
+  areTasksLoaded: boolean;
   pullRequestReviews: PullRequestReview[];
+  areReviewsLoaded: boolean;
   selectedTaskId: string | null;
   filter: BoardFilter;
   view: BoardView;
@@ -61,7 +63,9 @@ export const INITIAL_APP_STATE: AppState = {
   projects: [],
   runs: [],
   tasks: [],
+  areTasksLoaded: false,
   pullRequestReviews: [],
+  areReviewsLoaded: false,
   selectedTaskId: null,
   filter: { kind: "all" },
   view: "fleet",
@@ -99,13 +103,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "run-updated":
       return { ...state, runs: upsertById(state.runs, action.run) };
     case "tasks-loaded":
-      return { ...state, tasks: action.tasks };
+      return { ...state, tasks: action.tasks, areTasksLoaded: true };
     case "daemon-info-loaded":
       return { ...state, daemonInfo: action.daemonInfo };
     case "task-updated":
       return { ...state, tasks: upsertById(state.tasks, action.task) };
     case "pull-request-reviews-loaded":
-      return { ...state, pullRequestReviews: action.reviews };
+      return { ...state, pullRequestReviews: action.reviews, areReviewsLoaded: true };
     case "task-deleted":
       return {
         ...state,

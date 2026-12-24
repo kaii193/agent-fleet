@@ -4,7 +4,7 @@ const VIEW_KEY = "agent-fleet.view";
 const FILTER_KEY = "agent-fleet.filter";
 const VIEWS: readonly BoardView[] = ["fleet", "tasks", "prs", "workers", "agents", "workflows"];
 
-function readItem(key: string): string | null {
+export function readItem(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
   } catch {

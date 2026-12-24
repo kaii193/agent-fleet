@@ -9,6 +9,9 @@ import { connectOrLaunchDaemon } from "./daemon-connection";
 const MAIN_WINDOW_WIDTH = 1280;
 const MAIN_WINDOW_HEIGHT = 860;
 const APP_TITLE = "Agent Fleet";
+const APP_ID = "com.kaii193.agent-fleet";
+const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
+const MAX_BADGE_LENGTH = 100_000;
 
 const pipePath = process.env["AGENT_FLEET_PIPE"] ?? buildDaemonPipePath(userInfo().username);
 const daemonEntryPath = app.isPackaged
@@ -147,7 +150,21 @@ function createTray(): void {
   tray.on("click", showMainWindow);
 }
 
+function showAttention(attention: unknown): IpcResult<null> {
+  const { count, badge } = (attention ?? {}) as { count?: unknown; badge?: unknown };
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return { ok: false, error: "The number of things that need you must be a whole number from 0" };
+  const isBadgeValid = badge === null || (typeof badge === "string" && badge.startsWith(PNG_DATA_URL_PREFIX) && badge.length <= MAX_BADGE_LENGTH);
+  if (!isBadgeValid) return { ok: false, error: "The tray badge must be a small PNG image" };
+  if (!tray) return { ok: false, error: "The tray icon is not ready" };
+  const badgeImage = count > 0 && typeof badge === "string" ? nativeImage.createFromDataURL(badge) : null;
+  tray.setImage(badgeImage && !badgeImage.isEmpty() ? badgeImage : nativeImage.createFromPath(iconPath));
+  tray.setToolTip(count > 0 ? `${APP_TITLE}: ${count} việc cần bạn` : APP_TITLE);
+  return { ok: true, result: null };
+}
+
 function registerIpcHandlers(): void {
+  ipcMain.handle(IPC_CHANNELS.showWindow, () => showMainWindow());
+  ipcMain.handle(IPC_CHANNELS.setAttention, (_event, attention: unknown) => showAttention(attention));
   ipcMain.handle(IPC_CHANNELS.restartDaemon, () => restartDaemon());
   ipcMain.handle(IPC_CHANNELS.request, (_event, method: unknown, params: unknown) => forwardRequest(method, params));
   ipcMain.handle(IPC_CHANNELS.getStatus, () => connectionStatus);
@@ -207,6 +224,8 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => {
   isQuitting = true;
 });
+
+if (app.isPackaged) app.setAppUserModelId(APP_ID);
 
 if (app.requestSingleInstanceLock()) {
   app.on("second-instance", showMainWindow);

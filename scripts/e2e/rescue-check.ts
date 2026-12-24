@@ -179,7 +179,7 @@ check("tasks a person stopped, and tasks that stopped a moment ago, are left alo
 const usedUp = task("used-up");
 check(
   "a task rescued three times already is not handed to a person: the work done so far goes out with what is left listed for the person merging",
-  !asked.includes("Rescued three times already") && usedUp?.stage !== "failed" && usedUp?.needsPerson === null && (usedUp?.passedSteps ?? []).some((line) => line.startsWith("Task Rescue Worker opened it unfinished")) && (usedUp?.personTodos ?? []).some((line) => line.startsWith("Task chưa xong hẳn")),
+  !asked.includes("Rescued three times already") && usedUp?.stage !== "failed" && usedUp?.needsPerson === null && (usedUp?.passedSteps ?? []).some((line) => line.startsWith("Task Rescue Worker opened it unfinished")) && (usedUp?.personTodos ?? []).some((line) => line.startsWith("[before-merge] Task chưa xong hẳn")),
   `stage=${usedUp?.stage} passed=${JSON.stringify(usedUp?.passedSteps)} todos=${JSON.stringify(usedUp?.personTodos)}`,
 );
 const usedUpEmpty = task("used-up-empty");

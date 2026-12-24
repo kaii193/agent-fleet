@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { withoutFileNames } from "@agent-fleet/shared";
-import type { BoardContext } from "../board-groups";
+import { pullRequestsOf, type BoardContext } from "../board-groups";
+import type { SetupTarget } from "../board-pull-requests";
 import { currentActivityOf, endReasonOf, personActionOf, summaryTextOf } from "../task-detail-model";
 import { shortNameOf, unfinishedDependenciesOf } from "../task-status-line";
 import { CriteriaList } from "./task-detail/CriteriaList";
@@ -42,6 +43,7 @@ interface TaskDetailProps {
   onOpenFile: (path: string) => void;
   onArchive: (taskId: string) => Promise<void>;
   onUnarchive: (taskId: string) => Promise<void>;
+  onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   onClose: () => void;
 }
 
@@ -50,7 +52,7 @@ function documentCountOf({ images: _images, verification: _verification, ...tabs
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, board, onSummaryMissing, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onMarkDoneElsewhere, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onClose } = props;
+  const { task, tasks, projects, runs, board, onSummaryMissing, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onMarkDoneElsewhere, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onConfirmSetup, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [wasOpenedWithoutSummary] = useState(() => task.description.trim() !== "" && summaryTextOf(task) === null);
@@ -94,7 +96,7 @@ export function TaskDetail(props: TaskDetailProps) {
         <TaskHeader task={task} repositoryName={projectName(task.homeProjectId)} endReason={endReasonOf(task, board)} onClose={onClose} />
         <div className="task-modal-body">
           <TaskSummary task={task} />
-          {personAction !== null && <NeedsYou action={personAction} {...stageControls} />}
+          {personAction !== null && <NeedsYou action={personAction} pullRequests={pullRequestsOf(task, board).filter(({ standing }) => standing.kind !== "waiting")} onConfirmSetup={onConfirmSetup} {...stageControls} />}
           <TaskProgress task={task} activity={currentActivityOf(task, board, waitsFor)} projectName={projectName} />
           <CriteriaList task={task} review={documents?.review?.content ?? null} images={documents?.images ?? {}} />
           <FullBrief description={task.description} />

@@ -1,8 +1,9 @@
 import type { Task, TaskPriority } from "@agent-fleet/shared";
+import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "./board-pull-requests";
 import { isArchived } from "./task-archive";
 
 export type ColumnKey = "needs-you" | "waiting" | "working" | "finished";
-export type GroupKey = "decide" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
+export type GroupKey = "decide" | "setup" | "pull-request" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
 export type GroupOrder = "priority" | "recent";
 
 export interface BoardGroup {
@@ -23,6 +24,7 @@ export interface BoardContext {
   tasksById: ReadonlyMap<string, Task>;
   now: Date;
   rescuerActs: boolean;
+  pullRequests?: PullRequestData | undefined;
 }
 
 export const BOARD_COLUMNS: readonly BoardColumn[] = [
@@ -30,7 +32,11 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
     key: "needs-you",
     title: "Needs you",
     emptyText: "Nothing needs you",
-    groups: [{ key: "decide", title: "Decide or approve", order: "recent" }],
+    groups: [
+      { key: "decide", title: "Decide or approve", order: "recent" },
+      { key: "setup", title: "Waiting for setup", order: "recent" },
+      { key: "pull-request", title: "Pull request needs you", order: "recent" },
+    ],
   },
   {
     key: "waiting",
@@ -69,6 +75,12 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
 
 export const BOARD_GROUPS: readonly BoardGroup[] = BOARD_COLUMNS.flatMap((column) => column.groups);
 
+const NEEDS_YOU_GROUPS: ReadonlySet<GroupKey> = new Set(BOARD_COLUMNS.filter((column) => column.key === "needs-you").flatMap((column) => column.groups.map((group) => group.key)));
+
+export function isNeedsYouGroup(group: GroupKey): boolean {
+  return NEEDS_YOU_GROUPS.has(group);
+}
+
 const PRIORITY_RANK: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 function isHandledByAgentFleet(task: Task, rescuerActs: boolean): boolean {
@@ -78,7 +90,21 @@ function isHandledByAgentFleet(task: Task, rescuerActs: boolean): boolean {
 
 function finishedGroupOf(task: Task, context: BoardContext): GroupKey {
   if (isArchived(task, context.tasksById, context.now)) return "archived";
-  return task.landings.some((landing) => landing.state === "open") ? "waiting-merge" : "done";
+  return task.landings.some((landing) => landing.state === "open") ? openPullRequestGroupOf(task, context) : "done";
+}
+
+function landingGroupOf(task: Task, context: BoardContext): GroupKey {
+  return task.landings.some((landing) => landing.state === "open" && landing.autoMerge) ? openPullRequestGroupOf(task, context) : "reviewing";
+}
+
+export function pullRequestsOf(task: Task, context: BoardContext): OpenPullRequest[] {
+  return context.pullRequests ? openPullRequestsOf(task, context.pullRequests, context.rescuerActs) : [];
+}
+
+function openPullRequestGroupOf(task: Task, context: BoardContext): GroupKey {
+  const mostUrgent = pullRequestsOf(task, context)[0]?.standing.kind;
+  if (mostUrgent === "setup") return "setup";
+  return mostUrgent === "needs-person" ? "pull-request" : "waiting-merge";
 }
 
 export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
@@ -98,7 +124,7 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
     case "reviewing":
       return task.isChecking ? "checking" : "reviewing";
     case "landing":
-      return "reviewing";
+      return landingGroupOf(task, context);
     case "done":
       return finishedGroupOf(task, context);
     case "failed":

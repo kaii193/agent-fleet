@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import type { PullRequestChecks } from "@agent-fleet/shared";
+import { openSetupTodos, type LandingPullRequest, type PullRequestChecks } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GitCommandError, runGit } from "./git.ts";
-import { summarizeChecks } from "./task-sweep.ts";
+import { failingCheckNamesOf, summarizeChecks } from "./task-sweep.ts";
 import { headerOnly } from "./commit-message.ts";
+import { openBoxesOf } from "./person-todo-body.ts";
 
 export class LandingError extends Error {
   override name = "LandingError";
@@ -30,6 +31,8 @@ export interface PullRequestDetails {
   checks: PullRequestChecks;
 }
 
+export type PullRequestFacts = Omit<LandingPullRequest, "checkedAt">;
+
 export interface LandingGit {
   fetchTarget(repoPath: string, targetBranch: string): Promise<string>;
   commitAll(worktreePath: string, message: string, baseCommit: string): Promise<boolean>;
@@ -41,6 +44,7 @@ export interface LandingGit {
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
   // The commit at the head of the pull request's branch, to tell whether a person added commits.
   pullRequestHead?(repoPath: string, prUrl: string): Promise<string | null>;
+  pullRequestFacts?(repoPath: string, prUrl: string): Promise<PullRequestFacts>;
   ensureRemoteBranch(repoPath: string, branch: string, fromBranch: string): Promise<void>;
   mergeIntoBranch(worktreePath: string, branch: string, message: string): Promise<void>;
   mergeForResolution(worktreePath: string, branch: string, message: string): Promise<string[]>;
@@ -51,6 +55,12 @@ const PULL_REQUEST_STATES: Record<string, PullRequestState> = { OPEN: "OPEN", ME
 const pullRequestDetailsSchema = z.object({
   createdAt: z.string(),
   statusCheckRollup: z.array(z.object({ status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).loose()).nullish(),
+});
+const pullRequestFactsSchema = z.object({
+  body: z.string().nullish(),
+  isDraft: z.boolean(),
+  mergeable: z.string().nullish(),
+  statusCheckRollup: z.array(z.object({ name: z.string().nullish(), context: z.string().nullish(), status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).loose()).nullish(),
 });
 const MERGE_PUSH_ATTEMPTS = 3;
 const COMMIT_TYPES = new Set(["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore"]);
@@ -162,6 +172,14 @@ export const systemLandingGit: LandingGit = {
     const parsed = pullRequestDetailsSchema.safeParse(JSON.parse(output));
     if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
     return { createdAt: parsed.data.createdAt, checks: summarizeChecks(parsed.data.statusCheckRollup ?? []) };
+  },
+  async pullRequestFacts(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "body,isDraft,mergeable,statusCheckRollup"], repoPath);
+    const parsed = pullRequestFactsSchema.safeParse(JSON.parse(output));
+    if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
+    const { body, isDraft, mergeable, statusCheckRollup } = parsed.data;
+    const rollup = statusCheckRollup ?? [];
+    return { setupTodos: openSetupTodos(openBoxesOf(body ?? ""), []), isDraft, mergeable: mergeable === "MERGEABLE" || mergeable === "CONFLICTING" ? mergeable : "UNKNOWN", checks: summarizeChecks(rollup), failingChecks: failingCheckNamesOf(rollup) };
   },
   async pullRequestHead(repoPath, prUrl) {
     const output = await runGh(["pr", "view", prUrl, "--json", "headRefOid"], repoPath);

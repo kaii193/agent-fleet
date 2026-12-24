@@ -34,6 +34,7 @@ export function lockLandingGit(git: LandingGit, lock: RepoLock): LandingGit {
     pullRequestState: (repoPath, prUrl) => git.pullRequestState(repoPath, prUrl),
     pullRequestDetails: (repoPath, prUrl) => git.pullRequestDetails(repoPath, prUrl),
     ...(git.pullRequestHead ? { pullRequestHead: (repoPath: string, prUrl: string) => git.pullRequestHead?.(repoPath, prUrl) ?? Promise.resolve(null) } : {}),
+    ...(git.pullRequestFacts ? { pullRequestFacts: git.pullRequestFacts.bind(git) } : {}),
     ensureRemoteBranch: (repoPath, branch, fromBranch) => lock.run(repoPath, () => git.ensureRemoteBranch(repoPath, branch, fromBranch)),
     mergeIntoBranch: (worktreePath, branch, message) => lock.run(worktreePath, () => git.mergeIntoBranch(worktreePath, branch, message)),
     mergeForResolution: (worktreePath, branch, message) => lock.run(worktreePath, () => git.mergeForResolution(worktreePath, branch, message)),

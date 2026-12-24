@@ -7,6 +7,7 @@ import { formatClock } from "./format";
 export interface StatusLineContext {
   group: GroupKey;
   waitsFor: readonly string[];
+  pullRequestAction?: string | null;
 }
 
 const TRAILING_REFERENCE_PATTERN = /\s*\(([^()]*#\d+)\)\s*$/;
@@ -65,7 +66,8 @@ function describeResult(task: Task): string {
   return "Finished";
 }
 
-export function statusLineOf(task: Task, { group, waitsFor }: StatusLineContext): string {
+export function statusLineOf(task: Task, { group, waitsFor, pullRequestAction = null }: StatusLineContext): string {
+  if (pullRequestAction && (task.stage === "done" || task.stage === "landing")) return pullRequestAction;
   switch (task.stage) {
     case "needs-input":
       return task.readinessNote || "Needs more information. Open it to answer.";

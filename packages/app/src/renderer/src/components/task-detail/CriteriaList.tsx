@@ -1,5 +1,5 @@
-import type { ProofCheck, Task } from "@agent-fleet/shared";
-import { userTestOf } from "@agent-fleet/shared";
+import type { PersonTodoKind, ProofCheck, Task } from "@agent-fleet/shared";
+import { personTodosOfKind, personTodoText, userTestOf } from "@agent-fleet/shared";
 import { criteriaViewOf, type CriterionMark, type CriterionRow } from "../../task-detail-model";
 import { InlineMarkdown, Markdown } from "../Markdown";
 import { FullTextWhenShortened, PlainText } from "./PlainText";
@@ -50,11 +50,28 @@ function CriterionItem({ row, images }: { row: CriterionRow; images: Images }) {
   );
 }
 
+const TODO_KINDS: ReadonlyArray<[PersonTodoKind, string, string]> = [
+  ["before-merge", "Cần người làm trước khi merge", "(agent không làm được trên máy này; pull request chờ tới khi bạn xác nhận)"],
+  ["after-merge", "Làm sau khi merge", "(không chặn merge)"],
+  ["note", "Ghi chú của agent", "(chỉ để biết)"],
+];
+
 function PersonTodos({ todos }: { todos: readonly string[] }) {
   if (todos.length === 0) return null;
   return (
     <div data-testid="task-person-todos">
-      <strong>Cần người làm</strong> <span className="muted">(agent không làm được trên máy này; không chặn task, được ghi vào pull request)</span>
+      {TODO_KINDS.map(([kind, title, hint]) => (
+        <PersonTodoGroup key={kind} title={title} hint={hint} todos={personTodosOfKind(todos, kind).map(personTodoText)} />
+      ))}
+    </div>
+  );
+}
+
+function PersonTodoGroup({ title, hint, todos }: { title: string; hint: string; todos: readonly string[] }) {
+  if (todos.length === 0) return null;
+  return (
+    <>
+      <strong>{title}</strong> <span className="muted">{hint}</span>
       <ul>
         {todos.map((todo) => (
           <li key={todo}>
@@ -63,7 +80,7 @@ function PersonTodos({ todos }: { todos: readonly string[] }) {
           </li>
         ))}
       </ul>
-    </div>
+    </>
   );
 }
 

@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
+import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -15,7 +15,8 @@ import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
-import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
+import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
+import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
 import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
@@ -88,6 +89,7 @@ export interface LandingRequest {
   bodyFile: string;
   isAutoMergeAllowed: boolean;
   isDraft?: boolean;
+  openSetupCount?: number;
 }
 
 export interface LandingOutcome {
@@ -140,6 +142,7 @@ export interface TaskHost {
   landRun(runId: string, request: LandingRequest): Promise<LandingOutcome>;
   pullRequestState(projectId: string, prUrl: string): Promise<PullRequestState>;
   pullRequestHead(projectId: string, prUrl: string): Promise<string | null>;
+  pullRequestFacts?(projectId: string, prUrl: string): Promise<PullRequestFacts | null>;
   devAgentFor(projectId: string): AgentProfile | undefined;
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
@@ -228,6 +231,9 @@ const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const PROOF_FILE = "proof.md";
 const PR_BODY_FILE = "pr-body.md";
+const PULL_REQUEST_FACTS_MAX_AGE_MS = 5 * 60_000;
+const PERSON_TODO_LABELS_INSTRUCTION = "Every line of that section starts with one label: `[before-merge]` for a setup that must exist before the change is merged (the pull request waits until a person confirms it), for example `- [before-merge] Thêm khoá MAP_API_KEY vào .env của server staging`; `[after-merge]` for something that can only be done once it is merged or deployed (it never holds the merge), for example `- [after-merge] Đăng nhập trên môi trường thật và mở trang Báo cáo`; `[note]` for something the person only needs to know, for example `- [note] Trang cũ vẫn mở được bằng link cũ`.";
+const SUMMARY_TODO_PREFIXES: Record<PersonTodoKind, string> = { "before-merge": "[ ] ", "after-merge": "Sau khi merge: ", note: "Ghi chú: " };
 const SUB_TASK_WORKFLOW_RISK: TaskRisk = "medium";
 const BRANCH_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const PARENT_OPEN_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "checking"]);
@@ -491,11 +497,12 @@ export function planCriteriaOf(plan: string): string[] {
 }
 
 export function personTodosOf(text: string): string[] {
-  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
+  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(personTodoText(item).replace(/^\**/, "")));
 }
 
-function withTodos(existing: readonly string[], added: readonly string[]): string[] {
-  return [...new Set([...existing, ...added.map((item) => item.trim()).filter(Boolean)])];
+function todoSection(heading: string, intro: string, items: readonly string[], marker = ""): string {
+  if (items.length === 0) return "";
+  return `${heading}\n\n${intro}\n\n${items.map((item) => `- ${marker}${item}`).join("\n")}\n\n`;
 }
 
 export function readReviewVerdict(review: string): ReviewVerdict | null {
@@ -822,7 +829,7 @@ export class TaskCoordinator {
     const task = this.requireStage(taskId, "failed");
     if (task.steps.length === 0 || task.devRunIds.length === 0) return false;
     const stopped = task.failureSummary ?? task.failureReason ?? "no reason recorded";
-    await this.landAsItIs(taskId, `Task Rescue Worker opened it unfinished: ${reason} Last stop: ${stopped}`, `Task chưa xong hẳn: ${reason} Xem phần Tiêu chí hoàn thành, làm nốt hoặc đóng pull request này.`);
+    await this.landAsItIs(taskId, `Task Rescue Worker opened it unfinished: ${reason} Last stop: ${stopped}`, `[before-merge] Task chưa xong hẳn: ${reason} Xem phần Tiêu chí hoàn thành, làm nốt hoặc đóng pull request này.`);
     return true;
   }
 
@@ -842,7 +849,7 @@ export class TaskCoordinator {
       diagnosisCount: 0,
       needsPerson: null,
       passedSteps: [...task.passedSteps, note],
-      personTodos: todo ? withTodos(task.personTodos, [todo]) : task.personTodos,
+      personTodos: todo ? mergePersonTodos(task.personTodos, [todo]) : task.personTodos,
     });
     await this.host.persist();
     await this.complete(taskId);
@@ -1079,7 +1086,7 @@ export class TaskCoordinator {
     } catch (error) {
       this.host.reportError(`Could not create an issue for task ${taskId}`, error);
       const message = error instanceof Error ? error.message : String(error);
-      this.update(taskId, { personTodos: withTodos(task.personTodos, [`Tạo một issue GitHub cho task này và thêm \`Refs #<số issue>\` vào pull request; Agent Fleet không tạo được (${message.slice(0, 200)}).`]) });
+      this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Tạo một issue GitHub cho task này và thêm \`Refs #<số issue>\` vào pull request; Agent Fleet không tạo được (${message.slice(0, 200)}).`]) });
     }
   }
 
@@ -1304,6 +1311,7 @@ export class TaskCoordinator {
       "- `## Tiêu chí`: the acceptance criteria, in plain Vietnamese for the task's owner, one `- ` line each: what a user or caller sees or gets, for the exact case (who, signed in or not, which screen, which request). Cover every 'Done when' line of the task and at least one 'must not break' line, and keep every number the task gives. Never make a criterion or its proof stricter than the task: for 'no export named add', the proof lists the exports; it is never a text search of the whole repository. Everything is shown in the developer's worktree, before anything lands. The proof of one criterion is the smallest real check of its own case: only the questions or requests that case is about (three to five), run once. A whole eval suite, or any command that takes more than about 3 minutes, never proves a single criterion; it proves the 'must not break' line, run once at the end. Never write a command, a test name, a hash or a count as a criterion. End each line with ` — Bằng chứng: ` and how it will be shown: `Ảnh chụp` of the screen in that state for anything a user sees (name the page and the state); `curl` with the request and the response for an API (name the method, the path and the case); `Script` with its output for behaviour with no screen or API, such as a job, a prompt or a model's answer (say what the script runs and what its output must show).",
       "- `## Decisions`: every choice that changes what gets built or how it is proven, such as a change that never reaches the real path or criteria that contradict each other. Pick the option that keeps every acceptance criterion and number. One `- ` line each: the decision, then ` — ` and the reason. Write `- None` when there is none. Agent Fleet records them on the task and in the pull request for the owner to check.",
       "- `## Cần người làm`: only what no agent can do on this machine: a key or credential that is not in the repository's .env, a server or production change, a change under deploy/ or .github/. One `- ` line each saying exactly what the person must do, or `- None`. It never stops the task: the agents do everything else, and the pull request lists these for the person merging.",
+      PERSON_TODO_LABELS_INSTRUCTION,
       `Write the plan to exactly ${join(directory, PLAN_FILE)} (this replaces any default location a skill uses).`,
       `Then write ${join(directory, ORDER_FILE)} as JSON {"order": [["repo-name", ...], ...]}: the repositories that need changes, in the order they must change; repositories in the same inner list can change at the same time.`,
       `Use only these repository names (the first is the current directory):\n${describeRepositories([home, ...others])}`,
@@ -1341,7 +1349,7 @@ export class TaskCoordinator {
     }
     const planned = planCriteriaOf(plan);
     const criteria = planned.length > 0 ? planned : criteriaOf(this.requireTask(taskId).description);
-    this.update(taskId, { planPath, repoOrder: order, criteria, personTodos: withTodos(this.requireTask(taskId).personTodos, personTodosOf(plan)) });
+    this.update(taskId, { planPath, repoOrder: order, criteria, personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, personTodosOf(plan)) });
     this.recordPlannerDecisions(taskId, planDecisionsOf(plan));
     await this.finishStep(taskId);
   }
@@ -1482,6 +1490,7 @@ export class TaskCoordinator {
       "- Script (behaviour with no screen or API): run a script that drives the real code path and prints the input it used and the output it got; save the command and its output in `<n>-<short-name>.txt`.",
       `Then write ${join(proofDirectory, "proof.md")}: for each criterion, its number and text, one plain Vietnamese sentence on what you tried, and the files that show it. Keep scripts you write only for proof in ${proofDirectory}, or delete them before you finish, so they are not committed. Stop every server you started before you finish.`,
       "A criterion only a person can finish (a key that is not in .env, a change under deploy/ or .github/, a production server) never stops you: do everything else, and list it under `## Cần người làm` in proof.md with exactly what the person must do.",
+      PERSON_TODO_LABELS_INSTRUCTION,
     ].join("\n");
   }
 
@@ -1633,7 +1642,7 @@ export class TaskCoordinator {
             "Use only steps you followed yourself and results you saw; this section never makes the verdict blocking.",
           ].join("\n")
         : "",
-      `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking.`,
+      `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking. ${PERSON_TODO_LABELS_INSTRUCTION}`,
       `Write your report to exactly ${reviewPath}.`,
       "Block only on what a developer can fix with the tools it has; never block on something only a person can do.",
       BLOCKING_RULES,
@@ -1770,7 +1779,7 @@ export class TaskCoordinator {
         this.update(taskId, { missingReports: { ...missing, codeReview: missing.codeReview + 1 } });
         if (await this.startCodeReview(taskId)) return;
       }
-      this.update(taskId, { codeReviewed: true, isCodeUnreviewed: true, personTodos: withTodos(task.personTodos, ["Đọc code trước khi merge: lượt review code kết thúc hai lần mà không có kết luận, nên chưa ai review code này."]) });
+      this.update(taskId, { codeReviewed: true, isCodeUnreviewed: true, personTodos: mergePersonTodos(task.personTodos, ["[before-merge] Đọc code trước khi merge: lượt review code kết thúc hai lần mà không có kết luận, nên chưa ai review code này."]) });
       await this.finishStep(taskId);
       return;
     }
@@ -1784,7 +1793,7 @@ export class TaskCoordinator {
     this.update(taskId, { codeReviewBlocks: blocks, reviewVerdict: "blocking", reviewSummary: `Review code: ${summary}` });
     if (blocks >= MAX_CODE_REVIEW_BLOCKS) {
       // Two rounds of code review findings: the work lands, with the findings for the person.
-      this.update(taskId, { codeReviewed: true, personTodos: withTodos(task.personTodos, [`Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
+      this.update(taskId, { codeReviewed: true, personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
       await this.finishStep(taskId);
       return;
     }
@@ -1810,7 +1819,7 @@ export class TaskCoordinator {
       ...(task.proofChecks && task.proofChecks.length > 0
         ? task.proofChecks.map((check) => `- ${check.strength === "rerun" ? "Đạt (Agent Fleet chạy lại, pass)" : check.strength === "weak" ? "Cần bạn kiểm" : "Chưa đạt"}: ${check.criterion}`)
         : (last ? [...last.met.map((criterion) => `- Đạt: ${criterion}`), ...last.notMet.map((criterion) => `- Chưa đạt: ${criterion}`)] : ["- Chưa kiểm."])),
-      ...(task.personTodos.length > 0 ? ["", "## Việc cần bạn", "", ...task.personTodos.map((todo) => `- [ ] ${todo}`)] : []),
+      ...(task.personTodos.length > 0 ? ["", "## Việc cần bạn", "", ...task.personTodos.map((todo) => `- ${SUMMARY_TODO_PREFIXES[readPersonTodo(todo).kind]}${personTodoText(todo)}`)] : []),
       ...(task.questions.length > 0 ? ["", "## Giả định developer đã chọn", "", ...task.questions.map((question) => `- ${question.question} → ${question.assumed} (${question.impact})`)] : []),
       "",
       "## Chi tiết",
@@ -1854,16 +1863,16 @@ export class TaskCoordinator {
           : reviewSummary;
     this.update(taskId, { proofChecks, suspectChanges: await this.suspectChangesIn(taskId) });
     this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict: verdict, reviewSummary: summary || null });
-    if (review) this.update(taskId, { personTodos: withTodos(task0.personTodos, personTodosOf(review)) });
+    if (review) this.update(taskId, { personTodos: mergePersonTodos(task0.personTodos, personTodosOf(review)) });
     const judgement = await this.recordRound(taskId, review ?? "", verdict, new Set(rerunFailed.map((check) => check.criterion)));
     if (verdict === "clear") {
       const weak = proofChecks.filter((check) => check.strength === "weak");
-      if (weak.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
+      if (weak.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
       const weakKeys = new Set(weak.map((check) => criterionKey(check.criterion)));
       const unlisted = manualCriteriaOf(this.requireTask(taskId)).filter((criterion) => !weakKeys.has(criterionKey(criterion)));
-      if (unlisted.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, unlisted.map((criterion) => `Kiểm tay tiêu chí "${criterion}": ${MANUAL_DETAIL}`)) });
+      if (unlisted.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, unlisted.map((criterion) => `Kiểm tay tiêu chí "${criterion}": ${MANUAL_DETAIL}`)) });
       const suspects = this.requireTask(taskId).suspectChanges ?? [];
-      if (suspects.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
+      if (suspects.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
       // Some criteria were kept from earlier rounds: QC tests everything once more, in full, before
       // the task is done.
       if ((this.requireTask(taskId).qcCarried ?? []).length > 0) {
@@ -2042,7 +2051,7 @@ export class TaskCoordinator {
       }
       if (diagnosis === "spec") {
         this.update(taskId, { specEscape: { at: this.host.now().toISOString(), reason: plainSummary || summary || recovery.reason } });
-        if (neededText) this.update(taskId, { personTodos: withTodos(task.personTodos, [`Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
+        if (neededText) this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
         await this.finishAsDraft(taskId, "stalled", `the diagnosis found the task's own criteria are the problem, which no code change fixes: ${summary || recovery.reason}`);
         return;
       }
@@ -2154,27 +2163,55 @@ export class TaskCoordinator {
     return !agentHeads.has(head);
   }
 
-  async checkLandings(): Promise<void> {
+  async checkLandings({ isForced = false }: { isForced?: boolean } = {}): Promise<void> {
     const watched = this.listTasks().filter((candidate) => candidate.stage === "landing" || (candidate.stage === "done" && candidate.landings.some((landing) => landing.state === "open")));
     for (const task of watched) {
-      const landings = await Promise.all(
-        task.landings.map(async (landing): Promise<TaskLanding> => {
-          if (landing.state !== "open" || !landing.prUrl) return landing;
-          const state = await this.host.pullRequestState(landing.projectId, landing.prUrl).catch((error: unknown) => {
-            this.host.reportError(`Checking ${landing.prUrl} failed`, error);
-            return "OPEN" as const;
-          });
-          if (state === "OPEN") return landing;
-          const changedByPerson = state === "MERGED" ? await this.changedByPerson(landing) : null;
-          return { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString(), changedByPerson };
-        }),
-      );
-      this.update(task.id, { landings });
+      const checked = new Map(await Promise.all(task.landings.map(async (landing) => [landing, await this.checkedLanding(landing, isForced)] as const)));
+      const current = this.requireTask(task.id);
+      const landings = current.landings.map((landing) => {
+        const before = task.landings.find((candidate) => candidate.prUrl === landing.prUrl && candidate.projectId === landing.projectId);
+        const after = before && checked.get(before);
+        if (!before || !after || after === before) return landing;
+        const isBodyWrittenMeanwhile = landing.pullRequest !== before.pullRequest;
+        return isBodyWrittenMeanwhile ? { ...after, pullRequest: landing.pullRequest ?? null } : after;
+      });
+      if (landings.some((landing, index) => landing !== current.landings[index])) this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
       if (closed) this.stopByPerson(task.id, closedWithoutMergeReason(closed.prUrl));
-      else if (task.stage === "landing" && !landings.some((landing) => landing.state === "open" && landing.autoMerge)) await this.finishLanding(task.id);
+      else if (current.stage === "landing" && !landings.some((landing) => landing.state === "open" && landing.autoMerge)) await this.finishLanding(task.id);
     }
     await this.host.persist();
+  }
+
+  private async checkedLanding(landing: TaskLanding, isForced: boolean): Promise<TaskLanding> {
+    if (landing.state !== "open" || !landing.prUrl) return landing;
+    const state = await this.host.pullRequestState(landing.projectId, landing.prUrl).catch((error: unknown) => {
+      this.host.reportError(`Checking ${landing.prUrl} failed`, error);
+      return "OPEN" as const;
+    });
+    if (state === "OPEN") return this.withPullRequestFacts(landing, landing.prUrl, isForced);
+    const changedByPerson = state === "MERGED" ? await this.changedByPerson(landing) : null;
+    return { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString(), changedByPerson };
+  }
+
+  private async withPullRequestFacts(landing: TaskLanding, url: string, isForced: boolean): Promise<TaskLanding> {
+    const age = landing.pullRequest ? this.host.now().getTime() - Date.parse(landing.pullRequest.checkedAt) : Number.POSITIVE_INFINITY;
+    if (!isForced && age < PULL_REQUEST_FACTS_MAX_AGE_MS) return landing;
+    try {
+      const facts = await this.host.pullRequestFacts?.(landing.projectId, url);
+      return facts ? { ...landing, pullRequest: { ...facts, checkedAt: this.host.now().toISOString() } } : landing;
+    } catch (error) {
+      this.host.reportError(`Reading the description and checks of ${url} failed`, error);
+      return landing;
+    }
+  }
+
+  applyPullRequestBody(url: string, body: string): void {
+    const setupTodos = openSetupTodos(openBoxesOf(body), []);
+    for (const task of this.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url))) {
+      const landings = task.landings.map((landing) => (landing.prUrl === url && landing.pullRequest ? { ...landing, pullRequest: { ...landing.pullRequest, setupTodos } } : landing));
+      this.update(task.id, { landings });
+    }
   }
 
   private async land(taskId: string): Promise<void> {
@@ -2183,15 +2220,18 @@ export class TaskCoordinator {
     const parentBranch = task.fixesPullRequest?.branch ?? (task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null);
     const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
     const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
-    await writeFile(bodyFile, await this.pullRequestBody(taskId), "utf8");
+    const body = await this.pullRequestBody(taskId);
+    await writeFile(bodyFile, body, "utf8");
+    const setupTodos = openSetupTodos(openBoxesOf(body), []);
     const fixedPullRequest = task.landings.filter((landing) => landing.prUrl !== null && landing.prUrl === task.fixesPullRequest?.url);
     const landings: TaskLanding[] = [];
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
-      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task), isDraft: task.stopKind !== null });
+      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task) && setupTodos.length === 0, isDraft: task.stopKind !== null, openSetupCount: setupTodos.length });
       const at = this.host.now().toISOString();
-      landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at });
+      const pullRequest: LandingPullRequest | null = outcome.prUrl && outcome.state === "open" ? { setupTodos, isDraft: task.stopKind !== null, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
+      landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at, pullRequest });
     }
     this.update(taskId, { stage: "landing", landings: [...fixedPullRequest, ...landings] });
     await this.host.persist();
@@ -2227,10 +2267,14 @@ export class TaskCoordinator {
     const strengthWords: Record<ProofCheck["strength"], string> = { rerun: "Agent Fleet chạy lại, pass", weak: "cần bạn kiểm", failed: "chạy lại fail" };
     const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}${check.files && check.files.length > 0 ? ` · bằng chứng: ${check.files.map((file) => `\`${basename(file)}\``).join(", ")} (xem trong Agent Fleet, task ${task.id.slice(0, 8)})` : ""}`).join("\n")}\n\n` : "";
     const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
-    const manual = withTodos(task.personTodos, manualChecksOf(task.description));
+    const manual = mergePersonTodos(task.personTodos, manualChecksOf(task.description));
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
     const userTestSection = userTest ? `${USER_TEST_HEADING}\n\nCho người kiểm trên app sau khi deploy; không chặn merge.\n\n${userTest}\n\n` : "";
-    const manualSection = manual.length > 0 ? `${PERSON_TODO_HEADING}\n\nViệc agent không làm được trên máy này. PR Reviewer Worker không merge pull request này cho tới khi mọi ô được tích.\n\n${manual.map((line) => `- [ ] ${line}`).join("\n")}\n\n` : "";
+    const manualSection = [
+      todoSection(PERSON_TODO_HEADING, "Việc agent không làm được trên máy này. PR Reviewer Worker không merge pull request này cho tới khi mọi ô được tích.", personTodosOfKind(manual, "before-merge"), "[ ] "),
+      todoSection(AFTER_MERGE_HEADING, "Các việc này làm khi pull request đã merge; chúng không chặn merge.", personTodosOfKind(manual, "after-merge")),
+      todoSection(NOTES_HEADING, "Chỉ để biết, không phải làm gì.", personTodosOfKind(manual, "note")),
+    ].join("");
     const assumptions = task.questions.filter((question) => question.status !== "open");
     const assumed = assumptions.length > 0 ? `## Assumptions to confirm\n\nChoices the developers made where the task said nothing. Check them before merging.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
@@ -2245,7 +2289,14 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  private async addDeveloperTodos(taskId: string): Promise<void> {
+    const proof = await this.readMasked(join(this.taskDirectory(taskId), PROOF_DIRECTORY, PROOF_FILE));
+    const added = proof ? personTodosOf(proof) : [];
+    if (added.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, added) });
+  }
+
   private async complete(taskId: string): Promise<void> {
+    await this.addDeveloperTodos(taskId);
     await this.writeProof(taskId);
     const task = this.requireTask(taskId);
     const pullRequestRuns = task.devRunIds.filter((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
@@ -2687,7 +2738,7 @@ export class TaskCoordinator {
     const plain = plainStopLine(kind, this.requireTask(taskId), budget).replace(" Xem stop.md để quyết.", "");
     const followUp = await this.splitRemaining(taskId);
     const rest = followUp ? ` Phần còn lại đã thành task ${followUp.id.slice(0, 8)} "${followUp.title}", đang giữ: Start nó sau khi merge pull request này.` : " Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.";
-    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `Task chưa xong, mới làm một phần: ${plain}${rest}`);
+    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `[before-merge] Task chưa xong, mới làm một phần: ${plain}${rest}`);
   }
 
   // A task that met some criteria and is stuck on others ships what it met as a draft, and what is
@@ -2828,8 +2879,8 @@ export class TaskCoordinator {
     const added = raised.map((question): TaskQuestion => ({ id: hashText(`${taskId}:${question.question}`), question: question.question, assumed: question.assumed, impact: question.impact, status: "assumed", answer: null, round: task.spent.rounds }));
     // A choice that changes what gets built never stops the work; it is a box the person ticks on
     // the pull request, which also keeps the PR Reviewer Worker from merging it unconfirmed.
-    const confirmations = added.filter((question) => question.impact === "high").map((question) => `Xác nhận lựa chọn của developer: ${question.question} → đã chọn: ${question.assumed}`);
-    this.update(taskId, { questions: [...task.questions, ...added], personTodos: withTodos(task.personTodos, confirmations) });
+    const confirmations = added.filter((question) => question.impact === "high").map((question) => `[before-merge] Xác nhận lựa chọn của developer: ${question.question} → đã chọn: ${question.assumed}`);
+    this.update(taskId, { questions: [...task.questions, ...added], personTodos: mergePersonTodos(task.personTodos, confirmations) });
   }
 
   private async probeAcceptance(taskId: string, plan: readonly (string | null)[] | null): Promise<void> {
@@ -2951,7 +3002,7 @@ export class TaskCoordinator {
 
   async addPersonTodo(taskId: string, todo: string): Promise<void> {
     const task = this.requireTask(taskId);
-    this.update(taskId, { personTodos: withTodos(task.personTodos, [todo]) });
+    this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [todo]) });
     await this.host.persist();
   }
 

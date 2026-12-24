@@ -16,6 +16,12 @@ export interface CheckRollupEntry {
   state?: string | null | undefined;
 }
 
+export function failingCheckNamesOf(rollup: readonly (CheckRollupEntry & { name?: string | null | undefined; context?: string | null | undefined })[]): string[] {
+  return rollup
+    .filter((check) => [check.conclusion, check.state].some((outcome) => FAILING_CONCLUSIONS.has(outcome ?? "") || FAILING_STATES.has(outcome ?? "")))
+    .map((check) => check.name ?? check.context ?? "unnamed check");
+}
+
 function isStoppedForDependents(dependency: Task): boolean {
   return dependency.stage === "failed" || dependency.stage === "rejected" || (dependency.stage === "not-needed" && !isDoneElsewhere(dependency));
 }

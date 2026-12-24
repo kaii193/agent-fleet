@@ -315,6 +315,10 @@ body.is-resizing {
   background: color-mix(in srgb, var(--failed) 10%, var(--panel));
 }
 
+.error-banner button {
+  flex-shrink: 0;
+}
+
 .body {
   flex: 1;
   min-height: 0;
@@ -3846,4 +3850,78 @@ tbody.is-expanded {
 .task-detail .chip,
 .task-detail .role-tag {
   color: var(--ink);
+}
+
+.needs-you-count {
+  padding: 6px 12px;
+  border-radius: 10px;
+  color: var(--muted);
+}
+
+.needs-you-count b {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.needs-you-count.active {
+  border-color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 12%, var(--panel));
+  color: var(--ink);
+}
+
+.needs-you-count.active b {
+  color: var(--attention);
+}
+
+.task-column.drop-target {
+  outline: 2px dashed var(--running);
+  outline-offset: -2px;
+}
+
+.card-confirm {
+  justify-self: start;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border: 1px solid var(--attention);
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.card-confirm:hover,
+.card-confirm:focus-visible {
+  background: color-mix(in srgb, var(--attention) 14%, var(--panel));
+}
+
+.setup-todos {
+  display: grid;
+  gap: 6px;
+}
+
+.setup-todos ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.setup-todos button {
+  justify-self: start;
+}
+
+.delivery-reason {
+  grid-column: 1 / -1;
+  padding: 8px 10px;
+  border-left: 4px solid var(--queued);
+  background: var(--soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.delivery-reason.standing-setup,
+.delivery-reason.standing-needs-person {
+  border-left-color: var(--attention);
+}
+
+.delivery-reason .setup-todos {
+  margin-top: 6px;
 }

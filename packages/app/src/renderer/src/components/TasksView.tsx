@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { BOARD_COLUMNS, groupKeyOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type GroupKey } from "../board-groups";
+import { BOARD_COLUMNS, groupKeyOf, isNeedsYouGroup, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
+import { setupTargetsOf, type SetupTarget } from "../board-pull-requests";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { summarizeFailure } from "../failure-text";
+import { pullRequestActionOf } from "../task-detail-model";
 import { dependencyNamesOf, statusLineOf } from "../task-status-line";
 import { AgentChip } from "./ActiveAgents";
 
@@ -16,13 +18,11 @@ interface TasksViewProps {
   onSelectTask: (taskId: string) => void;
   onStartTask: (taskId: string) => void;
   onHoldTask: (taskId: string) => void;
+  onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   onTaskContextMenu: (task: Task, event: MouseEvent) => void;
 }
 
-interface DropTarget {
-  group: GroupKey;
-  move: "start" | "hold";
-}
+type DropTarget = { move: "start" | "hold"; group: GroupKey } | { move: "confirm-setup"; column: ColumnKey };
 
 const DRAG_TYPE = "application/x-agent-fleet-task";
 const DROP_TARGETS: Partial<Record<TaskStage, DropTarget>> = {
@@ -30,6 +30,8 @@ const DROP_TARGETS: Partial<Record<TaskStage, DropTarget>> = {
   failed: { group: "queued", move: "start" },
   backlog: { group: "on-hold", move: "hold" },
 };
+const SETUP_DROP_TARGET: DropTarget = { move: "confirm-setup", column: "finished" };
+const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "setup", "pull-request", "waiting-merge"]);
 const PRIORITIES_SHOWN: ReadonlySet<TaskPriority> = new Set(["P0", "P1"]);
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
@@ -73,6 +75,9 @@ interface TaskCardProps {
   task: Task;
   group: GroupKey;
   repositoryName: string;
+  pullRequestAction: string | null;
+  setupTargets: readonly SetupTarget[];
+  onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   waitsFor: readonly string[];
   workingAgents: readonly ActiveAgent[];
   isSelected: boolean;
@@ -82,9 +87,9 @@ interface TaskCardProps {
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
-function TaskCard({ task, group, repositoryName, waitsFor, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
-  const statusLine = statusLineOf(task, { group, waitsFor });
-  const needsPerson = group === "decide";
+function TaskCard({ task, group, repositoryName, pullRequestAction, setupTargets, onConfirmSetup, waitsFor, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
+  const statusLine = statusLineOf(task, { group, waitsFor, pullRequestAction });
+  const needsPerson = isNeedsYouGroup(group);
   const featureId = featureIdOf(task);
   const featureStyle = featureId ? ({ "--feature-hue": featureHue(featureId) } as CSSProperties) : undefined;
   return (
@@ -93,7 +98,7 @@ function TaskCard({ task, group, repositoryName, waitsFor, workingAgents, isSele
       data-testid="task-item"
       data-task-id={task.id}
       data-stage={task.stage}
-      draggable={Boolean(DROP_TARGETS[task.stage])}
+      draggable={group === "setup" || Boolean(DROP_TARGETS[task.stage])}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       onContextMenu={onContextMenu}
@@ -112,6 +117,26 @@ function TaskCard({ task, group, repositoryName, waitsFor, workingAgents, isSele
       <span className={needsPerson ? "task-card-note attention" : "task-card-note clamp-2"} data-testid="task-status-line" title={needsPerson ? undefined : statusLine}>
         {statusLine}
       </span>
+      {setupTargets.length > 0 && (
+        <span
+          role="button"
+          tabIndex={0}
+          className="card-confirm"
+          data-testid="card-confirm-setup"
+          onClick={(event) => {
+            event.stopPropagation();
+            onConfirmSetup(setupTargets);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            event.stopPropagation();
+            onConfirmSetup(setupTargets);
+          }}
+        >
+          Confirm setup is done
+        </span>
+      )}
       {workingAgents.length > 0 && (
         <span className="task-card-agents">
           {workingAgents.map((agent) => (
@@ -152,23 +177,27 @@ function TaskCard({ task, group, repositoryName, waitsFor, workingAgents, isSele
 function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<GroupKey, Task[]> {
   const byGroup = new Map<GroupKey, Task[]>();
   for (const task of tasks) {
-    if (task.integrationBranch) continue;
     const key = groupKeyOf(task, board);
+    if (task.integrationBranch && !FEATURE_GROUPS_SHOWN.has(key)) continue;
     byGroup.set(key, [...(byGroup.get(key) ?? []), task]);
   }
   return byGroup;
 }
 
-export function TasksView({ activeAgentsByTask, tasks, board, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onTaskContextMenu }: TasksViewProps) {
+export function TasksView({ activeAgentsByTask, tasks, board, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu }: TasksViewProps) {
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<GroupKey>>(new Set());
   const revealTimer = useRef<number | undefined>(undefined);
   const receivingGroup = useRef<HTMLElement | null>(null);
   const dropTargetOf = (taskId: string | null): DropTarget | undefined => {
     const task = taskId ? board.tasksById.get(taskId) : undefined;
-    return task && DROP_TARGETS[task.stage];
+    if (!task) return undefined;
+    return groupKeyOf(task, board) === "setup" ? SETUP_DROP_TARGET : DROP_TARGETS[task.stage];
   };
-  const acceptingGroup = dropTargetOf(draggedId)?.group ?? null;
+  const draggedTarget = dropTargetOf(draggedId);
+  const acceptingGroup = draggedTarget && draggedTarget.move !== "confirm-setup" ? draggedTarget.group : null;
+  const acceptingColumn = draggedTarget?.move === "confirm-setup" ? draggedTarget.column : null;
+  const setupTargetsFor = (task: Task) => (groupKeyOf(task, board) === "setup" ? setupTargetsOf(pullRequestsOf(task, board)) : []);
   const tasksByGroup = groupTasks(tasks, board);
 
   useEffect(() => {
@@ -188,13 +217,15 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
     setDraggedId(null);
   };
 
-  const dropOn = (event: DragEvent<HTMLElement>, group: GroupKey) => {
+  const dropOn = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     const taskId = event.dataTransfer.getData(DRAG_TYPE);
     const target = dropTargetOf(taskId);
     endDrag();
-    if (target?.group !== group) return;
-    if (target.move === "start") onStartTask(taskId);
+    const task = board.tasksById.get(taskId);
+    if (!task || !target) return;
+    if (target.move === "confirm-setup") onConfirmSetup(setupTargetsFor(task));
+    else if (target.move === "start") onStartTask(taskId);
     else onHoldTask(taskId);
   };
 
@@ -215,6 +246,9 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
       task={task}
       group={group}
       repositoryName={projects.find((project) => project.id === task.homeProjectId)?.name ?? "unknown"}
+      pullRequestAction={pullRequestActionOf(task, board)}
+      setupTargets={setupTargetsFor(task)}
+      onConfirmSetup={onConfirmSetup}
       waitsFor={dependencyNamesOf(task, board.tasksById)}
       workingAgents={activeAgentsByTask.get(task.id) ?? []}
       isSelected={task.id === selectedTaskId}
@@ -245,7 +279,7 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
         onDragOver={(event) => {
           if (isAccepting) event.preventDefault();
         }}
-        onDrop={(event) => dropOn(event, group.key)}
+        onDrop={isAccepting ? dropOn : undefined}
       >
         {group.startsCollapsed ? (
           <button type="button" className="task-group-head" aria-expanded={isOpen} data-testid={`task-group-toggle-${group.key}`} onClick={() => toggleGroup(group.key)}>
@@ -264,15 +298,25 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
   const renderColumn = (column: BoardColumn) => {
     const count = column.groups.reduce((total, group) => total + (tasksByGroup.get(group.key)?.length ?? 0), 0);
     const isReceiving = column.groups.some((group) => group.key === acceptingGroup);
+    const isAcceptingColumn = column.key === acceptingColumn;
     return (
-      <section className={`task-column column-${column.key}`} key={column.key} data-testid={`task-column-${column.key}`}>
+      <section
+        className={`task-column column-${column.key}${isAcceptingColumn ? " drop-target" : ""}`}
+        key={column.key}
+        data-testid={`task-column-${column.key}`}
+        onDragOver={(event) => {
+          if (isAcceptingColumn) event.preventDefault();
+        }}
+        onDrop={isAcceptingColumn ? dropOn : undefined}
+      >
         <header className="task-column-head">
           <h2>{column.title}</h2>
           <span className="count">{count}</span>
         </header>
         <div className="task-column-body">
           {column.groups.map(renderGroup)}
-          {count === 0 && !isReceiving && <p className="task-column-empty">{column.emptyText}</p>}
+          {isAcceptingColumn && <p className="task-column-empty">Drop here to confirm its setup is done</p>}
+          {count === 0 && !isReceiving && !isAcceptingColumn && <p className="task-column-empty">{column.emptyText}</p>}
         </div>
       </section>
     );

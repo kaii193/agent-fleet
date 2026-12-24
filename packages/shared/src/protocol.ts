@@ -101,6 +101,7 @@ export interface DaemonMethods {
   listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
   saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
   listWorkerActivity: { params: { id: string }; result: WorkerActivity[] };
+  confirmPullRequestSetup: { params: { url: string; items: string[] }; result: PullRequestReview[] };
   reviewPullRequestsNow: { params: { id?: string }; result: PullRequestReview[] };
   runWorkerNow: { params: { id: string }; result: WorkerInfo[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
@@ -229,6 +230,7 @@ export const DAEMON_METHOD_NAMES = [
   "listPullRequestReviews",
   "saveWorkerSettings",
   "listWorkerActivity",
+  "confirmPullRequestSetup",
   "reviewPullRequestsNow",
   "runWorkerNow",
   "unarchiveTasks",

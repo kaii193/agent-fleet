@@ -23,6 +23,7 @@ import { groupByTask, listActiveAgents } from "./active-agents";
 import type { BoardContext } from "./board-groups";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
+import { ThemeSelect } from "./components/ThemeSelect";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
@@ -521,6 +522,7 @@ export function App() {
               Reconnect
             </button>
           )}
+          <ThemeSelect />
         </header>
         <div className="toolbar">
           <div className="tabs" role="tablist">

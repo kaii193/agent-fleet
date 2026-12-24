@@ -1,33 +1,24 @@
 :root {
-  --bg: #f1f2f4;
-  --panel: #ffffff;
-  --soft: #f7f8f9;
-  --ink: #15171a;
-  --muted: #646a73;
-  --line: #e1e3e7;
-  --running: #2457d6;
-  --attention: #e04f00;
-  --failed: #c8292f;
-  --done: #1a7f45;
-  --queued: #7b818a;
+  --bg: light-dark(#f1f2f4, #121315);
+  --panel: light-dark(#ffffff, #1b1c1f);
+  --soft: light-dark(#f7f8f9, #232428);
+  --ink: light-dark(#15171a, #eceef1);
+  --muted: light-dark(#60666f, #9da2ab);
+  --line: light-dark(#e1e3e7, #2d2f34);
+  --running: light-dark(#2457d6, #7ea2ff);
+  --attention: light-dark(#b13e00, #ff8a4c);
+  --failed: light-dark(#be272d, #ff6b70);
+  --done: light-dark(#187741, #52c787);
+  --queued: light-dark(#62676e, #80858e);
+  color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121315;
-    --panel: #1b1c1f;
-    --soft: #232428;
-    --ink: #eceef1;
-    --muted: #9da2ab;
-    --line: #2d2f34;
-    --running: #7ea2ff;
-    --attention: #ff8a4c;
-    --failed: #ff6b70;
-    --done: #52c787;
-    --queued: #80858e;
-    color-scheme: dark;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {
@@ -305,6 +296,11 @@ body.is-resizing {
 
 .connection-disconnected {
   color: var(--failed);
+}
+
+.theme-select {
+  padding: 5px 8px;
+  font-size: 13px;
 }
 
 .error-banner {
@@ -2465,16 +2461,7 @@ button.skill-option:hover {
 .feature-row,
 .chip.feature,
 .chip.feature-tag {
-  --feature-color: hsl(var(--feature-hue) 36% 44%);
-}
-
-@media (prefers-color-scheme: dark) {
-  .task-card.in-feature,
-  .feature-row,
-  .chip.feature,
-  .chip.feature-tag {
-    --feature-color: hsl(var(--feature-hue) 40% 70%);
-  }
+  --feature-color: light-dark(hsl(var(--feature-hue) 36% 33%), hsl(var(--feature-hue) 40% 70%));
 }
 
 .chip.feature,

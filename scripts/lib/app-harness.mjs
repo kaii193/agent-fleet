@@ -183,6 +183,7 @@ async function openPage(port, shotsDir) {
     if (exceptionDetails) throw new Error(`In the page: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
     return result.value;
   };
+  const emulateSystemTheme = (theme) => send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
   const selector = (testId) => JSON.stringify(`[data-testid="${testId}"]`);
   await send("Page.enable");
   return {
@@ -194,9 +195,17 @@ async function openPage(port, shotsDir) {
         const box = document.querySelector(${JSON.stringify(cssSelector)}).getBoundingClientRect();
         return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       })()`),
-    runBeforeLoad: (source) => send("Page.addScriptToEvaluateOnNewDocument", { source }),
-    reload: () => send("Page.reload"),
     close: () => socket.close(),
+    quitApp: () => socket.send(JSON.stringify({ id: nextId++, method: "Browser.close" })),
+    emulateSystemTheme,
+    followRealSystemTheme: () => send("Emulation.setEmulatedMedia", { features: [] }),
+    runOnEveryNewDocument: (source) => send("Page.addScriptToEvaluateOnNewDocument", { source }),
+    startReload: () => send("Page.reload"),
+    accessibilityOf: async (testId) => {
+      const { result } = await send("Runtime.evaluate", { expression: `document.querySelector(${selector(testId)})` });
+      const { nodes } = await send("Accessibility.getPartialAXTree", { objectId: result.objectId, fetchRelatives: false });
+      return { role: nodes[0].role?.value, name: nodes[0].name?.value, value: nodes[0].value?.value };
+    },
     exists: (testId) => evaluate(`Boolean(document.querySelector(${selector(testId)}))`),
     text: (testId) => evaluate(`document.querySelector(${selector(testId)})?.textContent ?? null`),
     click: (testId) => evaluate(`document.querySelector(${selector(testId)}).click()`),
@@ -208,12 +217,12 @@ async function openPage(port, shotsDir) {
       })()`),
     press: (key, code) => send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code }),
     resize: async (width, height, theme) => {
-      await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
+      await emulateSystemTheme(theme);
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
     },
-    shoot: async (name) => {
-      const { data } = await send("Page.captureScreenshot", { format: "png" });
+    shoot: async (name, clip) => {
+      const { data } = await send("Page.captureScreenshot", { format: "png", ...(clip && { clip: { ...clip, scale: 1 } }) });
       writeFileSync(join(shotsDir, `${name}.png`), Buffer.from(data, "base64"));
     },
   };
@@ -252,6 +261,12 @@ export async function withIsolatedApp({ name, projects, createState, environment
     daemonProcess = null;
   };
   const waitForConnection = () => waitUntil("daemon connected", async () => (await page.text("connection-status")) === "daemon connected", 30_000);
+  const reloadPage = async () => {
+    await page.evaluate("window.isBeforeReload = true");
+    await page.startReload();
+    await waitUntil("the page to reload", () => page.evaluate("window.isBeforeReload === undefined").catch(() => false));
+    await waitForConnection();
+  };
   const restartDaemon = async () => {
     await stopDaemon();
     await waitUntil("the app to notice", async () => (await page.text("connection-status")) === "daemon disconnected");
@@ -269,7 +284,7 @@ export async function withIsolatedApp({ name, projects, createState, environment
     page = await openPage(port, shotsDir);
     await waitForConnection();
     await page.resize(viewport.width, viewport.height, "light");
-    return { page, openMain };
+    return page;
   };
   const stopApp = async () => {
     page?.close();
@@ -280,12 +295,10 @@ export async function withIsolatedApp({ name, projects, createState, environment
     app = null;
   };
   const restartApp = async () => {
-    const main = await openMain();
+    page.quitApp();
+    if (!(await waitForExit(app))) throw new Error("The app did not quit");
     page.close();
     page = null;
-    await main.evaluate(`(() => { const { app } = require("electron"); setTimeout(() => app.quit(), 300); })()`);
-    main.close();
-    if (!(await waitForExit(app))) throw new Error("The app did not quit");
     app = null;
     return startApp();
   };
@@ -293,7 +306,7 @@ export async function withIsolatedApp({ name, projects, createState, environment
     await startDaemon();
     relay = await startRecordingRelay(relayPipe, daemonPipe, changeTask);
     await startApp();
-    await use({ ...sandbox, page, daemon, requests: relay.requests, restartDaemon, restartApp, openMain: () => openMain() });
+    await use({ ...sandbox, page, daemon, requests: relay.requests, restartDaemon, restartApp, reloadPage, openMain: () => openMain() });
   } finally {
     await stopApp();
     relay?.stop();

@@ -53,14 +53,14 @@ interface Page {
   click: (testId: string) => Promise<void>;
   shoot: (name: string) => Promise<void>;
   resize: (width: number, height: number, theme: "light" | "dark") => Promise<void>;
-  runBeforeLoad: (source: string) => Promise<void>;
-  reload: () => Promise<void>;
+  runOnEveryNewDocument: (source: string) => Promise<void>;
+  startReload: () => Promise<void>;
 }
 
 interface AppSession {
   page: Page;
   requests: Array<{ method: string; ok: boolean | null }>;
-  restartApp: () => Promise<{ page: Page }>;
+  restartApp: () => Promise<Page>;
   openMain: () => Promise<{ evaluate: (expression: string) => Promise<any>; close: () => void }>;
 }
 
@@ -234,13 +234,13 @@ async function checkConfirmFromCard(page: Page, check: Check): Promise<void> {
 }
 
 async function reloadCounting(page: Page): Promise<void> {
-  await page.reload();
+  await page.startReload();
   await waitUntil("the app after a reload", () => page.exists("needs-you-count"), 30_000);
   await sleep(1_500);
 }
 
 async function checkNotifications({ page, restartApp, openMain }: AppSession, check: Check): Promise<Page> {
-  await page.runBeforeLoad(COUNT_NOTIFICATIONS);
+  await page.runOnEveryNewDocument(COUNT_NOTIFICATIONS);
   await page.evaluate(`localStorage.removeItem("${ANNOUNCED}")`);
   await reloadCounting(page);
   const first = await shownNotifications(page);
@@ -268,11 +268,11 @@ async function checkNotifications({ page, restartApp, openMain }: AppSession, ch
   await reloadCounting(page);
   const afterReload = await shownNotifications(page);
   const keysBefore: string = await page.evaluate(`localStorage.getItem("${ANNOUNCED}")`);
-  const { page: reopened } = await restartApp();
+  const reopened = await restartApp();
   await waitUntil("the reopened app", () => reopened.exists("needs-you-count"), 30_000);
   await sleep(1_500);
   const keysAfter: string = await reopened.evaluate(`localStorage.getItem("${ANNOUNCED}")`);
-  await reopened.runBeforeLoad(COUNT_NOTIFICATIONS);
+  await reopened.runOnEveryNewDocument(COUNT_NOTIFICATIONS);
   await reloadCounting(reopened);
   const afterRestart = await shownNotifications(reopened);
   check("4. opening the app again announces nothing old", afterReload.length === 0 && afterRestart.length === 0 && keysBefore === keysAfter && keysBefore.includes("task:pending"), `after a reload=${afterReload.length}, after a restart=${afterRestart.length}, remembered list unchanged=${keysBefore === keysAfter}`);
@@ -282,7 +282,7 @@ async function checkNotifications({ page, restartApp, openMain }: AppSession, ch
 async function checkTray({ openMain }: AppSession, page: Page, shotsDir: string, check: Check): Promise<void> {
   const main = await openMain();
   await main.evaluate(RECORD_TRAY);
-  await page.reload();
+  await page.startReload();
   await waitUntil("the app after a reload", () => page.exists("needs-you-count"), 30_000);
   await waitUntil("the tray to be set", () => main.evaluate(`Boolean(globalThis.__tray.tooltip && globalThis.__tray.image)`));
   const { tooltip, image } = await main.evaluate(`globalThis.__tray`);

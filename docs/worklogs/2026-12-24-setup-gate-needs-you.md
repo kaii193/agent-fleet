@@ -27,6 +27,8 @@ A person sees every pull request that waits for them, does the setup, confirms i
 - The time of the worker's last check is read back from its activity log at start, so a daemon restart does not make items leave "Needs you" and return.
 - An agent's fix task that waits for a person puts its pull request in "Pull request needs you", naming that task.
 - `daemon-client.ts` dropped the notification `pull-request-reviews-updated`, so the app only saw new reviews after a reload. The list is now typed against the protocol, and a missing name fails the type check.
+- Merging with the theme choice kept both sides. `withIsolatedApp` has one `restartApp`, which returns the page, because both checks need it.
+- The end-to-end results below were repeated on the merged code; the unit test line is from before the merge.
 
 ## How to verify
 
@@ -37,6 +39,7 @@ node scripts/e2e/stuck-check.ts
 node scripts/e2e/rescue-check.ts
 node scripts/e2e/board-layout-check.mjs
 node scripts/e2e/task-detail-check.mjs
+node scripts/e2e/theme-check.mjs
 pnpm exec vitest run packages
 ```
 
@@ -51,6 +54,7 @@ They start isolated daemons and apps with a fake GitHub and call no model.
 21/21 checks passed          rescue-check.ts
 73/73 checks passed          board-layout-check.mjs
 88/88 checks passed          task-detail-check.mjs
+31/31 checks passed          theme-check.mjs
 Tests  330 passed (330)      packages/daemon and packages/app
 ```
 

@@ -15,6 +15,7 @@ const agentFleetApi: AgentFleetApi = {
   restartDaemon: () => ipcRenderer.invoke(IPC_CHANNELS.restartDaemon),
   showWindow: () => ipcRenderer.invoke(IPC_CHANNELS.showWindow),
   setAttention: (attention) => ipcRenderer.invoke(IPC_CHANNELS.setAttention, attention),
+  setWindowTheme: (choice) => ipcRenderer.invoke(IPC_CHANNELS.setWindowTheme, choice),
   onNotification: (listener) => subscribe(IPC_CHANNELS.notification, listener),
   onStatus: (listener) => subscribe(IPC_CHANNELS.status, listener),
 };

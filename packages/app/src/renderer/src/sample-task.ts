@@ -24,6 +24,7 @@ export function makeTask(overrides: Partial<Task>): Task {
     diagnosisCount: 0,
     diagnosisNote: null,
     failureSummary: null,
+    descriptionSummary: null,
     reviewSummary: null,
     passedSteps: [],
     archivedAt: null,

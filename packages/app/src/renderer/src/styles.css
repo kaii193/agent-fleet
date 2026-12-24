@@ -1455,24 +1455,6 @@ button.task-group-head {
   color: var(--running);
 }
 
-.approval {
-  display: grid;
-  gap: 8px;
-  margin: 16px 0;
-  padding: 12px;
-  border: 1px solid var(--attention);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--attention) 8%, var(--panel));
-}
-
-.approval textarea {
-  resize: vertical;
-}
-
-.approval > button {
-  justify-self: start;
-}
-
 .task-runs {
   list-style: none;
   margin: 0;
@@ -2739,22 +2721,6 @@ button.skill-option:hover {
   font-weight: 600;
 }
 
-.failure-summary-detail {
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--attention) 9%, transparent);
-  color: var(--ink);
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.failure-details > summary {
-  cursor: pointer;
-  color: var(--muted);
-  margin-top: 8px;
-}
-
 .feature-row-meta .failure-box {
   flex: 1 1 100%;
 }
@@ -3582,4 +3548,315 @@ tbody.is-expanded {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.task-detail {
+  --text-width: 68ch;
+}
+
+.task-detail .task-modal-head .task-title {
+  font-size: 20px;
+}
+
+.task-head-facts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.task-end-reason {
+  max-width: var(--text-width);
+  margin: 4px 0 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.task-detail .task-modal-body {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding-top: 16px;
+}
+
+.task-detail .task-modal-body p,
+.task-detail .task-modal-body li,
+.task-detail .task-modal-body blockquote {
+  max-width: var(--text-width);
+  overflow-wrap: anywhere;
+}
+
+.task-detail .task-modal-body > p,
+.detail-block p {
+  margin: 0;
+}
+
+.detail-block {
+  display: grid;
+  gap: 8px;
+}
+
+.detail-block > h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.detail-block ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.task-summary-text {
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.detail-block.needs-you {
+  padding: 14px 16px;
+  border: 2px solid var(--attention);
+  border-left-width: 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--attention) 9%, var(--panel));
+}
+
+.needs-you-action {
+  font-weight: 600;
+}
+
+.task-control {
+  display: grid;
+  gap: 8px;
+}
+
+.task-control textarea {
+  resize: vertical;
+}
+
+.task-control > button {
+  justify-self: start;
+}
+
+.task-detail ::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.task-detail .needs-you .muted,
+.task-detail .needs-you ::placeholder {
+  color: color-mix(in srgb, var(--ink) 78%, var(--panel));
+}
+
+.detail-block .progress-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.progress-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 14px;
+}
+
+.progress-icon,
+.progress-word {
+  color: var(--muted);
+}
+
+.progress-word {
+  font-size: 12px;
+}
+
+.progress-done .progress-icon {
+  color: var(--done);
+}
+
+.progress-current {
+  border-color: var(--running);
+  font-weight: 600;
+}
+
+.progress-current .progress-icon,
+.progress-current .progress-word {
+  color: var(--running);
+}
+
+.progress-stopped {
+  border-color: var(--failed);
+}
+
+.progress-stopped .progress-icon,
+.progress-stopped .progress-word {
+  color: var(--failed);
+}
+
+.detail-block .progress-links {
+  padding: 0;
+  list-style: none;
+}
+
+.detail-block .criteria {
+  display: grid;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.task-detail .task-modal-body .criteria > li {
+  max-width: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.criterion > summary {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.criterion > summary:hover {
+  background: var(--soft);
+}
+
+.criterion-mark {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+
+.mark-met {
+  color: var(--done);
+}
+
+.mark-not-met {
+  color: var(--failed);
+}
+
+.mark-unchecked {
+  color: var(--muted);
+}
+
+.criterion-outcome {
+  max-width: var(--text-width);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.criterion-body {
+  display: grid;
+  gap: 8px;
+  margin: 0 6px 12px 120px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--line);
+}
+
+.task-detail code {
+  overflow-wrap: anywhere;
+}
+
+.block-code {
+  display: block;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--soft);
+}
+
+.task-detail summary {
+  cursor: pointer;
+}
+
+.task-detail summary:focus-visible {
+  outline: 2px solid var(--running);
+  outline-offset: 2px;
+}
+
+.full-text {
+  font-size: 13px;
+}
+
+.full-text > summary {
+  color: var(--muted);
+}
+
+.needs-you .full-text > summary {
+  color: inherit;
+}
+
+.detail-section {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.detail-section > summary {
+  padding: 10px 14px;
+}
+
+.detail-section-title {
+  font-weight: 600;
+}
+
+.detail-section-body {
+  padding: 0 14px 14px;
+}
+
+.detail-section-body .task-documents {
+  margin-top: 0;
+}
+
+.failure-raw {
+  white-space: pre-wrap;
+}
+
+.task-actions .danger {
+  margin-left: auto;
+  color: var(--failed);
+}
+
+.task-detail .badge {
+  color: var(--ink);
+  border: 1px solid currentColor;
+}
+
+.task-detail .badge-running,
+.task-detail .task-stage-planning,
+.task-detail .task-stage-developing,
+.task-detail .task-stage-reviewing {
+  border-color: var(--running);
+}
+
+.task-detail .badge-failed,
+.task-detail .badge-interrupted,
+.task-detail .task-stage-failed,
+.task-detail .task-stage-rejected {
+  border-color: var(--failed);
+}
+
+.task-detail .badge-succeeded,
+.task-detail .task-stage-done {
+  border-color: var(--done);
+}
+
+.task-detail .task-stage-awaiting-approval,
+.task-detail .task-stage-needs-input {
+  border-color: var(--attention);
+}
+
+.task-detail .chip,
+.task-detail .role-tag {
+  color: var(--ink);
 }

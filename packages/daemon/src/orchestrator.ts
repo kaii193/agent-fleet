@@ -76,7 +76,7 @@ import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-
 import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
-import type { PlainSummarizer } from "./plain-summary.ts";
+import type { DescriptionSummarizer, DescriptionToSummarize, PlainSummarizer } from "./plain-summary.ts";
 import { parseClosureReference, verifyClosureReference, type ClosureReferenceInput } from "./closure-reference.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
@@ -123,6 +123,7 @@ export interface OrchestratorDependencies {
   now: () => Date;
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
+  summarizeDescription?: DescriptionSummarizer;
   // How long to wait before re-running a check that failed for a passing reason, and how often to
   // poll a service a "Ready when" start command is bringing up (phase 3).
   checkRetryDelaysMs?: readonly number[];
@@ -213,6 +214,7 @@ const DEFAULT_REVIEW_ROUNDS = 20;
 const DEFAULT_CHECK_RETRY_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
 const DEFAULT_READY_POLL_MS = 3000;
 const DEFAULT_TARGET_BRANCH = "main";
+const ENV_FILE = ".env";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
 const TEAM_FILE_POLL_MS = 2000;
 const DEFAULT_RISK_WORKFLOW_IDS: Record<TaskRisk, string> = { low: "quick", medium: "standard", high: "high-risk" };
@@ -849,7 +851,9 @@ export class RunOrchestrator {
     if (draft.mode.kind === "workflow") this.team.requireWorkflow(draft.mode.workflowId);
     const homeProjectId = this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.homeProjectId;
     if (homeProjectId) this.assertTargetBranchAllowed(homeProjectId, draft.targetBranch);
-    return this.taskCoordinator.updateTask(taskId, draft);
+    const updated = await this.taskCoordinator.updateTask(taskId, draft);
+    this.fillDescriptionSummaries();
+    return updated;
   }
 
   async startTasks(taskIds: readonly string[]): Promise<Task[]> {
@@ -906,6 +910,26 @@ export class RunOrchestrator {
       })
       .catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
     this.taskCoordinator.fillMissingSummaries().catch((error: unknown) => this.deps.reportError("Summarizing stopped tasks failed", error));
+    this.fillDescriptionSummaries();
+  }
+
+  private fillDescriptionSummaries(): void {
+    this.taskCoordinator.fillDescriptionSummaries().catch((error: unknown) => this.deps.reportError("Summarizing what the tasks do failed", error));
+  }
+
+  summarizeTaskOnOpen(taskId: string): { accepted: true } {
+    this.taskCoordinator
+      .summarizeDescriptionOf(taskId)
+      .then(() => this.fillDescriptionSummaries())
+      .catch((error: unknown) => this.deps.reportError(`Summarizing what task ${taskId} does failed`, error));
+    return { accepted: true };
+  }
+
+  private async summarizeMaskedDescription({ title, description }: DescriptionToSummarize): Promise<string | null> {
+    if (!this.deps.summarizeDescription) return null;
+    const mask = new SecretMask();
+    mask.replace(await this.readSecretsOf((linkPaths) => [...linkPaths, ENV_FILE]));
+    return this.deps.summarizeDescription({ title: mask.mask(title), description: mask.mask(description) });
   }
 
   // Starting a task can run its acceptance commands first (minutes of real evals), so each start
@@ -1300,6 +1324,7 @@ export class RunOrchestrator {
       notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
       reportError: (message, error) => this.deps.reportError(message, error),
       summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
+      summarizeDescription: (task) => this.summarizeMaskedDescription(task),
       antiStuckOf: (projectId) => this.antiStuckOf(projectId),
       checkEnvironment: (projectId) => this.checkEnvironment(projectId),
       snapshotRun: async (runId, ref, message) => {
@@ -2245,11 +2270,15 @@ export class RunOrchestrator {
   }
 
   private async refreshSecrets(): Promise<void> {
+    this.secrets.replace(await this.readSecretsOf((linkPaths) => linkPaths));
+  }
+
+  private async readSecretsOf(envFilesOf: (linkPaths: readonly string[]) => readonly string[]): Promise<string[]> {
     const values: string[] = [];
     for (const project of this.projects) {
-      values.push(...(await readLinkedEnvValues(project.repoPath, this.repositorySettings.get(project.id)?.linkPaths ?? [])));
+      values.push(...(await readLinkedEnvValues(project.repoPath, envFilesOf(this.repositorySettings.get(project.id)?.linkPaths ?? []))));
     }
-    this.secrets.replace(values);
+    return values;
   }
 
   private recordEvent(runId: string, rawEvent: RunEvent): void {

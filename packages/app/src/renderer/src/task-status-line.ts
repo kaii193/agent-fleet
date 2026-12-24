@@ -12,7 +12,7 @@ export interface StatusLineContext {
 const TRAILING_REFERENCE_PATTERN = /\s*\(([^()]*#\d+)\)\s*$/;
 const SHORT_TITLE_LENGTH = 28;
 
-function shortNameOf(title: string): string {
+export function shortNameOf(title: string): string {
   const reference = TRAILING_REFERENCE_PATTERN.exec(title)?.[1];
   if (reference) return reference.slice(reference.indexOf("#"));
   return title.length <= SHORT_TITLE_LENGTH ? title : `${title.slice(0, SHORT_TITLE_LENGTH)}…`;

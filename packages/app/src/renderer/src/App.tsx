@@ -443,6 +443,8 @@ export function App() {
     [reportError],
   );
 
+  const requestTaskSummary = useCallback((taskId: string) => void callDaemon("summarizeTaskOnOpen", { taskId }).catch(reportError), [reportError]);
+
   const loadDiff = async (runId: string): Promise<string> => {
     try {
       return (await callDaemon("getRunDiff", { runId })).diff;
@@ -754,10 +756,13 @@ export function App() {
           </div>
           {selectedTask && (
             <TaskDetail
+              key={selectedTask.id}
               task={selectedTask}
               tasks={state.tasks}
               projects={state.projects}
               runs={state.runs}
+              board={board}
+              onSummaryMissing={requestTaskSummary}
               onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
               onLoadDocuments={loadTaskDocuments}
               onApprove={approveTask}

@@ -93,6 +93,12 @@ function truncate(text: string): string {
   return `${text.slice(0, MAX_DOCUMENT_CHARACTERS)}\n… (truncated; ${text.length - MAX_DOCUMENT_CHARACTERS} more characters in the file)`;
 }
 
+function describeRescueGiveUp({ rescueGaveUp }: Task) {
+  if (!rescueGaveUp) return null;
+  const { rootCause, why, needed, rescues, at } = rescueGaveUp;
+  return { rootCause, why, needed, rescues, at };
+}
+
 function summarizeTask(task: Task, projects: readonly Project[]) {
   return {
     taskId: task.id,
@@ -104,6 +110,7 @@ function summarizeTask(task: Task, projects: readonly Project[]) {
     risk: task.risk ?? "decided by the supervisor",
     ...(task.integrationBranch ? { integrationBranch: task.integrationBranch, subTasks: task.dependsOn.length } : {}),
     ...(task.parentId ? { parentTaskId: task.parentId } : {}),
+    rescueGaveUp: describeRescueGiveUp(task),
     updatedAt: task.updatedAt,
   };
 }
@@ -133,6 +140,7 @@ function describeNextStep(task: Task): string {
   if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
   if (task.stage === "awaiting-approval") return `Waiting for a person to approve the ${step?.role === "plan" ? "plan" : "review"} in the Agent Fleet app.`;
   if (task.stage === "done") return "Finished; the developers' work was gathered into a fleet/ branch of each repository.";
+  if (task.rescueGaveUp) return `The Task Rescue Worker gave up on it and nothing runs until its owner decides. Root cause: ${task.rescueGaveUp.rootCause} To decide: ${task.rescueGaveUp.needed} When the user asks: answer_task gives the answer and resumes it, update_task changes the task (the worker then looks at it again), start_tasks resumes it as it is.`;
   if (task.stage === "failed") return `Stopped: ${task.failureSummary ?? task.failureReason ?? "unknown reason"}. When the user asks, start_tasks resumes it from the step that stopped.`;
   if (task.stage === "rejected") return "Rejected by a person.";
   if (task.stage === "not-needed") return describeNoLongerNeeded(task);
@@ -386,7 +394,7 @@ export const TOOLS: readonly McpTool[] = [
   defineTool({
     name: "list_tasks",
     title: "List Agent Fleet tasks",
-    description: "List Agent Fleet tasks, newest first, optionally only those in one stage.",
+    description: "List Agent Fleet tasks, newest first, optionally only those in one stage. `rescueGaveUp` is set on a stopped task the Task Rescue Worker will not touch again: its root cause and what its owner must decide; null on every other task.",
     input: z.object({
       stage: z.enum(TASK_STAGES).optional().describe("Only tasks in this stage."),
       limit: z.number().int().min(1).max(MAX_TASK_LIMIT).optional().describe(`How many tasks to return (default ${DEFAULT_TASK_LIMIT}).`),
@@ -403,7 +411,7 @@ export const TOOLS: readonly McpTool[] = [
   defineTool({
     name: "get_task",
     title: "Get an Agent Fleet task",
-    description: "Show one task in detail: stage, what happens next, the order repositories change in, every agent run, the review verdict, and the plan and review documents.",
+    description: "Show one task in detail: stage, what happens next, the order repositories change in, every agent run, the review verdict, and the plan and review documents. For a task the Task Rescue Worker gave up on, `rescueGaveUp` holds the root cause, why it gave up and what to decide; `rescueAttempts` lists each rescue.",
     input: z.object({ task_id: z.string().min(1).describe(`Task id, or a unique prefix of at least ${MIN_TASK_ID_PREFIX} characters.`) }),
     async run(args, daemon) {
       const [tasks, projects, runs, agents] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {}), daemon("listRuns", {}), daemon("listAgents", {})]);
@@ -418,6 +426,7 @@ export const TOOLS: readonly McpTool[] = [
         dependsOn: task.dependsOn.map((dependencyId) => tasks.find((candidate) => candidate.id === dependencyId)?.title ?? dependencyId),
         readinessNote: task.readinessNote,
         next: describeNextStep(task),
+        rescueAttempts: task.rescueAttempts ?? [],
         steps: describeWorkflow(task, agents),
         currentStep: task.steps[task.stepIndex]?.role ?? null,
         repositoryOrder: task.repoOrder.map((group) => group.map(projectName)),

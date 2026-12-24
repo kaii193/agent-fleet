@@ -49,7 +49,7 @@ function knownStateOf({ review, landing }: Pick<PullRequestStandingInput, "revie
 function isMoving(task: Task, rescuerActs: boolean): boolean {
   if (MOVING_STAGES.has(task.stage)) return true;
   if (task.stage === "on-hold") return task.checkRunId !== null;
-  if (task.stage !== "failed" || task.isStoppedByPerson || task.needsPerson !== null) return false;
+  if (task.stage !== "failed" || task.isStoppedByPerson || task.needsPerson !== null || task.rescueGaveUp) return false;
   return task.isRetryable || (rescuerActs && task.steps.length > 0);
 }
 

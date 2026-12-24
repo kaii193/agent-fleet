@@ -3,7 +3,7 @@ import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "
 import { isArchived } from "./task-archive";
 
 export type ColumnKey = "needs-you" | "waiting" | "working" | "finished";
-export type GroupKey = "decide" | "setup" | "pull-request" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
+export type GroupKey = "decide" | "rescue-gave-up" | "setup" | "pull-request" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
 export type GroupOrder = "priority" | "recent";
 
 export interface BoardGroup {
@@ -34,6 +34,7 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
     emptyText: "Nothing needs you",
     groups: [
       { key: "decide", title: "Decide or approve", order: "recent" },
+      { key: "rescue-gave-up", title: "Rescue gave up", order: "recent" },
       { key: "setup", title: "Waiting for setup", order: "recent" },
       { key: "pull-request", title: "Pull request needs you", order: "recent" },
     ],
@@ -128,6 +129,7 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
     case "done":
       return finishedGroupOf(task, context);
     case "failed":
+      if (task.rescueGaveUp) return "rescue-gave-up";
       return isHandledByAgentFleet(task, context.rescuerActs) ? "retrying" : "decide";
     case "rejected":
       return "rejected";

@@ -1,7 +1,7 @@
 import type { Task, WorkflowStep } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import { BOARD_COLUMNS, BOARD_GROUPS, groupKeyOf, sortForGroup, type GroupKey } from "./board-groups";
-import { makeClosure, makeLanding, makeTask, SAMPLE_NOW } from "./sample-task";
+import { makeClosure, makeLanding, makeRescueGiveUp, makeTask, SAMPLE_NOW } from "./sample-task";
 
 const EIGHT_DAYS_AGO = "2026-12-16T11:00:00.000Z";
 const steps: WorkflowStep[] = [{ role: "dev", agentId: "a1", waitForApproval: false }];
@@ -40,6 +40,9 @@ describe("groupKeyOf", () => {
     ["failed with the rescuer on", { stage: "failed", steps }, "retrying"],
     ["failed with the rescuer off", { stage: "failed", steps }, "decide", { rescuerActs: false }],
     ["failed before it had steps", { stage: "failed" }, "decide"],
+    ["given up by the rescuer", { stage: "failed", steps, rescueGaveUp: makeRescueGiveUp() }, "rescue-gave-up"],
+    ["given up by the rescuer, which is now off", { stage: "failed", steps, rescueGaveUp: makeRescueGiveUp() }, "rescue-gave-up", { rescuerActs: false }],
+    ["failed after rescues and waiting for the next one", { stage: "failed", steps, rescueAttempts: [{ at: EIGHT_DAYS_AGO, verdict: "retry", stoppedBecause: "x", reason: "y" }], rescueFailures: 2 }, "retrying"],
     ["failed and needing a person", { stage: "failed", steps, isRetryable: true, needsPerson: "Choose one" }, "decide"],
     ["failed because a person stopped it", { stage: "failed", steps, isRetryable: true, isStoppedByPerson: true }, "decide"],
     ["done with an open pull request", { stage: "done", landings: [makeLanding("open")] }, "waiting-merge"],

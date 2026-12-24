@@ -426,6 +426,9 @@ export class RunOrchestrator {
       },
       landUnfinished: (taskId, reason) => this.taskCoordinator.landUnfinished(taskId, reason),
       addPersonTodo: (taskId, todo) => this.taskCoordinator.addPersonTodo(taskId, todo),
+      noteRescue: (taskId, note) => this.taskCoordinator.noteRescue(taskId, note),
+      giveUpRescue: (taskId, mark) => this.taskCoordinator.giveUpRescue(taskId, mark),
+      summarizeStop: async (task, reason) => (this.deps.summarizePlainly ? this.deps.summarizePlainly({ title: task.title, needsPerson: true, report: reason }) : null),
       isActing: () => this.taskRescuerSettings()?.mode === "merge",
       now: () => this.deps.now(),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -443,7 +446,7 @@ export class RunOrchestrator {
       team: "Workers",
       description:
         settings.mode === "merge"
-          ? "Looks at tasks that stopped on their own. When the goal asks for proof the developer can never give, it rewrites how the goal is proven (never the acceptance criteria or a threshold) and resumes the task. When only a person can unblock it, it moves the task to Needs human with what to do. Tasks a person stopped are left alone; each task is rescued at most twice."
+          ? "Looks at tasks that stopped on their own. When the goal asks for proof the developer can never give, it rewrites how the goal is proven (never the acceptance criteria or a threshold) and resumes the task. What only a person can do is listed for the person merging. Tasks a person stopped are left alone. After three rescues it opens the work done so far as a pull request; a task with no work to open, one it cannot help, or one it failed on three times goes to 'Rescue gave up' in Needs you, with the root cause and what to decide."
           : "Looks at tasks that stopped on their own and says what it would do: rewrite how the goal is proven and resume, resume as it is, or hand it to a person. Shadow mode: it changes nothing.",
       lastCheckedAt: this.taskRescuer.lastCheckedAt(),
       activeReviews: [],

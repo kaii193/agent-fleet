@@ -1,4 +1,4 @@
-import { skillFailuresOf, type SkillsReport } from "@agent-fleet/shared";
+import { skillFailuresOf, skillUpdatesOf, type SkillsReport, type SkillUpdate } from "@agent-fleet/shared";
 
 interface SkillsNoticeProps {
   report: SkillsReport | undefined;
@@ -28,52 +28,63 @@ export function SkillsFailureNotice({ report }: SkillsNoticeProps) {
 }
 
 interface KeptSkillsProps {
-  names: readonly string[];
+  update: SkillUpdate;
   directory: string;
 }
 
-function EditedSkills({ names, directory }: KeptSkillsProps) {
-  if (names.length === 0) return null;
-  if (names.length === 1) {
+function KeptReason({ names, isOriginUnknown }: Pick<SkillUpdate, "names" | "isOriginUnknown">) {
+  const isOne = names.length === 1;
+  const list = <strong>{names.join(", ")}</strong>;
+  if (isOriginUnknown) {
     return (
-      <span>
-        You changed <strong>{names[0]}</strong>, so Agent Fleet kept your version. A new version is available: delete <code>{`${directory}\\${names[0]}`}</code> and restart Agent Fleet to take it.
-      </span>
+      <>
+        Agent Fleet cannot tell whether {list} {isOne ? "was" : "were"} changed, so it kept the existing {isOne ? "copy" : "copies"}.
+      </>
     );
   }
   return (
-    <span>
-      You changed <strong>{names.join(", ")}</strong>, so Agent Fleet kept your versions. New versions are available: to take one, delete the folder with its name in <code>{directory}</code> and restart Agent Fleet.
-    </span>
+    <>
+      You changed {list}, so Agent Fleet kept your {isOne ? "version" : "versions"}.
+    </>
   );
 }
 
-function UnknownSkills({ names, directory }: KeptSkillsProps) {
-  if (names.length === 0) return null;
+function ReinstallStep({ isReinstalledOnStart }: Pick<SkillUpdate, "isReinstalledOnStart">) {
+  if (isReinstalledOnStart) return <> and restart Agent Fleet</>;
+  return (
+    <>
+      , then run <code>node scripts/install.mjs</code> in the Agent Fleet repository
+    </>
+  );
+}
+
+function KeptSkills({ update, directory }: KeptSkillsProps) {
+  const { names, isReinstalledOnStart } = update;
   if (names.length === 1) {
     return (
       <span>
-        Agent Fleet cannot tell whether <strong>{names[0]}</strong> was changed, so it kept the existing copy. A new version is available: delete <code>{`${directory}\\${names[0]}`}</code> and restart Agent Fleet to take it.
+        <KeptReason {...update} /> A new version is available: delete <code>{`${directory}\\${names[0]}`}</code>
+        <ReinstallStep isReinstalledOnStart={isReinstalledOnStart} /> to take it.
       </span>
     );
   }
   return (
     <span>
-      Agent Fleet cannot tell whether <strong>{names.join(", ")}</strong> were changed, so it kept the existing copies. New versions are available: to take one, delete the folder with its name in <code>{directory}</code> and restart Agent Fleet.
+      <KeptReason {...update} /> New versions are available: to take one, delete the folder with its name in <code>{directory}</code>
+      <ReinstallStep isReinstalledOnStart={isReinstalledOnStart} />.
     </span>
   );
 }
 
 export function SkillUpdatesNotice({ report }: SkillsNoticeProps) {
-  const kept = report?.skills.filter((skill) => skill.state === "edited" && skill.hasNewVersion) ?? [];
-  if (!report || kept.length === 0) return null;
-  const editedNames = kept.filter((skill) => !skill.isOriginUnknown).map((skill) => skill.name);
-  const unknownNames = kept.filter((skill) => skill.isOriginUnknown).map((skill) => skill.name);
+  const updates = report ? skillUpdatesOf(report) : [];
+  if (!report || updates.length === 0) return null;
   return (
     <div className="notice-banner" role="status" data-testid="skill-updates">
       <div className="skills-notice">
-        <EditedSkills names={editedNames} directory={report.directory} />
-        <UnknownSkills names={unknownNames} directory={report.directory} />
+        {updates.map((update) => (
+          <KeptSkills key={update.names[0]} update={update} directory={report.directory} />
+        ))}
       </div>
     </div>
   );

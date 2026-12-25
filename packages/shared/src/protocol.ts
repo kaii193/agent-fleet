@@ -166,6 +166,7 @@ export interface SkillsReport {
   directory: string;
   skills: SkillStatus[];
   error: string | null;
+  installsWhenMissing?: readonly string[];
 }
 
 export interface DaemonInfo {

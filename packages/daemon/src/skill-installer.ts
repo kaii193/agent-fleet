@@ -224,7 +224,7 @@ async function syncSkill(name: string, options: SyncSkillsOptions): Promise<Skil
 // Brings the bundled skills into the user's skills folder. Only a skill whose content is provably
 // Agent Fleet's own is ever replaced; anything else is left alone and reported.
 export async function syncSkills(options: SyncSkillsOptions): Promise<SkillsReport> {
-  const report: SkillsReport = { directory: options.targetDir, skills: [], error: null };
+  const report: SkillsReport = { directory: options.targetDir, skills: [], error: null, installsWhenMissing: options.installMissing };
   try {
     const names = await listBundledSkills(options.sourceDir);
     if (!options.isDryRun) {

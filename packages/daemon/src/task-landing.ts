@@ -58,6 +58,7 @@ export interface LandingGit {
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
   // The commit at the head of the pull request's branch, to tell whether a person added commits.
   pullRequestHead?(repoPath: string, prUrl: string): Promise<string | null>;
+  pullRequestBase?(repoPath: string, prUrl: string): Promise<string | null>;
   pullRequestFacts?(repoPath: string, prUrl: string): Promise<PullRequestFacts>;
   ensureRemoteBranch(repoPath: string, branch: string, fromBranch: string): Promise<void>;
   mergeIntoBranch(worktreePath: string, branch: string, message: string): Promise<void>;
@@ -220,6 +221,11 @@ export const systemLandingGit: LandingGit = {
     const output = await runGh(["pr", "view", prUrl, "--json", "headRefOid"], repoPath);
     const parsed = z.object({ headRefOid: z.string() }).safeParse(JSON.parse(output));
     return parsed.success ? parsed.data.headRefOid : null;
+  },
+  async pullRequestBase(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "baseRefName"], repoPath);
+    const parsed = z.object({ baseRefName: z.string() }).safeParse(JSON.parse(output));
+    return parsed.success ? parsed.data.baseRefName : null;
   },
   async ensureRemoteBranch(repoPath, branch, fromBranch) {
     const existing = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));

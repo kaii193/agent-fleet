@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import type { Task, TaskClosureReference } from "@agent-fleet/shared";
+import { describeClosureReference, isDoneElsewhere, type Task, type TaskClosureReference } from "@agent-fleet/shared";
+import { CORRECT_DONE_ELSEWHERE_LABEL } from "../task-menu";
 
 type ReferenceKind = TaskClosureReference["kind"];
 
@@ -25,6 +26,7 @@ export function DoneElsewhereForm({ task, onSubmit }: DoneElsewhereFormProps) {
   const [refusal, setRefusal] = useState<string | null>(null);
   const field = REFERENCE_FIELDS[kind];
   const given = reference.trim();
+  const saved = isDoneElsewhere(task) ? task.closure?.reference : undefined;
 
   const chooseKind = (next: ReferenceKind) => {
     setKind(next);
@@ -46,7 +48,11 @@ export function DoneElsewhereForm({ task, onSubmit }: DoneElsewhereFormProps) {
   return (
     <form className="new-run" data-testid="done-elsewhere-form" onSubmit={handleSubmit}>
       <strong>{task.title}</strong>
-      <p className="muted">Việc này đã làm xong ngoài task. Ghi lại nó xong ở đâu; các task đang chờ nó sẽ chạy tiếp. Không hoàn tác được.</p>
+      {saved ? (
+        <p className="muted">Đang ghi là xong ở {describeClosureReference(saved)}. Nhập nơi đúng để thay; task sau đang dừng vì nơi cũ thì bấm Resume ở task đó sau khi sửa.</p>
+      ) : (
+        <p className="muted">Việc này đã làm xong ngoài task. Ghi lại nó xong ở đâu; các task đang chờ nó sẽ chạy tiếp. Không hoàn tác được, nhưng sửa lại được nơi đã xong.</p>
+      )}
       <label htmlFor="done-elsewhere-kind">Xong ở đâu</label>
       <select id="done-elsewhere-kind" data-testid="done-elsewhere-kind" value={kind} disabled={isBusy} onChange={(event) => chooseKind(event.target.value as ReferenceKind)}>
         {(Object.keys(REFERENCE_FIELDS) as ReferenceKind[]).map((option) => (
@@ -65,7 +71,7 @@ export function DoneElsewhereForm({ task, onSubmit }: DoneElsewhereFormProps) {
       )}
       <div className="modal-actions">
         <button type="submit" className="primary" data-testid="done-elsewhere-submit" disabled={isBusy || !given}>
-          {isBusy ? "Đang kiểm tra…" : "Đánh dấu đã xong"}
+          {isBusy ? "Đang kiểm tra…" : saved ? CORRECT_DONE_ELSEWHERE_LABEL : "Đánh dấu đã xong"}
         </button>
       </div>
     </form>

@@ -1,4 +1,4 @@
-import { isDoneElsewhere, type Run, type Task, type TaskLanding, type TaskStack } from "@agent-fleet/shared";
+import { describeClosureReference, isDoneElsewhere, type Run, type Task, type TaskClosureReference, type TaskLanding, type TaskStack } from "@agent-fleet/shared";
 import { runGit } from "./git.ts";
 import { mergedWorkToCheck, WAITING_STAGES, type DependencyContext, type MergedWorkQuestion } from "./dependency-gate.ts";
 import { isAncestor, isMerging, LandingError, type LandingGit, type PullRequestState } from "./task-landing.ts";
@@ -7,7 +7,13 @@ const RESTING_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "on-hold"
 const ENDED_STAGES: ReadonlySet<Task["stage"]> = new Set(["rejected", "not-needed"]);
 const FINISHED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected", "not-needed"]);
 
-export type StackStanding = { kind: "open" } | { kind: "closed" } | { kind: "not-ready" } | { kind: "landed"; branch: string; commit: string; landed: string; next: TaskStack | null };
+export interface MissingWork {
+  targetBranch: string;
+  mergedInto: string | null;
+  isEarlierMerged: boolean;
+}
+
+export type StackStanding = { kind: "open" } | { kind: "closed"; missingWork: MissingWork | null } | { kind: "not-ready" } | { kind: "landed"; branch: string; commit: string; landed: string; next: TaskStack | null };
 
 export interface StackKeeperHost {
   listTasks(): Task[];
@@ -19,7 +25,7 @@ export interface StackKeeperHost {
   setRunBase(runId: string, commit: string): void;
   setStack(taskId: string, stack: TaskStack | null): Promise<void>;
   recordMove(taskId: string, move: { stack: TaskStack | null; url: string; pushedHead: string | null }): Promise<void>;
-  stopForClosedBase(taskId: string): Promise<void>;
+  stopForClosedBase(taskId: string, missingWork: MissingWork | null): Promise<void>;
   createMoveFixTask(task: Task, landing: OpenLanding, move: { branch: string; previousHead: string; conflicted: string[] }): Promise<void>;
   turnOnAutoMerge(taskId: string): Promise<void>;
   withWorktree<Result>(projectId: string, name: string, ref: string, work: (worktreePath: string) => Promise<Result>): Promise<Result>;
@@ -29,6 +35,7 @@ export interface StackKeeperHost {
 export type OpenLanding = TaskLanding & { prUrl: string };
 
 type LandedStanding = Extract<StackStanding, { kind: "landed" }>;
+export type ClosedStanding = Extract<StackStanding, { kind: "closed" }>;
 
 export function closedBaseReason(prUrl: string, earlierTitle: string | null, ownClosedUrl: string | null): string {
   const earlier = earlierTitle ? ` của task "${earlierTitle}"` : "";
@@ -65,8 +72,25 @@ export function doneInAnotherRepositoryReason({ closedUrl, earlierTitle, doneUrl
   ].join("\n");
 }
 
+export function workNotOnTargetReason({ earlierUrl, earlierTitle, reference, missingWork, ownClosedUrl }: { earlierUrl: string; earlierTitle: string; reference: TaskClosureReference; missingWork: MissingWork; ownClosedUrl: string | null }): string {
+  const { targetBranch, mergedInto, isEarlierMerged } = missingWork;
+  const mergedElsewhere = mergedInto && mergedInto !== targetBranch ? `, đã merge vào nhánh "${mergedInto}"` : "";
+  const ownPullRequest = ownClosedUrl ? ` Pull request ${ownClosedUrl} của task này cũng đã đóng, nên hãy mở lại cả nó trước khi bấm Resume.` : "";
+  const ending = isEarlierMerged ? "đã merge, nhưng không vào nhánh đích" : "đã bị đóng mà không merge";
+  const choices = [
+    `Khi phần việc đó đã có trên "${targetBranch}", bấm "Sửa nơi đã xong" ở task "${earlierTitle}" và nhập commit hoặc pull request nằm trên "${targetBranch}" (nếu đã squash merge thì nhập commit squash), rồi bấm Resume ở task này.${ownPullRequest}`,
+    ...(isEarlierMerged ? [] : [`Mở lại pull request ${earlierUrl} trên GitHub rồi bấm Resume ở task này.${ownPullRequest}`]),
+    "Nếu không cần task này nữa, bỏ task này và đóng pull request của nó.",
+  ];
+  return [
+    `Pull request ${earlierUrl} của task "${earlierTitle}" ${ending}, trong khi task này làm tiếp trên code của pull request đó. Task trước được đánh dấu xong bằng ${describeClosureReference(reference)}${mergedElsewhere}, nhưng phần việc đó không nằm trên nhánh đích "${targetBranch}". Task này đang dừng và không được merge. Chọn một cách:`,
+    ...choices.map((choice, index) => `${index + 1}) ${choice}`),
+  ].join("\n");
+}
+
 function mergedWorkKey(base: TaskStack, earlier: Task): string {
-  return `${base.prUrl} ${earlier.id}`;
+  const reference = earlier.closure ? describeClosureReference(earlier.closure.reference) : "its own pull request";
+  return `${base.prUrl} ${earlier.id} ${reference}`;
 }
 
 function messageFor(branch: string): string {
@@ -132,16 +156,35 @@ export class StackKeeper {
     if (!stack) return { kind: "open" };
     const repoPath = this.host.repoPathOf(task.homeProjectId);
     const earlier = this.host.findTask(stack.taskId);
-    if (earlier && isDoneElsewhere(earlier)) {
-      const standing = await this.landedStanding(task, repoPath, await this.commitDoneElsewhere(earlier, repoPath), null);
-      if (standing.kind === "landed" || !pullRequestInAnotherRepository(earlier, stack)) return standing;
+    const doneElsewhere = earlier && isDoneElsewhere(earlier) ? earlier : null;
+    if (doneElsewhere) {
+      const standing = await this.landedStanding(task, repoPath, await this.commitDoneElsewhere(doneElsewhere, repoPath), null);
+      if (standing.kind === "landed") return standing;
     }
     const reading = states.get(stack.prUrl) ?? this.git.pullRequestState(repoPath, stack.prUrl);
     states.set(stack.prUrl, reading);
     const state = await reading;
     if (state === "OPEN") return { kind: "open" };
-    if (state === "CLOSED") return { kind: "closed" };
-    return this.landedStanding(task, repoPath, await this.git.mergeCommitOf(repoPath, stack.prUrl), earlier?.stack ?? null);
+    if (state === "CLOSED") return { kind: "closed", missingWork: doneElsewhere && (await this.missingWorkOf(task, stack, doneElsewhere, false)) };
+    const landed = await this.git.mergeCommitOf(repoPath, stack.prUrl);
+    const standing = await this.landedStanding(task, repoPath, landed, earlier?.stack ?? null);
+    if (standing.kind === "landed" || !landed || !doneElsewhere) return standing;
+    return { kind: "closed", missingWork: await this.missingWorkOf(task, stack, doneElsewhere, true) };
+  }
+
+  private async missingWorkOf(task: Task, stack: TaskStack, earlier: Task, isEarlierMerged: boolean): Promise<MissingWork> {
+    return { targetBranch: this.host.targetBranchOf(task), mergedInto: await this.branchMergedInto(task, stack, earlier), isEarlierMerged };
+  }
+
+  private async branchMergedInto(task: Task, stack: TaskStack, earlier: Task): Promise<string | null> {
+    const reference = earlier.closure?.reference;
+    if (reference?.kind !== "pull-request" || pullRequestInAnotherRepository(earlier, stack)) return null;
+    try {
+      return (await this.git.pullRequestBase?.(this.host.repoPathOf(task.homeProjectId), reference.url)) ?? null;
+    } catch (error) {
+      this.host.reportError(`Could not read the branch ${reference.url} was merged into; the reason names only the target branch`, error);
+      return null;
+    }
   }
 
   private async commitDoneElsewhere(earlier: Task, repoPath: string): Promise<string | null> {
@@ -166,12 +209,12 @@ export class StackKeeper {
     return (await runGit(["rev-parse", `origin/${branch}`], repoPath)).trim();
   }
 
-  async updateBeforeLanding(taskId: string, commitTitle: string): Promise<"ready" | "closed"> {
+  async updateBeforeLanding(taskId: string, commitTitle: string): Promise<ClosedStanding | null> {
     for (;;) {
       const task = this.host.findTask(taskId);
-      if (!task?.stack || task.fixesPullRequest) return "ready";
+      if (!task?.stack || task.fixesPullRequest) return null;
       const standing = await this.standingOf(task);
-      if (standing.kind === "closed") return "closed";
+      if (standing.kind === "closed") return standing;
       const run = this.host.homeDevRunOf(task);
       if (run?.worktreePath && run.baseCommit) {
         await assertConflictsResolved(run.worktreePath);
@@ -182,7 +225,7 @@ export class StackKeeper {
         await this.git.abortMerge(run.worktreePath);
         throw new LandingError(`The work conflicts with ${standing.kind === "landed" ? standing.branch : `the newer commits of ${task.stack.prUrl}`} in: ${conflicted.join(", ")}`);
       }
-      if (standing.kind !== "landed") return "ready";
+      if (standing.kind !== "landed") return null;
       await this.host.setStack(taskId, standing.next);
     }
   }
@@ -233,7 +276,7 @@ export class StackKeeper {
   private async followOne(task: Task, stack: TaskStack, states: Map<string, Promise<PullRequestState>>): Promise<void> {
     const standing = await this.standingOf(task, states);
     if (standing.kind === "closed") {
-      if (RESTING_STAGES.has(task.stage) || this.host.hasActiveRun(task.id)) await this.host.stopForClosedBase(task.id);
+      if (RESTING_STAGES.has(task.stage) || this.host.hasActiveRun(task.id)) await this.host.stopForClosedBase(task.id, standing.missingWork);
       return;
     }
     if (standing.kind !== "landed") return;

@@ -1,98 +1,18 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { Task, TaskLanding } from "@agent-fleet/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { systemLandingGit, type PullRequestState } from "../src/task-landing.ts";
-import { createFleetIn, createStateWithTasks, settle } from "./fixtures/fleet.ts";
-
-const EARLIER_URL = "https://example.invalid/shop/pull/1";
-const LATER_URL = "https://example.invalid/shop/pull/2";
-const SAME_REPOSITORY_URL = "https://example.invalid/Shop/pull/9";
-const OTHER_REPOSITORY_URL = "https://example.invalid/billing/pull/7";
-const CLOSED_AT = "2026-12-23T00:00:00.000Z";
-const OLD_REASON = "The earlier pull request was closed";
-const WORKFLOW_LENGTH = 2;
+import { rmSync } from "node:fs";
+import type { TaskLanding } from "@agent-fleet/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CLOSED_AT, createBranch, createRepository, createScenario as createScenarioIn, createWorkFolder, EARLIER_URL, git, landingOf, LATER_URL, OTHER_REPOSITORY_URL, RELEASE_BRANCH, SAME_REPOSITORY_URL, stackOf, stoppedLater, WORKFLOW_LENGTH, type Scenario } from "./fixtures/done-elsewhere.ts";
 
 let root: string;
 let shop: string;
 let mergedInBilling: string;
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-
-function commitFile(repo: string, name: string): string {
-  writeFileSync(join(repo, name), `${name}\n`);
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", `add ${name}`);
-  return git(repo, "rev-parse", "HEAD");
-}
-
-function createRepository(name: string): string {
-  const repo = join(root, name);
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(root, `${name}.git`)]);
-  execFileSync("git", ["clone", "-q", join(root, `${name}.git`), repo], { stdio: "ignore" });
-  git(repo, "config", "user.name", "t");
-  git(repo, "config", "user.email", "t@example.invalid");
-  git(repo, "checkout", "-q", "-b", "main");
-  commitFile(repo, `${name}.txt`);
-  git(repo, "push", "-q", "origin", "main");
-  return repo;
-}
-
-function createBranch(repo: string, name: string): string {
-  git(repo, "checkout", "-q", "-b", name);
-  const head = commitFile(repo, `${name}.txt`);
-  git(repo, "push", "-q", "origin", name);
-  return head;
-}
-
-const landingOf = (branch: string, prUrl: string, state: TaskLanding["state"]): TaskLanding => ({ projectId: "p1", branch, prUrl, autoMerge: false, state, note: null });
-
-interface Scenario {
-  later: Partial<Task>;
-  mergeCommits: Record<string, string>;
-  states?: Record<string, PullRequestState>;
-}
-
-async function createScenario({ later, mergeCommits, states = {} }: Scenario) {
-  const known: Record<string, PullRequestState> = { [EARLIER_URL]: "CLOSED", [LATER_URL]: "OPEN", [OTHER_REPOSITORY_URL]: "MERGED", [SAME_REPOSITORY_URL]: "MERGED", ...states };
-  const seeded = await createStateWithTasks(join(root, "tasks"), [
-    { id: "earlier", title: "Thêm giỏ hàng", stage: "failed", landings: [landingOf("earlier", EARLIER_URL, "closed")] },
-    { id: "later", title: "Thanh toán", dependsOn: ["earlier"], stepIndex: WORKFLOW_LENGTH, landings: [landingOf("later", LATER_URL, "open")], ...later },
-  ]);
-  const state = { ...seeded, projects: seeded.projects.map((project) => ({ ...project, repoPath: shop })) };
-  const setPullRequestBase = vi.fn(async () => undefined);
-  const { orchestrator } = await createFleetIn(join(root, "tasks"), {
-    store: { load: async () => state, save: async () => undefined },
-    landingGit: {
-      ...systemLandingGit,
-      pullRequestState: async (_repoPath, url) => known[url] ?? "OPEN",
-      mergeCommitOf: async (_repoPath, url) => mergeCommits[url] ?? null,
-      setPullRequestBase,
-      pullRequestFacts: async () => ({ setupTodos: [], isDraft: false, mergeable: "UNKNOWN", checks: "none", failingChecks: [] }),
-    },
-  });
-  const laterTask = () => {
-    const task = orchestrator.listTasks().find((candidate) => candidate.id === "later");
-    if (!task) throw new Error("The later task is gone");
-    return task;
-  };
-  const runSchedulerTick = async () => {
-    orchestrator.pumpTasks();
-    await vi.waitFor(() => expect(orchestrator.getUpdateReadiness().isIdle).toBe(true));
-    await settle();
-  };
-  return { orchestrator, known, laterTask, runSchedulerTick, setPullRequestBase };
-}
-
-const stackOf = (closedAt: string | null, head: string | null = null): Task["stack"] => ({ taskId: "earlier", prUrl: EARLIER_URL, branch: "earlier", head, closedAt });
-const stoppedLater = (): Partial<Task> => ({ stage: "failed", needsPerson: OLD_REASON, failureReason: OLD_REASON, isStoppedByPerson: true, stack: stackOf(CLOSED_AT) });
+const createScenario = (scenario: Omit<Scenario, "root" | "shop">) => createScenarioIn({ root, shop, ...scenario });
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "agent-fleet-elsewhere-"));
-  shop = createRepository("shop");
-  mergedInBilling = git(createRepository("billing"), "rev-parse", "HEAD");
+  root = createWorkFolder();
+  shop = createRepository(root, "shop");
+  mergedInBilling = git(createRepository(root, "billing"), "rev-parse", "HEAD");
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -140,18 +60,19 @@ describe("a later task whose earlier task was done by a pull request of another 
 });
 
 describe("a later task whose earlier task was done by a pull request of the same repository", () => {
-  it("waits until that work is on the target branch, then moves its pull request there", async () => {
+  it("refuses Resume until that work is on the target branch, then moves its pull request there", async () => {
     const merged = createBranch(shop, "earlier");
     createBranch(shop, "later");
-    const { orchestrator, laterTask, runSchedulerTick, setPullRequestBase } = await createScenario({ later: { ...stoppedLater(), stack: stackOf(CLOSED_AT, merged) }, mergeCommits: { [SAME_REPOSITORY_URL]: merged } });
+    const { orchestrator, laterTask, runSchedulerTick, setPullRequestBase, resumeLater } = await createScenario({ later: { ...stoppedLater(), stack: stackOf(CLOSED_AT, merged) }, mergeCommits: { [SAME_REPOSITORY_URL]: merged }, bases: { [SAME_REPOSITORY_URL]: RELEASE_BRANCH } });
     await orchestrator.closeTaskDoneElsewhere({ taskId: "earlier", pullRequest: SAME_REPOSITORY_URL, closedBy: "app-user" });
 
-    await orchestrator.startTasks(["later"]);
+    expect(await resumeLater()).toContain(RELEASE_BRANCH);
     await runSchedulerTick();
-    expect(laterTask()).toMatchObject({ stage: "done", stack: { prUrl: EARLIER_URL, closedAt: null } });
+    expect(laterTask()).toMatchObject({ stage: "failed", needsPerson: expect.stringContaining(RELEASE_BRANCH), stack: { prUrl: EARLIER_URL, closedAt: CLOSED_AT } });
     expect(setPullRequestBase).not.toHaveBeenCalled();
 
     git(shop, "push", "-q", "origin", `${merged}:refs/heads/main`);
+    await orchestrator.startTasks(["later"]);
     await runSchedulerTick();
     expect(laterTask()).toMatchObject({ stage: "done", stack: null });
     expect(setPullRequestBase).toHaveBeenCalledWith(shop, LATER_URL, "main");

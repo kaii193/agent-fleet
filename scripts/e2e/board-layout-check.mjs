@@ -28,6 +28,7 @@ const LONG_QUEUE_LENGTH = 15;
 const DEFAULT_PRIORITY = "P2";
 const COLUMN_TITLES = ["Needs you", "Waiting", "Agents working", "Finished"];
 const DONE_ELSEWHERE = "Đã xong ở nơi khác";
+const CORRECT_DONE_ELSEWHERE = "Sửa nơi đã xong";
 const LONG_ACTION = `Choose how the export stores customer addresses before the developer goes on. The current rule keeps every address for ten years, the new rule deletes it after thirty days, and both are written in packages/sample-shop/src/exports/customer-addresses/retention-policy/retention-policy-for-exported-customer-addresses.config.ts. Say which rule wins, whether addresses already exported must be deleted too, and who tells the customers whose data is removed.`;
 
 const now = Date.now();
@@ -723,7 +724,7 @@ async function runDoneElsewhere() {
     await page.shoot("not-needed-group");
 
     const fleetMenu = await openMenu(page, '[data-task-id="closed-by-fleet"]');
-    check("9 a task Agent Fleet closed cannot be marked again", !fleetMenu.includes(DONE_ELSEWHERE), fleetMenu);
+    check("9 a task Agent Fleet closed cannot be marked again", !fleetMenu.includes(DONE_ELSEWHERE) && !fleetMenu.includes(CORRECT_DONE_ELSEWHERE), fleetMenu);
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await waitUntil("the menu to close", async () => !(await page.exists("context-menu")));
 
@@ -750,6 +751,12 @@ async function runDoneElsewhere() {
     const url = "https://fake.invalid/pr/1";
     await submitDoneElsewhere(page, "pull-request", url, "done-elsewhere-form-pull-request");
     await checkMarkedDetail(page, daemon, "held", url, "done-elsewhere-detail-pull-request");
+
+    const label = await page.text("done-elsewhere-button");
+    await page.click("done-elsewhere-button");
+    await submitDoneElsewhere(page, "commit", commits.onMain.slice(0, 10), "done-elsewhere-correction-form");
+    await checkMarkedDetail(page, daemon, "held", commits.onMain, "done-elsewhere-detail-corrected");
+    check("9 a task done elsewhere offers to correct where, and the detail shows the new place", label === CORRECT_DONE_ELSEWHERE && !(await page.text("task-closure")).includes(url), `${label}; ${await page.text("task-closure")}`);
   });
 }
 

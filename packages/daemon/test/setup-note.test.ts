@@ -90,3 +90,48 @@ describe("the note of a pull request that waits for setup", () => {
     expect(landing().note).toBe(ONE_LEFT);
   });
 });
+
+describe("the note of a pull request that the PR Reviewer Worker watches", () => {
+  it.each([
+    ["every box was ticked", SETUP_ITEMS, NONE_LEFT, []],
+    ["one of two boxes was ticked", [FIRST], ONE_LEFT, [SECOND]],
+  ])("follows GitHub at the next check of the Worker when %s", async (_when, ticked, expectedNote, expectedTodos) => {
+    const { orchestrator, landing, tickOnGitHub, pullRequestFacts } = await createSetupLanding(root, { note: TWO_LEFT, isWorkerOn: true });
+    await orchestrator.reviewPullRequestsNow(undefined);
+    const before = landing();
+
+    tickOnGitHub(ticked);
+    await orchestrator.reviewPullRequestsNow(undefined);
+
+    const describeLanding = ({ note, pullRequest }: typeof before) => `${note} | setupTodos: ${JSON.stringify(pullRequest?.setupTodos)}`;
+    console.log(`${ticked.length} of ${SETUP_ITEMS.length} ticked on GitHub\nbefore the Worker read it → ${describeLanding(before)}\nafter → ${describeLanding(landing())}`);
+    expect(before).toMatchObject({ note: TWO_LEFT, pullRequest: { setupTodos: SETUP_ITEMS } });
+    expect(landing()).toMatchObject({ note: expectedNote, pullRequest: { setupTodos: expectedTodos } });
+    expect(pullRequestFacts).not.toHaveBeenCalled();
+  });
+
+  it("leaves the task alone when the Worker reads nothing new", async () => {
+    const { orchestrator, landing } = await createSetupLanding(root, { note: TWO_LEFT, isWorkerOn: true });
+    await orchestrator.reviewPullRequestsNow(undefined);
+    const before = landing();
+
+    await orchestrator.reviewPullRequestsNow(undefined);
+
+    expect(landing()).toBe(before);
+  });
+
+  it("keeps a confirmation made while the Worker is still reading GitHub", async () => {
+    const { orchestrator, landing, holdReading, listMine } = await createSetupLanding(root, { note: TWO_LEFT, isWorkerOn: true });
+    await orchestrator.reviewPullRequestsNow(undefined);
+    listMine.mockClear();
+    const finishReading = holdReading();
+    const checking = orchestrator.reviewPullRequestsNow(undefined);
+    await vi.waitFor(() => expect(listMine).toHaveBeenCalled());
+
+    await orchestrator.confirmPullRequestSetup(SETUP_URL, [FIRST]);
+    finishReading();
+    await checking;
+
+    expect(landing()).toMatchObject({ note: ONE_LEFT, pullRequest: { setupTodos: [SECOND] } });
+  });
+});

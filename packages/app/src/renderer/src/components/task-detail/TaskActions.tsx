@@ -1,7 +1,6 @@
 import { useState } from "react";
 import type { Task } from "@agent-fleet/shared";
-import { canMarkDoneElsewhere } from "@agent-fleet/shared";
-import { canReopen, DELETABLE_STAGES, DONE_ELSEWHERE_LABEL } from "../../task-menu";
+import { canReopen, DELETABLE_STAGES, doneElsewhereLabelOf } from "../../task-menu";
 import { StageControls, type RunAction, type StageControlsProps } from "./StageControls";
 
 interface TaskActionsProps extends StageControlsProps {
@@ -41,7 +40,8 @@ function ReopenControls({ task, isBusy, act, onReopen }: ReopenControlsProps) {
 export function TaskActions({ areStageControlsElsewhere, onReopen, onHold, onArchive, onUnarchive, onMarkDoneElsewhere, onDelete, ...controls }: TaskActionsProps) {
   const { task, isBusy, act } = controls;
   const isDone = task.stage === "done";
-  const hasActions = DELETABLE_STAGES.has(task.stage) || canMarkDoneElsewhere(task.stage);
+  const doneElsewhereLabel = doneElsewhereLabelOf(task);
+  const hasActions = DELETABLE_STAGES.has(task.stage) || doneElsewhereLabel !== null;
   if (!hasActions) return null;
   return (
     <section className="detail-block task-actions" data-testid="task-actions">
@@ -64,9 +64,9 @@ export function TaskActions({ areStageControlsElsewhere, onReopen, onHold, onArc
             Archive
           </button>
         )}
-        {canMarkDoneElsewhere(task.stage) && (
-          <button type="button" data-testid="done-elsewhere-button" disabled={isBusy} onClick={() => onMarkDoneElsewhere(task.id)} title="Close it and record the commit or the pull request that did the work">
-            {DONE_ELSEWHERE_LABEL}
+        {doneElsewhereLabel && (
+          <button type="button" data-testid="done-elsewhere-button" disabled={isBusy} onClick={() => onMarkDoneElsewhere(task.id)} title="Record the commit or the pull request that did the work">
+            {doneElsewhereLabel}
           </button>
         )}
         {DELETABLE_STAGES.has(task.stage) && (

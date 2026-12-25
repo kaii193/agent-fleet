@@ -7,7 +7,7 @@
   --line: light-dark(#e1e3e7, #2d2f34);
   --running: light-dark(#2457d6, #7ea2ff);
   --attention: light-dark(#b13e00, #ff8a4c);
-  --failed: light-dark(#be272d, #ff6b70);
+  --failed: light-dark(#b8252b, #ff6b70);
   --done: light-dark(#187741, #52c787);
   --queued: light-dark(#62676e, #80858e);
   color-scheme: light dark;

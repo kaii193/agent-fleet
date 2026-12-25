@@ -1,13 +1,33 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { buildReleasePlan, COMMIT_PLACEHOLDER, COMMIT_STEP, describeStep, findReleaseProblems, nextPatchOf, notesFrom, setVersionIn } from "./lib/release-plan.mjs";
+import {
+  buildReleasePlan,
+  COMMIT_PLACEHOLDER,
+  COMMIT_STEP,
+  decideRelease,
+  describeStep,
+  findPublishProblems,
+  findReleaseProblems,
+  installerNameOf,
+  isHigherVersion,
+  isVersion,
+  newestVersionTag,
+  nextPatchOf,
+  notesFrom,
+  setVersionIn,
+  stepsOfStage,
+} from "./lib/release-plan.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PACKAGE_FILE = join(ROOT, "packages", "app", "package.json");
+const DIST = join(ROOT, "packages", "app", "dist");
+const BUILT_RELEASE_FILE = join(DIST, "release.json");
+const BUILT_NOTES_FILE = join(DIST, "release-notes.md");
+const WORKFLOW_AUTHOR = "github-actions[bot]";
 const NOTES_PLACEHOLDER = "<notes file>";
 const DIGEST_ATTEMPTS = 10;
 const DIGEST_INTERVAL_MS = 3_000;
@@ -43,18 +63,43 @@ function remoteRefs(...patterns) {
     .map((line) => line.split("\t"));
 }
 
+function hasCommit(commit) {
+  return spawnSync("git", ["cat-file", "-e", `${commit}^{commit}`], { cwd: ROOT, stdio: "ignore", windowsHide: true }).status === 0;
+}
+
+function isAncestor(ancestor, descendant) {
+  const { status, stderr } = spawnSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd: ROOT, encoding: "utf8", windowsHide: true });
+  if (status === 0 || status === 1) return status === 0;
+  throw new ReleaseError(`Could not compare ${ancestor} with ${descendant}: ${(stderr ?? "").trim()}`);
+}
+
+function commitTitlesSince(commit) {
+  return read("git", "log", "--no-merges", "--format=%s", `${commit}..HEAD`).split("\n").filter(Boolean);
+}
+
 function commitTitlesSinceLastVersion() {
   const lastVersionCommit = read("git", "log", "-1", "--format=%H", '-G"version":', "--", "packages/app/package.json");
-  const range = lastVersionCommit ? [`${lastVersionCommit}..HEAD`] : ["HEAD"];
-  return read("git", "log", "--no-merges", "--format=%s", ...range).split("\n").filter(Boolean);
+  if (lastVersionCommit) return commitTitlesSince(lastVersionCommit);
+  return read("git", "log", "--no-merges", "--format=%s", "HEAD").split("\n").filter(Boolean);
+}
+
+function readPackageVersion() {
+  return JSON.parse(readFileSync(PACKAGE_FILE, "utf8")).version;
+}
+
+function sha256Of(content) {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function releasesOf(tag) {
+  return JSON.parse(read("gh", "api", "repos/{owner}/{repo}/releases?per_page=100")).filter((release) => release.tag_name === tag);
 }
 
 async function assertUploadIsExact({ installerPath, tag }) {
   const content = readFileSync(join(ROOT, installerPath));
-  const digest = `sha256:${createHash("sha256").update(content).digest("hex")}`;
+  const digest = `sha256:${sha256Of(content)}`;
   for (let attempt = 0; attempt < DIGEST_ATTEMPTS; attempt += 1) {
-    const releases = JSON.parse(read("gh", "api", "repos/{owner}/{repo}/releases?per_page=10"));
-    const asset = releases.find((release) => release.tag_name === tag)?.assets.find((candidate) => candidate.name === basename(installerPath));
+    const asset = releasesOf(tag)[0]?.assets.find((candidate) => candidate.name === basename(installerPath));
     if (asset?.digest) {
       if (asset.digest === digest && asset.size === content.length) return;
       throw new ReleaseError(`GitHub has ${asset.digest} (${asset.size} bytes), but the local installer is ${digest} (${content.length} bytes)`);
@@ -93,11 +138,126 @@ async function publish(version, notes) {
   }
 }
 
+async function runSteps(steps, version) {
+  for (const step of steps) {
+    console.log(`\n> ${describeStep(step)}`);
+    await runStep(step, version);
+  }
+}
+
+function tellWorkflow(shouldPublish) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `should-publish=${shouldPublish}\n`);
+}
+
+async function buildStage() {
+  const newest = newestVersionTag(remoteRefs("refs/tags/*"));
+  const headTitle = read("git", "log", "-1", "--format=%s");
+  const { version, skip, problem } = decideRelease({
+    packageVersion: readPackageVersion(),
+    newest,
+    headTitle,
+    isHeadReleased: newest !== null && isAncestor("HEAD", newest.commit),
+    isNewestInHead: newest !== null && isAncestor(newest.commit, "HEAD"),
+  });
+  if (problem) throw new ReleaseError(problem);
+  if (skip) {
+    console.log(`Nothing to release: ${skip}`);
+    tellWorkflow(false);
+    return;
+  }
+
+  const titles = newest ? commitTitlesSince(newest.commit) : commitTitlesSinceLastVersion();
+  const notes = notesFrom(titles.length > 0 ? titles : [headTitle]);
+  console.log(`Build ${version} (newest release: ${newest?.version ?? "none"})\n\nNotes:\n${notes}`);
+  const originalPackage = readFileSync(PACKAGE_FILE, "utf8");
+  try {
+    await runSteps(stepsOfStage(buildReleasePlan({ version, notesPath: BUILT_NOTES_FILE }), "build"), version);
+  } finally {
+    writeFileSync(PACKAGE_FILE, originalPackage);
+  }
+
+  const installerName = installerNameOf(version);
+  const sha256 = sha256Of(readFileSync(join(DIST, installerName)));
+  writeFileSync(BUILT_NOTES_FILE, `${notes}\n`);
+  writeFileSync(BUILT_RELEASE_FILE, `${JSON.stringify({ version, commit: read("git", "rev-parse", "HEAD"), sha256 }, null, 2)}\n`);
+  tellWorkflow(true);
+  console.log(`\nBuilt ${installerName} (sha256 ${sha256}). Nothing was published.`);
+}
+
+function deleteRelease({ id }) {
+  read("gh", "api", "-X", "DELETE", `repos/{owner}/{repo}/releases/${id}`);
+}
+
+function isWorkflowDraft(release) {
+  return release.draft && release.author?.login === WORKFLOW_AUTHOR;
+}
+
+function deleteLeftoverDrafts(tag) {
+  const releases = releasesOf(tag);
+  const foreign = releases.find((release) => !isWorkflowDraft(release));
+  if (foreign) throw new ReleaseError(`Refused: ${foreign.author?.login ?? "someone"} already has a ${foreign.draft ? "draft " : ""}release for ${tag}. Publish or delete it first.`);
+  releases.forEach(deleteRelease);
+}
+
+function cleanUpFailedPublish(tag) {
+  try {
+    const releases = releasesOf(tag);
+    if (releases.some((release) => !release.draft)) return `${tag} is public on GitHub, so it was left as it is. Check it on the Releases page.`;
+    const drafts = releases.filter(isWorkflowDraft);
+    drafts.forEach(deleteRelease);
+    return drafts.length > 0 ? `${tag} is not public and its draft was deleted.` : `${tag} is not public and has no draft from this workflow.`;
+  } catch (error) {
+    return `The cleanup failed too: ${error.message}\nA draft of ${tag} may be left on the Releases page. The next run deletes it.`;
+  }
+}
+
+async function publishStage() {
+  const built = JSON.parse(readFileSync(BUILT_RELEASE_FILE, "utf8"));
+  if (!isVersion(built?.version)) throw new ReleaseError(`Refused: ${JSON.stringify(built?.version)} in release.json is not a version like 1.2.3.`);
+  const { version } = built;
+  const problems = findPublishProblems({
+    built,
+    head: read("git", "rev-parse", "HEAD"),
+    installerSha256: sha256Of(readFileSync(join(DIST, installerNameOf(version)))),
+    tagRefs: remoteRefs("refs/tags/*"),
+  });
+  if (problems.length > 0) throw new ReleaseError(`Refused:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
+
+  const tag = `v${version}`;
+  deleteLeftoverDrafts(tag);
+  try {
+    await runSteps(stepsOfStage(buildReleasePlan({ version, notesPath: BUILT_NOTES_FILE }), "publish"), version);
+  } catch (error) {
+    throw new ReleaseError(`${error.message}\n${cleanUpFailedPublish(tag)}`, { cause: error });
+  }
+  console.log(`\nPublished ${tag}.`);
+}
+
+const STAGES = new Map([["build", buildStage], ["publish", publishStage]]);
+
+async function runStage({ stage, ...manualOptions }) {
+  const runSelectedStage = STAGES.get(stage);
+  if (!runSelectedStage) throw new ReleaseError(`Refused: "${stage}" is not a stage. Use ${[...STAGES.keys()].join(" or ")}.`);
+  if (Object.values(manualOptions).some(Boolean)) throw new ReleaseError("Refused: --stage takes no other option.");
+  await runSelectedStage();
+}
+
+function readManualBase(packageVersion) {
+  const newest = newestVersionTag(remoteRefs("refs/tags/*"));
+  if (!newest || !isHigherVersion(newest.version, packageVersion)) return { currentVersion: packageVersion, readTitles: commitTitlesSinceLastVersion };
+  const readTitles = hasCommit(newest.commit) ? () => commitTitlesSince(newest.commit) : commitTitlesSinceLastVersion;
+  return { currentVersion: newest.version, readTitles };
+}
+
 async function release() {
-  const { values } = parseArgs({ options: { version: { type: "string" }, "notes-file": { type: "string" }, publish: { type: "boolean", default: false } } });
-  const currentVersion = JSON.parse(readFileSync(PACKAGE_FILE, "utf8")).version;
+  const { values } = parseArgs({ options: { version: { type: "string" }, "notes-file": { type: "string" }, publish: { type: "boolean", default: false }, stage: { type: "string" } } });
+  if (values.stage !== undefined) {
+    await runStage(values);
+    return;
+  }
+  const { currentVersion, readTitles } = readManualBase(readPackageVersion());
   const version = values.version ?? nextPatchOf(currentVersion);
-  const notes = values["notes-file"] ? readFileSync(resolve(values["notes-file"]), "utf8") : notesFrom(commitTitlesSinceLastVersion());
+  const notes = values["notes-file"] ? readFileSync(resolve(values["notes-file"]), "utf8") : notesFrom(readTitles());
   const problems = findReleaseProblems({
     status: read("git", "status", "--porcelain"),
     branch: read("git", "branch", "--show-current"),

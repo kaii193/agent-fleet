@@ -26,24 +26,32 @@ const FRONTMATTER_PATTERN = /^﻿?---\r?\n([\s\S]*?)\r?\n---/;
 
 export const ROLE_LABELS: Record<AgentRole, string> = { plan: "Plan", dev: "Develop", review: "Review", supervise: "Supervise" };
 
+type DefaultAgent = Pick<AgentProfile, "id" | "name" | "role" | "skills"> & { commandAllowlist?: string[] };
+
+const DEFAULT_AGENTS: readonly DefaultAgent[] = [
+  { id: "supervisor", name: "Supervisor", role: "supervise", skills: ["af-write-requirement"] },
+  { id: "planner", name: "Planner", role: "plan", skills: ["af-planning", "af-review-adversarial-general"] },
+  { id: "developer", name: "Developer", role: "dev", skills: ["af-start-coding", "af-debugging"], commandAllowlist: [ANY_COMMAND] },
+  { id: "reviewer", name: "Reviewer", role: "review", skills: ["af-review-diff"] },
+  { id: "deep-reviewer", name: "Deep reviewer", role: "review", skills: ["af-review-diff", "af-review-edge-case-hunter", "af-review-verification-gap"] },
+];
+
+const PLAN_STEP: WorkflowStep = { role: "plan", agentId: "planner", waitForApproval: false };
+const DEV_STEP: WorkflowStep = { role: "dev", agentId: "developer", waitForApproval: false };
+const REVIEW_STEP: WorkflowStep = { role: "review", agentId: "reviewer", waitForApproval: false };
+const DEEP_REVIEW_STEP: WorkflowStep = { role: "review", agentId: "deep-reviewer", waitForApproval: false };
+
+// A task is matched to a workflow by these ids, and "Store in a file" derives each id again from the
+// name: a name that does not slugify to its id would lose the match there.
 export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
-  const agents: AgentProfile[] = [
-    { id: "agent-planner", name: "Planner", role: "plan", model: null, skills: ["af-planning"], instructions: "", projectIds: [], commandAllowlist: [] },
-    { id: "agent-developer", name: "Developer", role: "dev", model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] },
-    { id: "agent-reviewer", name: "Reviewer", role: "review", model: null, skills: ["af-review-diff"], instructions: "", projectIds: [], commandAllowlist: [] },
-  ];
-  const workflows: Workflow[] = [
-    {
-      id: "workflow-standard",
-      name: "Plan, approve, develop, review",
-      steps: [
-        { role: "plan", agentId: "agent-planner", waitForApproval: true },
-        { role: "dev", agentId: "agent-developer", waitForApproval: false },
-        { role: "review", agentId: "agent-reviewer", waitForApproval: false },
-      ],
-    },
-  ];
-  return { agents, workflows };
+  return {
+    agents: DEFAULT_AGENTS.map((agent) => ({ model: null, instructions: "", projectIds: [], commandAllowlist: [], ...agent, skills: [...agent.skills] })),
+    workflows: [
+      { id: "quick", name: "Quick", steps: [{ ...DEV_STEP }, { ...REVIEW_STEP }] },
+      { id: "standard", name: "Standard", steps: [{ ...PLAN_STEP }, { ...DEV_STEP }, { ...REVIEW_STEP }] },
+      { id: "high-risk", name: "High risk", steps: [{ ...PLAN_STEP }, { ...DEV_STEP }, { ...DEEP_REVIEW_STEP }] },
+    ],
+  };
 }
 
 function readFrontmatterField(frontmatter: string, field: string): string | null {
@@ -57,6 +65,10 @@ function isFileNotFound(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
+function isNotADirectory(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOTDIR";
+}
+
 export class DirectorySkillCatalog implements SkillCatalog {
   private readonly root: string;
 
@@ -66,7 +78,7 @@ export class DirectorySkillCatalog implements SkillCatalog {
 
   async listSkills(): Promise<SkillSummary[]> {
     const entries = await readdir(this.root, { withFileTypes: true }).catch((error: unknown) => {
-      if (isFileNotFound(error)) return [];
+      if (isFileNotFound(error) || isNotADirectory(error)) return [];
       throw error;
     });
     const skills: SkillSummary[] = [];
@@ -135,6 +147,10 @@ export class TeamRegistry {
 
   devAgentFor(projectId: string): AgentProfile | undefined {
     return this.listAgents().find((agent) => agent.role === "dev" && agent.projectIds.includes(projectId));
+  }
+
+  developerFor(projectId: string): AgentProfile | undefined {
+    return this.devAgentFor(projectId) ?? this.listAgents().find((agent) => agent.role === "dev" && agent.projectIds.length === 0);
   }
 
   async assertSkillsInstalled(skills: readonly string[]): Promise<void> {

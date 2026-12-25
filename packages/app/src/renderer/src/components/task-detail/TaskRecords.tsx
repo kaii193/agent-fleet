@@ -1,4 +1,5 @@
 import type { Run, Task, TaskDecision } from "@agent-fleet/shared";
+import { describeResumes } from "../../format";
 import { StatusBadge } from "../StatusBadge";
 import { DetailSection } from "./DetailSection";
 
@@ -34,6 +35,7 @@ interface AgentsProps {
 
 export function Agents({ runs, projectName, onSelectRun }: AgentsProps) {
   if (runs.length === 0) return null;
+  const now = new Date();
   return (
     <DetailSection title="Agents on this task" count={runs.length} testId="task-agents">
       <ul className="task-runs">
@@ -44,7 +46,12 @@ export function Agents({ runs, projectName, onSelectRun }: AgentsProps) {
               <span>{projectName(run.projectId)}</span>
               <StatusBadge status={run.status} />
               {run.goalRounds !== null && <span className={`chip goal-${run.goalOutcome ?? "running"}`}>{describeGoal(run)}</span>}
-              <span className="muted clamp-2">{run.mergeNote ?? run.lastActivity ?? ""}</span>
+              <span className="muted clamp-2">{run.mergeNote ?? (run.status === "interrupted" ? run.failureReason : null) ?? run.lastActivity ?? ""}</span>
+              {describeResumes(run, now) && (
+                <span className="task-run-resumed" data-testid="task-run-resumed">
+                  ↻ {describeResumes(run, now)}
+                </span>
+              )}
             </button>
           </li>
         ))}

@@ -182,6 +182,7 @@ export interface Task {
   rescueGaveUp?: TaskRescueGiveUp | null | undefined;
   cardSummary?: TaskCardSummary | null | undefined;
   isChecking?: boolean;
+  interruption?: TaskInterruption | null | undefined;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
   acceptance: string[];
@@ -207,6 +208,11 @@ export interface Task {
   installedWorktrees: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TaskInterruption {
+  at: string;
+  runIds: string[];
 }
 
 export interface Project {
@@ -673,4 +679,10 @@ export interface Run {
   // The agent's process, so a restarted daemon can end one the old daemon left running.
   pid?: number | null | undefined;
   spawnedAt?: string | null | undefined;
+  resumedAt?: string[] | undefined;
+  isResumePending?: boolean | undefined;
+  lastSeenAt?: string | null | undefined;
+  stopRequestedAt?: string | null | undefined;
+  replacesRunId?: string | null | undefined;
+  restoreCommit?: string | null | undefined;
 }

@@ -26,6 +26,7 @@ import type {
   IssueSource,
   RepositorySettings,
   SetupConfirmation,
+  SkillsReport,
   SkillSummary,
   TaskDraftParams,
   TaskRisk,
@@ -51,6 +52,7 @@ import { describeRunActivity, describeRunEnd } from "./run-activity.ts";
 import { describeRunLog } from "./developer-log.ts";
 import { readGoalVerdict, type GoalVerdict } from "./goal-verdict.ts";
 import type { RunContextFiles } from "./run-context.ts";
+import { remainingBudgetUsd, RunCost } from "./run-cost.ts";
 import type { RunLog } from "./run-log.ts";
 import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
@@ -68,7 +70,9 @@ import { isCommandAllowed, probeOutcomeOf } from "./handover-gate.ts";
 import { runProbeStep } from "./intake-stop.ts";
 import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
-import { killProcessTree, processStartedAt } from "./process-tree.ts";
+import { computerBootedAt, isProcessAlive, killProcessTree, processStartedAt } from "./process-tree.ts";
+import { endRunProcesses, RUN_ID_ENV, type EndedRunProcesses, type RunProcessEnder } from "./run-processes.ts";
+import { activeMsOf, downtimeMs, remainingGoalRounds, replacementOf, resumePromptOf } from "./run-continuation.ts";
 import { mayMergeByItself, unprovenReasonsOf, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
@@ -80,6 +84,7 @@ import { StackKeeper, type MissingWork, type OpenLanding, type StackKeeperHost }
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
 import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
+import type { MessageUsage } from "./usage-reader.ts";
 import { createDefaultTeam, TeamError, TeamRegistry, type AgentDraft, type SkillCatalog, type WorkflowDraft } from "./team.ts";
 import { classifyRunOutcome, type ReportedResult } from "./run-outcome.ts";
 import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-executor.ts";
@@ -130,6 +135,7 @@ export interface OrchestratorDependencies {
   landingGit: LandingGit;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
+  skillsReport?: SkillsReport | null;
   tasksRoot: string;
   agent: AgentSettings;
   maxConcurrentRuns: number;
@@ -151,6 +157,9 @@ export interface OrchestratorDependencies {
   // that only reuses its number; and how to end it.
   processStartedAt?: (pid: number) => Promise<Date | null>;
   killProcessTree?: (pid: number) => Promise<void>;
+  isProcessAlive?: (pid: number) => boolean;
+  bootedAt?: () => Date;
+  endRunProcesses?: RunProcessEnder;
   writeFixTask?: FixTaskWriter;
   rescueTask?: RescueWriter;
   pullRequests?: PullRequestReviewSettings;
@@ -189,6 +198,9 @@ interface ActiveRun {
   watchdog?: RunWatchdog | null;
   watchdogTrip?: WatchdogTrip | null;
   watchdogNoted?: Set<string>;
+  isResumed: boolean;
+  hasSessionStarted: boolean;
+  cost: RunCost;
 }
 
 const MAX_QUIET_WAIT_MS = 60 * 60_000;
@@ -222,6 +234,10 @@ const UNKNOWN_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60_000;
 // A process started this close to when the run spawned its agent is that agent; a process whose
 // start cannot be read is never ended.
 const ORPHAN_START_TOLERANCE_MS = 10_000;
+const BOOT_TIME_TOLERANCE_MS = 60_000;
+const ORPHAN_RETRY_MS = 25_000;
+const ORPHAN_EXIT_CHECKS = 20;
+const MIN_LAST_SEEN_GAP_MS = 30_000;
 const STOP_SETTLE_ATTEMPTS = 20;
 const STOP_SETTLE_INTERVAL_MS = 250;
 
@@ -270,6 +286,10 @@ function summarizeForCommit(prompt: string): string {
 
 function shortId(id: string): string {
   return id.slice(0, SHORT_ID_LENGTH);
+}
+
+function worktreeKeyOf({ projectId, worktreeName }: Run): string {
+  return `${projectId}/${worktreeName}`;
 }
 
 function branchStampFrom(moment: Date): string {
@@ -323,6 +343,11 @@ function createRunRecord(fields: Pick<Run, "id" | "projectId" | "prompt" | "work
   };
 }
 
+function describeFailedResume(exit: ClaudeRunExit): string {
+  if (exit.outcome === "spawn-failed") return exit.message;
+  return exit.stderrTail.trim().split("\n").at(-1)?.trim() || `claude exited with code ${exit.exitCode}`;
+}
+
 function isSameRepoPath(left: string, right: string): boolean {
   const normalize = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
   return normalize(left) === normalize(right);
@@ -350,6 +375,9 @@ export class RunOrchestrator {
   private guardInFlight: Promise<void> | null = null;
   private lastBeatAt = 0;
   private lastPruneAt = 0;
+  private lastSeenSavedAt = 0;
+  private readonly unstoppedRuns = new Map<string, string>();
+  private lastOrphanTryAt = 0;
   private readonly mergeQueueByRepo = new Map<string, Promise<unknown>>();
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
@@ -445,7 +473,7 @@ export class RunOrchestrator {
     return {
       listTasks: () => this.taskCoordinator.listTasks(),
       documentsOf: (taskId) => this.taskCoordinator.getDocuments(taskId),
-      developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
+      developerCommandsOf: (projectId) => this.team.developerFor(projectId)?.commandAllowlist ?? [],
       taskGuideOf: (projectId) => readTaskGuide(this.requireProject(projectId).repoPath),
       developerLogOf: (taskId) => this.developerLogOf(taskId),
       rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
@@ -578,6 +606,7 @@ export class RunOrchestrator {
       startReviewRun: (spec) => this.startPullRequestReviewRun(spec),
       findRun: (runId) => this.runs.get(runId),
       removeRunWorktree: (runId) => this.removeRunWorktree(runId),
+      isEnabled: () => this.pullRequestReviewerSettings()?.isEnabled ?? false,
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
       testAccountsOf: (projectId) => this.repositorySettings.get(projectId)?.testAccounts ?? [],
       fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),
@@ -612,7 +641,7 @@ export class RunOrchestrator {
   }
 
   private developerCommandsOf(projectId: string): string[] {
-    return this.team.devAgentFor(projectId)?.commandAllowlist ?? [];
+    return this.team.developerFor(projectId)?.commandAllowlist ?? [];
   }
 
   private checkCommandsOf(projectId: string): string[] {
@@ -888,9 +917,8 @@ export class RunOrchestrator {
     };
     const orchestrator = new RunOrchestrator(deps, await deps.store.load());
     orchestrator.lastBeatAt = deps.now().getTime();
-    await orchestrator.endOrphanedAgents();
-    await orchestrator.markActiveRunsInterrupted();
-    orchestrator.taskCoordinator.markInterruptedTasks();
+    await orchestrator.endOrphanedAgents(orchestrator.runsLeftBehind());
+    orchestrator.taskCoordinator.markInterruptedTasks(await orchestrator.markActiveRunsInterrupted());
     await orchestrator.persist();
     orchestrator.startQueuedRuns();
     if (deps.issuePollMinutes > 0) orchestrator.issuePoller.start(deps.issuePollMinutes * MS_PER_MINUTE);
@@ -1149,6 +1177,7 @@ export class RunOrchestrator {
       .then(() => (this.isNewWorkBlocked() ? undefined : this.stackKeeper.follow()))
       .then(() => (this.isNewWorkBlocked() ? undefined : this.stackKeeper.checkMergedWork(this.dependencyContext())))
       .then(() => (this.isNewWorkBlocked() ? undefined : this.taskCoordinator.recordDependencyWaits()))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.retryEndingOrphanedAgents()))
       .then(() => {
         if (this.isPaused() || this.isNewWorkBlocked()) return;
         this.startQueuedRuns();
@@ -1200,7 +1229,7 @@ export class RunOrchestrator {
   private async startWaitingTasks(): Promise<void> {
     const tasks = this.taskCoordinator.listTasks();
     const capacity = this.maxConcurrentRuns() - countActiveTasks(tasks) - tasks.filter((task) => this.pulling.has(task.id) && task.stage === "backlog").length;
-    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id)), capacity, this.dependencyContext())) {
+    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id) && this.areAgentsStopped(candidate.interruption?.runIds ?? [])), capacity, this.dependencyContext())) {
       this.pulling.add(task.id);
       this.taskCoordinator
         .pull(task.id)
@@ -1222,7 +1251,7 @@ export class RunOrchestrator {
   private describeDevelopersFor(projectId: string): string {
     return this.workspaceProjectsOf(projectId)
       .map((project) => {
-        const developer = this.team.devAgentFor(project.id) ?? this.team.listAgents().find((agent) => agent.role === "dev" && agent.projectIds.length === 0);
+        const developer = this.team.developerFor(project.id);
         if (!developer) return `- ${project.name}: no developer agent`;
         const commands = developer.commandAllowlist.length > 0 ? developer.commandAllowlist.join(", ") : "none (can only read and edit files)";
         return `- ${project.name}: ${developer.name}; allowed commands: ${commands}`;
@@ -1577,6 +1606,7 @@ export class RunOrchestrator {
       maxReviewRounds: (projectId) => this.repositorySettings.get(projectId)?.reviewRounds ?? DEFAULT_REVIEW_ROUNDS,
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
+      acceptsLocalLanding: (projectId) => !this.repositorySettings.has(projectId),
       rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
       requiresIssue: (projectId) => this.requiresIssue(projectId),
       probeOnTarget: (projectId, targetBranch, acceptance, extraCommands) => this.probeOnTarget(projectId, targetBranch, acceptance, extraCommands),
@@ -1601,9 +1631,16 @@ export class RunOrchestrator {
         return (await this.deps.landingGit.pullRequestFacts?.(this.requireProject(projectId).repoPath, prUrl)) ?? null;
       },
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
+      developerFor: (projectId) => this.team.developerFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
       startTaskRun: (spec) => this.startTaskRun(spec),
+      areAgentsStopped: (runIds) => this.areAgentsStopped(runIds),
+      isWorktreePresent: (runId) => existsSync(join(this.worktreePathOf(this.requireRun(runId)), ".git")),
+      queueResume: (runId) => void this.updateRun(runId, { status: "queued", isResumePending: true }),
+      queueReplacement: (runId, reason, lastSnapshot) => this.queueReplacement(runId, reason, lastSnapshot),
+      cancelQueuedRun: (runId, reason) => void this.cancelQueuedRun(runId, reason),
+      startQueuedRuns: () => this.startQueuedRuns(),
       requireRun: (runId) => this.requireRun(runId),
       gatherTaskRun: async (runId) => {
         await this.gatherRun(runId);
@@ -1858,6 +1895,7 @@ export class RunOrchestrator {
       stuckMinutes: sweep.stuckMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
       workers: this.listWorkers(),
+      ...(this.deps.skillsReport ? { skills: this.deps.skillsReport } : {}),
     };
   }
 
@@ -1993,7 +2031,8 @@ export class RunOrchestrator {
     const settings = this.antiStuckOf(run.projectId);
     const task = run.taskId ? this.findTask(run.taskId) : undefined;
     const hours = (task?.budget ?? settings.budget).hours;
-    const wallMinutes = task ? Math.max(5, Math.floor(hours * 60 - task.spent.activeMs / MS_PER_MINUTE)) : null;
+    const earlierActiveMs = run.resumedAt?.length ? activeMsOf(run, this.deps.now()) : 0;
+    const wallMinutes = task ? Math.max(5, Math.floor(hours * 60 - (task.spent.activeMs + earlierActiveMs) / MS_PER_MINUTE)) : null;
     const checkCommands = [...this.gatesOf(run.projectId), ...(task?.acceptance ?? []), ...(task?.proofPlan ?? []).flatMap((proof) => (proof.command ? [proof.command] : []))];
     return new RunWatchdog({ ...settings.watchdog, wallMinutes, checkCommands }, this.deps.now().getTime());
   }
@@ -2026,7 +2065,16 @@ export class RunOrchestrator {
     return this.guardInFlight;
   }
 
+  private async noteRunsAlive(): Promise<void> {
+    const now = this.deps.now();
+    if (this.activeRuns.size === 0 || now.getTime() - this.lastSeenSavedAt < MIN_LAST_SEEN_GAP_MS) return;
+    this.lastSeenSavedAt = now.getTime();
+    for (const runId of this.activeRuns.keys()) this.updateRun(runId, { lastSeenAt: now.toISOString() });
+    await this.persist();
+  }
+
   private async guard(): Promise<void> {
+    await this.noteRunsAlive();
     const errors: string[] = [];
     this.guardStops.push(...(await this.stopStuckRuns(errors)));
     for (const error of errors) this.deps.reportError(error, new Error("guard"));
@@ -2071,24 +2119,73 @@ export class RunOrchestrator {
     }
   }
 
-  // A daemon that crashed may leave its agents running. Each one is ended before its task is put
-  // back in the queue, so a task never has two developers writing to the same worktree. A process
-  // that only reuses the number (started at another time) is left alone.
-  private async endOrphanedAgents(): Promise<void> {
-    const startedAtOf = this.deps.processStartedAt ?? processStartedAt;
-    const kill = this.deps.killProcessTree ?? killProcessTree;
-    for (const run of this.listRuns()) {
-      if (run.status !== "running" || !run.pid || !run.spawnedAt) continue;
-      const startedAt = await startedAtOf(run.pid).catch(() => null);
-      if (!startedAt || Math.abs(startedAt.getTime() - Date.parse(run.spawnedAt)) > ORPHAN_START_TOLERANCE_MS) continue;
-      try {
-        await kill(run.pid);
-        this.updateRun(run.id, { lastActivity: `Ended the agent (process ${run.pid}) the previous daemon left running` });
-        this.guardStops.push({ runId: run.id, taskId: run.taskId, title: this.findTask(run.taskId)?.title ?? summarizeForCommit(run.prompt), idleMinutes: 0, reason: `the previous daemon left its agent (process ${run.pid}) running; ended it before the task went on` });
-      } catch (error) {
-        this.deps.reportError(`Could not end process ${run.pid} the previous daemon left running for run ${run.id}`, error);
+  private runsLeftBehind(): Run[] {
+    const waiting = new Set(this.taskCoordinator.listTasks().flatMap((task) => task.interruption?.runIds ?? []));
+    return this.listRuns().filter((run) => run.status === "running" || (run.status === "interrupted" && waiting.has(run.id)));
+  }
+
+  private areAgentsStopped(runIds: readonly string[]): boolean {
+    return !runIds.some((runId) => this.unstoppedRuns.has(runId));
+  }
+
+  private async retryEndingOrphanedAgents(): Promise<void> {
+    if (this.unstoppedRuns.size === 0 || this.deps.now().getTime() - this.lastOrphanTryAt < ORPHAN_RETRY_MS) return;
+    await this.endOrphanedAgents([...this.unstoppedRuns.keys()].flatMap((runId) => this.runs.get(runId) ?? []));
+    await this.persist();
+  }
+
+  private async endOrphanedAgents(runs: readonly Run[]): Promise<void> {
+    if (runs.length === 0) return;
+    this.lastOrphanTryAt = this.deps.now().getTime();
+    const scan = await this.endMarkedProcesses(runs.map((run) => run.id));
+    for (const run of runs) {
+      const ended = scan.ended.filter((entry) => entry.runId === run.id).map((entry) => entry.pid);
+      const remaining = scan.remaining.find((entry) => entry.runId === run.id);
+      const byPid = await this.endRecordedAgent(run);
+      if (byPid.endedPid !== null) ended.push(byPid.endedPid);
+      if (ended.length > 0) this.noteEndedOrphan(run, ended);
+      const blockedPid = remaining?.pid ?? byPid.blockedPid;
+      if (blockedPid === null) {
+        this.unstoppedRuns.delete(run.id);
+        if (run.status === "interrupted" && run.failureReason !== INTERRUPTED_REASON) this.updateRun(run.id, { failureReason: INTERRUPTED_REASON });
+        continue;
       }
+      const reason = `${INTERRUPTED_REASON}. Its earlier agent (process ${blockedPid}) may still be running and could not be ended, so nothing new starts in its worktree; Agent Fleet tries again every 30 seconds.`;
+      this.unstoppedRuns.set(run.id, reason);
+      this.updateRun(run.id, { failureReason: reason });
+      this.deps.reportError(`Could not end process ${blockedPid} the previous daemon left running for run ${run.id}`, new Error("the process is still there"));
     }
+  }
+
+  private async endMarkedProcesses(runIds: readonly string[]): Promise<EndedRunProcesses> {
+    const end = this.deps.endRunProcesses ?? endRunProcesses;
+    const scan = await end(runIds).catch((error: unknown): EndedRunProcesses => {
+      this.deps.reportError("Looking for processes the previous daemon left running failed", error);
+      return { isConfirmed: false, ended: [], remaining: [] };
+    });
+    if (!scan.isConfirmed && scan.remaining.length === 0) this.deps.reportError("Commands that agents of the previous daemon left behind were not checked; only the agents themselves were", new Error("the process scan did not finish"));
+    return scan;
+  }
+
+  private async endRecordedAgent({ pid, spawnedAt }: Run): Promise<{ endedPid: number | null; blockedPid: number | null }> {
+    const isAlive = this.deps.isProcessAlive ?? isProcessAlive;
+    if (!pid || !spawnedAt || !isAlive(pid)) return { endedPid: null, blockedPid: null };
+    const startedAt = await (this.deps.processStartedAt ?? processStartedAt)(pid).catch(() => null);
+    if (!startedAt) return { endedPid: null, blockedPid: isAlive(pid) && !this.wasBeforeBoot(spawnedAt) ? pid : null };
+    if (Math.abs(startedAt.getTime() - Date.parse(spawnedAt)) > ORPHAN_START_TOLERANCE_MS) return { endedPid: null, blockedPid: null };
+    await (this.deps.killProcessTree ?? killProcessTree)(pid).catch((error: unknown) => this.deps.reportError(`Ending process ${pid} failed`, error));
+    for (let check = 0; check < ORPHAN_EXIT_CHECKS && isAlive(pid); check++) await delay(STOP_SETTLE_INTERVAL_MS);
+    return isAlive(pid) ? { endedPid: null, blockedPid: pid } : { endedPid: pid, blockedPid: null };
+  }
+
+  private wasBeforeBoot(at: string): boolean {
+    return Date.parse(at) < (this.deps.bootedAt ?? computerBootedAt)().getTime() - BOOT_TIME_TOLERANCE_MS;
+  }
+
+  private noteEndedOrphan(run: Run, pids: readonly number[]): void {
+    const names = `${pids.length === 1 ? "process" : "processes"} ${pids.join(", ")}`;
+    this.updateRun(run.id, { lastActivity: `Ended what the previous daemon left running (${names})` });
+    this.guardStops.push({ runId: run.id, taskId: run.taskId, title: this.findTask(run.taskId)?.title ?? summarizeForCommit(run.prompt), idleMinutes: 0, reason: `the previous daemon left its agent running (${names}); ended it before the task went on` });
   }
 
   private async findStalePullRequests(errors: string[]): Promise<SweepPullRequest[]> {
@@ -2200,13 +2297,15 @@ export class RunOrchestrator {
   private findLeftoverWorktreeRuns(): Run[] {
     const tasks = new Map(this.taskCoordinator.listTasks().map((task) => [task.id, task]));
     const isCurrentRunOf = (task: Task, runId: string) =>
-      [...task.planRunIds, ...task.devRunIds, ...task.fixRunIds, task.reviewRunId, task.checkRunId].includes(runId);
-    return this.listRuns().filter((run) => {
-      if (!run.taskId || run.status === "queued" || run.status === "running") return false;
-      if (!existsSync(this.worktreePathOf(run))) return false;
-      const task = tasks.get(run.taskId);
-      return !task || FINISHED_TASK_STAGES.has(task.stage) || !isCurrentRunOf(task, run.id);
-    });
+      [...task.planRunIds, ...task.devRunIds, ...task.fixRunIds, task.reviewRunId, task.codeReviewRunId, task.recovery?.runId, task.checkRunId].includes(runId);
+    const needsItsWorktree = (run: Run) => {
+      if (run.status === "queued" || run.status === "running") return true;
+      const task = tasks.get(run.taskId ?? "");
+      return task !== undefined && !FINISHED_TASK_STAGES.has(task.stage) && isCurrentRunOf(task, run.id);
+    };
+    const runs = this.listRuns();
+    const neededWorktrees = new Set(runs.filter(needsItsWorktree).map(worktreeKeyOf));
+    return runs.filter((run) => run.taskId && !neededWorktrees.has(worktreeKeyOf(run)) && existsSync(this.worktreePathOf(run)));
   }
 
   private worktreePathOf(run: Run): string {
@@ -2437,15 +2536,25 @@ export class RunOrchestrator {
   async stopAgentsForShutdown(): Promise<number> {
     this.isShuttingDown = true;
     const running = [...this.activeRuns.values()].filter((active) => active.handle);
-    await Promise.allSettled(running.map((active) => active.handle?.stop()));
+    const lastSeenAt = this.deps.now().toISOString();
+    for (const runId of this.activeRuns.keys()) this.updateRun(runId, { lastSeenAt });
+    const stopping = Promise.allSettled(running.map((active) => active.handle?.stop()));
+    await this.persist();
+    await stopping;
+    await this.persist();
     return running.length;
+  }
+
+  private cancelQueuedRun(runId: string, failureReason: string | null): Run {
+    const { isResumePending, finishedAt } = this.requireRun(runId);
+    return this.updateRun(runId, { status: "stopped", isResumePending: false, finishedAt: isResumePending ? finishedAt : this.deps.now().toISOString(), ...(failureReason ? { failureReason } : {}) });
   }
 
   async stopRun(runId: string): Promise<Run> {
     const run = this.requireRun(runId);
 
     if (run.status === "queued") {
-      const stopped = this.updateRun(runId, { status: "stopped", finishedAt: this.deps.now().toISOString() });
+      const stopped = this.cancelQueuedRun(runId, null);
       await this.persist();
       return stopped;
     }
@@ -2456,6 +2565,8 @@ export class RunOrchestrator {
     }
 
     active.isStopRequested = true;
+    this.updateRun(runId, { stopRequestedAt: this.deps.now().toISOString() });
+    await this.persist();
     if (active.handle) await active.handle.stop();
     return this.requireRun(runId);
   }
@@ -2468,19 +2579,21 @@ export class RunOrchestrator {
     }
   }
 
-  private async markActiveRunsInterrupted(): Promise<void> {
+  private async markActiveRunsInterrupted(): Promise<string[]> {
     const runsLeftRunning = this.listRuns().filter((run) => run.status === "running");
     const gathersLeftHalfway = this.listRuns().filter((run) => run.mergeState === "waiting" || run.mergeState === "resolving");
-    if (runsLeftRunning.length === 0 && gathersLeftHalfway.length === 0) return;
+    if (runsLeftRunning.length === 0 && gathersLeftHalfway.length === 0) return [];
 
-    const finishedAt = this.deps.now().toISOString();
     for (const run of runsLeftRunning) {
-      this.updateRun(run.id, { status: "interrupted", finishedAt, failureReason: INTERRUPTED_REASON });
+      const finishedAt = run.lastSeenAt ?? run.spawnedAt ?? run.startedAt ?? this.deps.now().toISOString();
+      const unstopped = this.unstoppedRuns.get(run.id);
+      const end = run.stopRequestedAt ? { status: "stopped" as const, failureReason: null } : { status: "interrupted" as const, failureReason: unstopped ?? INTERRUPTED_REASON };
+      this.updateRun(run.id, { ...end, finishedAt });
     }
     for (const run of gathersLeftHalfway) {
       this.updateRun(run.id, { mergeState: "needs-you", mergeNote: GATHER_LOST_REASON });
     }
-    await this.persist();
+    return runsLeftRunning.map((run) => run.id);
   }
 
   private isNewWorkBlocked(): boolean {
@@ -2517,6 +2630,7 @@ export class RunOrchestrator {
     for (const run of this.runs.values()) {
       if (run.status !== "queued") continue;
       if (this.workHold.isHeld() && !run.resolvesRunId) continue;
+      if (this.isWorktreeInUse(run) || this.findTask(run.taskId)?.interruption) continue;
       if (run.role === "pr-review") {
         if (workerRuns >= workerLimit) continue;
         workerRuns += 1;
@@ -2528,14 +2642,27 @@ export class RunOrchestrator {
     }
   }
 
+  private isWorktreeInUse({ projectId, worktreeName }: Run): boolean {
+    return [...this.activeRuns.keys(), ...this.unstoppedRuns.keys()].some((runId) => {
+      const other = this.runs.get(runId);
+      return other?.projectId === projectId && other.worktreeName === worktreeName;
+    });
+  }
+
   private launchRun(runId: string): void {
-    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), quietUntil: 0, stopReason: null, usageLimitResetAt: null });
-    this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
+    const run = this.requireRun(runId);
+    const now = this.deps.now();
+    const isResumed = run.isResumePending === true;
+    const beginning: Partial<Run> = isResumed
+      ? { startedAt: run.startedAt ?? now.toISOString(), sleptMs: (run.sleptMs ?? 0) + downtimeMs(run, now), finishedAt: null, failureReason: null, resumedAt: [...(run.resumedAt ?? []), now.toISOString()], isResumePending: false, pid: null, spawnedAt: null }
+      : { startedAt: now.toISOString() };
+    this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: now.getTime(), quietUntil: 0, stopReason: null, usageLimitResetAt: null, isResumed, hasSessionStarted: false, cost: new RunCost(run.totalCostUsd ?? 0) });
+    this.updateRun(runId, { ...beginning, status: "running", lastSeenAt: now.toISOString() });
     const execution = this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
     void this.background.track(execution, this.requireRun(runId).taskId);
   }
 
-  private async executeRun(runId: string): Promise<void> {
+  private async prepareWorktreeOf(runId: string): Promise<void> {
     const run = this.requireRun(runId);
     const project = this.requireProject(run.projectId);
     const settings = this.repositorySettings.get(project.id);
@@ -2549,33 +2676,51 @@ export class RunOrchestrator {
       startCommit = base.startCommit;
     }
     if (!this.requireRun(runId).baseCommit) this.updateRun(runId, { baseCommit: await this.deps.git.readHeadCommit(project.repoPath) });
+    if (run.resolvesRunId || this.requireActiveRun(runId).isStopRequested) return;
 
-    const active = this.requireActiveRun(runId);
-    if (active.isStopRequested) {
-      await this.finishRun(runId, { outcome: "exited", exitCode: null, stderrTail: "" });
-      return;
+    const continuesInItsWorktree = Boolean(run.replacesRunId) && existsSync(runWorktreePath(project.repoPath, run.worktreeName));
+    try {
+      const startsAtBase = usesPullRequests || isPullRequestReview || Boolean(run.restoreCommit);
+      const baseRef = startsAtBase ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
+      const setupCommands = isPullRequestReview ? [] : (settings?.setupCommands ?? []);
+      await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), settings?.linkPaths ?? [], baseRef, setupCommands);
+      if (continuesInItsWorktree) return;
+      await this.mergeBaseForConflictTask(run, project.repoPath);
+      if (run.restoreCommit) await restoreSnapshot(runWorktreePath(project.repoPath, run.worktreeName), run.restoreCommit);
+    } catch (error) {
+      if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
+      throw error;
     }
+  }
+
+  private async endWhenStoppedBeforeStart(runId: string): Promise<boolean> {
+    if (!this.requireActiveRun(runId).isStopRequested) return false;
+    await this.finishRun(runId, { outcome: "exited", exitCode: null, stderrTail: "" });
+    return true;
+  }
+
+  private async executeRun(runId: string): Promise<void> {
+    const active = this.requireActiveRun(runId);
+    if (!active.isResumed) await this.prepareWorktreeOf(runId);
+    const run = this.requireRun(runId);
+    const project = this.requireProject(run.projectId);
+    const workspace = findWorkspaceOfProject(this.workspaces, project.id);
+    if (await this.endWhenStoppedBeforeStart(runId)) return;
+    await this.refreshSecrets();
+    const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
+    if (this.isShuttingDown) return;
+    await this.persist();
+    if (await this.endWhenStoppedBeforeStart(runId)) return;
+    if (this.isShuttingDown) return;
 
     const { agent } = this.deps;
     const profile = this.team.listAgents().find((candidate) => candidate.id === run.agentId);
     const model = run.model ?? ROLE_MODELS[run.role] ?? profile?.model ?? agent.model;
     const bashRules = bashRulesFor(profile?.commandAllowlist ?? []);
-    const workspace = findWorkspaceOfProject(this.workspaces, project.id);
-    const linkPaths = settings?.linkPaths ?? [];
-    if (!run.resolvesRunId) {
-      try {
-        const baseRef = usesPullRequests || isPullRequestReview ? (startCommit ?? this.requireRun(runId).baseCommit ?? "HEAD") : "HEAD";
-        const setupCommands = isPullRequestReview ? [] : (settings?.setupCommands ?? []);
-        await this.deps.prepareWorktree(project.repoPath, run.worktreeName, worktreeBranchName(run.worktreeName), linkPaths, baseRef, setupCommands);
-        await this.mergeBaseForConflictTask(run, project.repoPath);
-      } catch (error) {
-        if (error instanceof WorktreePrepError) throw new OrchestratorError(`Could not prepare the worktree: ${error.message}`);
-        throw error;
-      }
-    }
-    await this.refreshSecrets();
-    const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
-    if (this.isShuttingDown) return;
+    const resumeSessionId = active.isResumed ? run.sessionId : run.resumeSessionId;
+    const resumePrompt = active.isResumed ? resumePromptOf(run.prompt) : null;
+    const goalRounds = active.isResumed ? remainingGoalRounds(run) : run.goalRounds;
+    active.isGoalArmed = resumePrompt !== null && run.goalRounds !== null && !resumePrompt.sendsGoal;
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
       allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...bashRules.allowed],
@@ -2583,18 +2728,19 @@ export class RunOrchestrator {
       addDirs: run.extraDirs,
       claudeMdExcludes: [...(workspace?.claudeMdExcludes ?? []), join(project.repoPath, "CLAUDE.md"), join(project.repoPath, ".claude", "CLAUDE.md")],
       maxTurns: this.isWatchedRun(run) ? (this.antiStuckOf(project.id).watchdog.maxTurns ?? agent.maxTurns) : agent.maxTurns,
-      maxBudgetUsd: agent.maxBudgetUsd,
+      maxBudgetUsd: remainingBudgetUsd(agent.maxBudgetUsd, run.totalCostUsd ?? 0),
       ...(model ? { model } : {}),
-      ...(run.resumeSessionId ? { resumeSessionId: run.resumeSessionId } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
       ...(contextFile ? { appendSystemPromptFile: contextFile } : {}),
     });
     active.handle = this.deps.startRun({
       executable: agent.executable,
       args,
       cwd: runWorktreePath(project.repoPath, run.worktreeName),
-      prompt: run.prompt,
-      env: run.goalRounds === null ? { ...UTF8_ENV } : { ...UTF8_ENV, [GOAL_ROUND_CAP_ENV]: String(run.goalRounds) },
+      prompt: resumePrompt?.text ?? run.prompt,
+      env: { ...UTF8_ENV, [RUN_ID_ENV]: runId, ...(goalRounds === null ? {} : { [GOAL_ROUND_CAP_ENV]: String(goalRounds) }) },
       onEvent: (event) => this.recordEvent(runId, event),
+      onUsage: (usage) => this.recordUsage(runId, usage),
     });
     active.watchdog = this.watchdogFor(this.requireRun(runId));
     if (active.handle.pid !== undefined) {
@@ -2617,6 +2763,16 @@ export class RunOrchestrator {
     return values;
   }
 
+  private recordUsage(runId: string, usage: MessageUsage): void {
+    const active = this.activeRuns.get(runId);
+    if (!active) return;
+    active.cost.addUsage(usage);
+    const totalCostUsd = active.cost.totalUsd();
+    if (totalCostUsd !== (this.requireRun(runId).totalCostUsd ?? 0)) this.updateRun(runId, { totalCostUsd });
+    if (!usage.isComplete) return;
+    this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save the cost of run ${runId}`, error));
+  }
+
   private recordEvent(runId: string, rawEvent: RunEvent): void {
     const event = this.secrets.maskStrings(rawEvent);
     this.deps.runLog.append(runId, event);
@@ -2635,7 +2791,8 @@ export class RunOrchestrator {
     const patch: Partial<Run> = activity ? { lastActivity: activity } : {};
 
     if (event.kind === "session-started") {
-      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd, modelUsed: event.model });
+      if (activeRun) activeRun.hasSessionStarted = true;
+      this.updateRun(runId, { ...patch, sessionId: event.sessionId, worktreePath: event.cwd, modelUsed: event.model, lastSeenAt: this.deps.now().toISOString() });
       this.persist().catch((error: unknown) => this.deps.reportError(`Failed to save state for run ${runId}`, error));
       return;
     }
@@ -2661,7 +2818,8 @@ export class RunOrchestrator {
       active.reportedResult = { isError: event.isError, subtype: event.subtype };
       active.goalVerdict = readGoalVerdict(event.resultText);
       if (event.isError && isUsageLimitMessage(event.resultText)) active.usageLimitResetAt = usageLimitResetAt(event.resultText, this.deps.now());
-      this.updateRun(runId, { ...patch, totalCostUsd: event.totalCostUsd, sessionId: event.sessionId });
+      active.cost.settle(event.totalCostUsd);
+      this.updateRun(runId, { ...patch, totalCostUsd: active.cost.totalUsd(), sessionId: event.sessionId });
       return;
     }
     if (activity) this.updateRun(runId, patch);
@@ -2712,11 +2870,35 @@ export class RunOrchestrator {
         : active.isGoalRepeated
           ? { status: "succeeded" as const, failureReason: null }
           : classifyRunOutcome(exit, active.isStopRequested, active.reportedResult);
+    if (!limitResetAt && outcome.status === "failed" && active.isResumed && !active.hasSessionStarted && (await this.replaceFailedResume(runId, describeFailedResume(exit)))) return;
     if (limitResetAt) this.updateRun(runId, { usageLimitResetAt: limitResetAt.toISOString() });
     this.updateRun(runId, { ...outcome, ...this.settleGoal(runId, active, outcome.status), lastActivity: describeRunEnd(outcome.status), finishedAt: this.deps.now().toISOString() });
     await this.persist();
     this.startQueuedRuns();
     this.continueGathering(runId);
+  }
+
+  private async replaceFailedResume(runId: string, reason: string): Promise<boolean> {
+    const resumedAt = (this.requireRun(runId).resumedAt ?? []).slice(0, -1);
+    this.updateRun(runId, { status: "interrupted", resumedAt, finishedAt: this.deps.now().toISOString() });
+    if (!this.taskCoordinator.replaceFailedResume(runId, `the session did not come back (${reason})`)) return false;
+    await this.persist();
+    this.startQueuedRuns();
+    return true;
+  }
+
+  private queueReplacement(runId: string, reason: string, lastSnapshot: string | null): Run {
+    const old = this.requireRun(runId);
+    const isWorktreePresent = existsSync(join(this.worktreePathOf(old), ".git"));
+    const replacement = createRunRecord(replacementOf(old, { id: this.deps.createId(), createdAt: this.deps.now().toISOString(), isWorktreePresent, lastSnapshot }));
+    this.updateRun(runId, {
+      status: "interrupted",
+      failureReason: `Could not resume: ${reason}. The step started again in run ${shortId(replacement.id)}.`,
+      worktreePath: null,
+    });
+    this.runs.set(replacement.id, replacement);
+    this.deps.notify({ notification: "run-updated", run: replacement });
+    return replacement;
   }
 
   private settleGoal(runId: string, active: ActiveRun, status: Run["status"]): Partial<Run> {

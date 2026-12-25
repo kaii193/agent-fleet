@@ -7,7 +7,7 @@
   --line: light-dark(#e1e3e7, #2d2f34);
   --running: light-dark(#2457d6, #7ea2ff);
   --attention: light-dark(#b13e00, #ff8a4c);
-  --failed: light-dark(#be272d, #ff6b70);
+  --failed: light-dark(#b8252b, #ff6b70);
   --done: light-dark(#187741, #52c787);
   --queued: light-dark(#62676e, #80858e);
   color-scheme: light dark;
@@ -328,6 +328,15 @@ body.is-resizing {
 
 .error-banner button {
   flex-shrink: 0;
+}
+
+.skills-notice {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-height: 25vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .body {
@@ -1419,17 +1428,17 @@ button.task-group-head {
 
 .chip.priority-P0 {
   color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 16%, transparent);
+  background: color-mix(in srgb, var(--failed) 16%, var(--tint-base, transparent));
 }
 
 .chip.priority-P1 {
   color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 16%, transparent);
+  background: color-mix(in srgb, var(--attention) 16%, var(--tint-base, transparent));
 }
 
 .chip.priority-P2 {
   color: var(--running);
-  background: color-mix(in srgb, var(--running) 14%, transparent);
+  background: color-mix(in srgb, var(--running) 14%, var(--tint-base, transparent));
 }
 
 .chip.risk-high {
@@ -1444,7 +1453,7 @@ button.task-group-head {
 .task-stage-developing,
 .task-stage-reviewing {
   color: var(--running);
-  background: color-mix(in srgb, var(--running) 12%, transparent);
+  background: color-mix(in srgb, var(--running) 12%, var(--tint-base, transparent));
 }
 
 .task-stage-not-needed {
@@ -1454,18 +1463,18 @@ button.task-group-head {
 
 .task-stage-awaiting-approval {
   color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 16%, transparent);
+  background: color-mix(in srgb, var(--attention) 16%, var(--tint-base, transparent));
 }
 
 .task-stage-done {
   color: var(--done);
-  background: color-mix(in srgb, var(--done) 14%, transparent);
+  background: color-mix(in srgb, var(--done) 14%, var(--tint-base, transparent));
 }
 
 .task-stage-failed,
 .task-stage-rejected {
   color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 14%, transparent);
+  background: color-mix(in srgb, var(--failed) 14%, var(--tint-base, transparent));
 }
 
 .task-title {
@@ -1505,6 +1514,11 @@ button.task-group-head {
 
 .task-run .muted {
   grid-column: 1 / -1;
+}
+
+.task-run-resumed {
+  grid-column: 1 / -1;
+  color: var(--muted);
 }
 
 .document {
@@ -2429,6 +2443,10 @@ button.skill-option:hover {
   padding: 8px 10px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
+}
+
+.task-list tr.selected {
+  --tint-base: var(--panel);
 }
 
 .task-list tr.selected td {

@@ -14,6 +14,18 @@ interface NeedsYouProps extends StageControlsProps {
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
 }
 
+function NoFixReason({ reason }: { reason: string | undefined }) {
+  if (!reason) return null;
+  return (
+    <>
+      <p className="needs-you-action" data-testid="no-fix-reason">
+        <TextWithShortFileNames text={reason} />
+      </p>
+      <FullTextWhenShortened text={reason} />
+    </>
+  );
+}
+
 export function NeedsYou({ action, pullRequests, onConfirmSetup, ...controls }: NeedsYouProps) {
   const gapItems = [...new Set(handoverGapsShownOf(controls.task).flatMap((gap) => gap.items))];
   const setupTargets = setupTargetsOf(pullRequests);
@@ -45,7 +57,10 @@ export function NeedsYou({ action, pullRequests, onConfirmSetup, ...controls }: 
         </ul>
       )}
       {setupTargets.map((target) => (
-        <SetupTodos key={target.url} target={target} onConfirm={onConfirmSetup} />
+        <Fragment key={target.url}>
+          {isListedAsSetup && <NoFixReason reason={pullRequests.find(({ url }) => url === target.url)?.standing.noFixReason} />}
+          <SetupTodos target={target} onConfirm={onConfirmSetup} />
+        </Fragment>
       ))}
       <ChangedFiles files={changedFilesOf(controls.task, pullRequests)} />
       {pullRequests.map(({ url, number }) => (

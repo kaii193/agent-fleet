@@ -92,6 +92,9 @@ export type {
   DaemonRequest,
   DaemonResponse,
   RunMergeResult,
+  SkillsReport,
+  SkillState,
+  SkillStatus,
   SkillSummary,
   TaskDraftParams,
   TaskDocument,
@@ -105,8 +108,11 @@ export { acceptanceProofOf, criteriaOf, criteriaWithoutProof, criterionKey, crit
 export { firstSentences, HIDDEN_FILE_TEXT, labelLineOf, namesFile, quotedLinesOf, withoutFileNames, withShortFileNames, writtenSummaryOf, type LabelLine } from "./task-summary.ts";
 export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents } from "./task-closure.ts";
 export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
-export { isTaskMoving, setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
+export { fixTaskStandingOf, isTaskMoving, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
+export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
 export { gapCardTodoOf, gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
 export { isSuspectTodo, isManualCriterionTodo, mergeReasonLinesOf, mergeReasonsShownOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";
 export { cardLinesOf, cardNoteOf, cardTextProblemOf, cardTitleOf, groupSetupTodos, isCardText, isSameCardNote, MAX_CARD_NOTE_ITEM_LENGTH, MAX_CARD_NOTE_ITEMS, MAX_CARD_LINES, readCardGroups, setupCountText, type CardSentences } from "./needs-you-card.ts";
+export { skillFailuresOf, type SkillFailure } from "./skill-failures.ts";
+export { skillUpdatesOf, type SkillUpdate } from "./skill-updates.ts";

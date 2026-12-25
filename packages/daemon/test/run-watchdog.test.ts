@@ -135,4 +135,10 @@ describe("processStartedAt", () => {
     expect(Math.abs((started?.getTime() ?? 0) - (Date.now() - process.uptime() * 1000))).toBeLessThan(5_000);
     expect(await processStartedAt(2 ** 22 - 7)).toBeNull();
   });
+
+  it.runIf(process.platform === "win32")("knows when a system process started that this user may not open", async () => {
+    const SYSTEM_PID = 4;
+    expect(() => process.kill(SYSTEM_PID, 0)).toThrow("EPERM");
+    expect((await processStartedAt(SYSTEM_PID))?.getTime()).toBeLessThan(Date.now());
+  });
 });

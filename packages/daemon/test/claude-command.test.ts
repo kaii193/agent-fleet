@@ -21,6 +21,7 @@ describe("buildClaudeArgs", () => {
     expect(args).not.toContain("--worktree");
     expect(valueAfter(args, "--output-format")).toBe("stream-json");
     expect(args).toContain("--verbose");
+    expect(args).toContain("--include-partial-messages");
   });
 
   it("uses auto permission mode, so an agent works like Claude Code in a terminal with its safety check", () => {

@@ -17,6 +17,8 @@ const NODE_WARNING = /^\(node:\d+\)|^\(Use `node /;
 const SHELL_TITLES = [
   'fix: keep $(touch pwned) and `touch pwned` & echo x > pwned | "%PATH%" as text',
   "fix: tiếng Việt '; touch pwned; # ${{ github.token }} $env:PATH <b>&amp; !PATH!",
+  "fix: a & echo x > pwned & rem",
+  "fix: b; echo x > pwned; #",
 ];
 const GIT_IDENTITY = ["-c", "user.name=Release check", "-c", "user.email=release-check@example.invalid", "-c", "core.autocrlf=false"];
 const FAKE_PNPM = `

@@ -46,7 +46,7 @@ When the workspace has no context file, or it has no "How the product runs" sect
   A parent and its sub-tasks live in the same repository. Work in another repository is a separate task, or a separate parent there.
 - **Keep each pull request reviewable.** A reviewer, person or agent, misses more in a large diff. When one task would likely change more than about 15 files or 500 lines (not counting lockfiles, generated files and snapshots), split it: by outcome into separate tasks, or into sub-tasks under a parent task when they ship together. A change that is large by nature (a rename across the code, a generated client, a dependency bump) stays one task: say so in the description so the reviewer knows the bulk is mechanical, and name the few files that hold the real change.
 - **Set `priority`** (P0 urgent … P3 low, default P2). The supervisor pulls higher priorities first.
-- **A GitHub issue?** If the repository already has an issue source on a label (the Team tab in the app), tell the user that labelling the issue is enough, because creating a task here as well would duplicate it. Otherwise paste the issue body as the description and keep its number as `#123` (or the issue URL): the PR then says `Refs #123`. Repositories whose CI requires an issue link (mvp) are sent back as needs input when the task names none.
+- **A GitHub issue?** If the repository already has an issue source on a label (the Workflows tab in the app, under **GitHub issues**), tell the user that labelling the issue is enough, because creating a task here as well would duplicate it. Otherwise paste the issue body as the description and keep its number as `#123` (or the issue URL): the PR then says `Refs #123`. Tasks for a repository whose CI requires an issue link are sent back as needs input when the task names none.
 
 ## 3. Risk and workflow
 
@@ -76,7 +76,7 @@ Name the task's type first. The type sets which "Done when" lines are required a
 | data (migration, backfill) | applies; safe to run again; existing rows still right; when it walks every row, it finishes on a fixture of realistic size | script against the local test database, then a query | fail / fail / pass / fail |
 | refactor (no behaviour change) | must not break; the structural goal | existing tests plus a script that checks the structure | pass / fail |
 | maintenance (CI, conflicts, dependency bump) | the failing CI step passes | the same command that CI step runs, run locally | fail |
-| docs, skill, BRD | required content present; format valid | the repository's validator plus a content check | fail / pass |
+| docs, skill | required content present; format valid | the repository's validator plus a content check | fail / pass |
 | spike (requirement still unclear) | the questions answered; a recommendation | a report; no code is merged | — |
 
 #### Proof templates
@@ -105,25 +105,25 @@ The rules below for acceptance criteria (AC) and proof are the **default**. When
   - The end state and who it is for: one to three sentences.
   - Constraints that are real: an API that must not change, no new dependency, which repositories are in scope.
   - A **"Done when"** list: these are the acceptance criteria, and the reviewer checks the code against them.
-    - One observable result per line, written as behaviour: "after signing the handover in AI mode the chat does not reload and the URL keeps `/ai-mode`". Never "improve", "faster", "more stable" without a number.
+    - One observable result per line, written as behaviour: "after paying in the mobile layout the cart does not reload and the URL keeps `/m`". Never "improve", "faster", "more stable" without a number.
     - At least one line for "what must not break", and for new behaviour at least one error or edge line. Follow the task type table for the full set.
-    - Each line names its proof and what that proof shows on today's code, for example "— proof: `scripts/check_journey_warmup.py` prints `8 candidates · PASS`; today it prints `0 candidates · FAIL`".
+    - Each line names its proof and what that proof shows on today's code, for example "— proof: `scripts/check_suggestions.py` prints `8 candidates · PASS`; today it prints `0 candidates · FAIL`".
     - Every line's proof must be one the workspace context says agents can produce in that repository. A line whose proof needs a service, an account or a screen the context does not list, or lists as out of reach, is not a "Done when" line: put it under "Manual checks when merging", or ask the user to make the environment ready first.
     - Nothing that only a person or a real environment can check (a production database, a real phone, a live third-party service). Put that under **"Manual checks when merging"** in the description; it never goes into the goal. Model output is not one of these: follow the model-output rules under Goal.
     - Agent Fleet checks every line at intake, before the task is handed over: it plans one command per line and runs it on the target branch, where it must fail. A line with no command that can check it stops the task at intake; if the person accepts checking it by hand on the pull request, end the line with `(kiểm tay)`. A command that already passes there also stops it: the line does not say what must change.
     - Each "Manual checks when merging" line goes into the pull request; the ones to do before merging become boxes, and the PR Reviewer Worker waits for those boxes. Start each line with one label: `[before-merge]` for a setup that must exist before merging (only a person can confirm it, and the pull request waits), `[after-merge]` for a step after the merge (listed apart, never blocks), `[note]` for something to know. A line without a label is read by its wording and may block. List only checks that truly need a person or a real server; write `- none` when there are none.
   - The issue number (`#123`) or link, if there is one.
-- **Target branch** (`target_branch`): leave empty for the repository's default, set in `repositories` of gofind-method's `agent-fleet/team.json` (today: mvp `main`, also `dev`; gf-assistant-server `dev`; gofind-brd and gofind-method `main`). Set it only when the repository allows more than one and the user names one, for example `dev` for mvp. A branch the repository does not allow is refused.
+- **Target branch** (`target_branch`): leave empty for the repository's default, set in `repositories` of the team's `team.json`. Set it only when the repository allows more than one and the user names one, for example `dev`. A branch the repository does not allow is refused.
 - **Goal** (`goal`): the proof. The implement step loops on it until a separate checker sees it met.
   - Write it as **evidence**, using only commands in that repository's developer `allowedCommands`. It proves the core of the "Done when" list, not every line; the reviewer covers the rest.
   - The proof is **unit tests the developer writes for this change**, not the repository's existing test files: name the behaviour they must cover, including an edge or failure case. The developer writes the tests before changing the code, runs them once and quotes the failing summary line, then makes the change and quotes the passing summary line. Never ask for the whole suite, integration or end-to-end tests, or anything that needs real services.
   - Ask for the **summary line** each command prints (for example "1 file, 6 tests passed", or lint reporting no errors). Never ask for exit codes: a command that succeeds prints none, and the developer cannot run `echo $?`.
-  - Never ask for anything that needs git, because the developer cannot run it: no diff, no "this file is unchanged", no "no test file was added", no branch name. Describe the end state of the files instead, such as "`AiModeMobileBar.tsx` uses `py-1`".
+  - Never ask for anything that needs git, because the developer cannot run it: no diff, no "this file is unchanged", no "no test file was added", no branch name. Describe the end state of the files instead, such as "`MobileBar.tsx` uses `py-1`".
   - Never ask for the full output to be pasted. The checker reads the goal word for word and fails it on the wording alone.
   - Agent Fleet refuses a goal that asks for a git command, an exit code, the whole test suite or the full output.
   - The developer deletes those tests once they pass. Ask for a test to stay only when the task itself is to add one.
   - **Changes whose result comes from a model** (prompts, agent YAML, routing, classification, extraction, summaries):
-    - The "Done when" list names the expected output on concrete inputs with a threshold over several runs, for example "question #2816 routes to `law` in 3 of 3 runs; the routing eval set is at least 90% right; no question changes answer between runs". Never "routes better".
+    - The "Done when" list names the expected output on concrete inputs with a threshold over several runs, for example "question #2816 routes to `refund` in 3 of 3 runs; the routing eval set is at least 90% right; no question changes answer between runs". Never "routes better".
     - The goal asks for unit tests with a fake model for the code around the model AND a run of the repository's eval command against the real model, for example `.venv/Scripts/python scripts/routing_eval.py --runs 3`, quoting its summary lines. The goal is not met while a threshold is missed.
     - When the developer has no allowed eval command, the task is not ready: name the command to allow, or first create a task that writes a small eval set.
     - Keep the eval small and the runs between 3 and 5, because every goal round calls the model again.
@@ -142,54 +142,54 @@ The rules below for acceptance criteria (AC) and proof are the **default**. When
 
 ### Example
 
-A task in mvp written with the defaults above:
+A task in a web shop repository (`shop-web`) written with the defaults above:
 
 ```
-Title: Signing the handover in AI mode does not reload the chat (#1385)
+Title: Paying in the mobile layout does not reload the cart (#1385)
 
 Description:
-  Tóm tắt: Người thuê ký biên bản bàn giao xong vẫn ở nguyên cuộc trò chuyện đang mở,
-  không phải chờ trang tải lại từ đầu.
+  Tóm tắt: Người mua thanh toán xong vẫn ở nguyên giỏ hàng đang mở, không phải chờ
+  trang tải lại từ đầu.
 
-  In AI mode, after a tenant signs the handover record, they stay in the same chat;
-  today the AI mode layout mounts again and the chat reloads.
-  Constraints: mvp only; no API change; no new dependency.
+  In the mobile layout, after a buyer pays, they stay on the same cart page; today the
+  mobile layout mounts again and the cart reloads.
+  Constraints: shop-web only; no API change; no new dependency.
   Done when:
-  - After signing the handover in AI mode, AiModeLayout does not mount again and the URL keeps the /ai-mode prefix
-  - Signing the handover outside AI mode works as before (must not break)
+  - After paying in the mobile layout, MobileLayout does not mount again and the URL keeps the /m prefix
+  - Paying outside the mobile layout works as before (must not break)
   Manual checks when merging:
   - Try it once on a real phone
   Refs #1385
 
 Goal:
-  Unit tests you write for the AI mode handover route pass: one shows AiModeLayout is
-  not mounted again after signing, one shows the URL keeps /ai-mode, and one covers
-  signing outside AI mode. Write the tests first and see them fail before the change.
+  Unit tests you write for the mobile payment route pass: one shows MobileLayout is
+  not mounted again after paying, one shows the URL keeps /m, and one covers paying
+  outside the mobile layout. Write the tests first and see them fail before the change.
   Run only those tests with
-  `pnpm nx test go-find-web --run <your test file>` and `pnpm lint`.
+  `pnpm vitest run <your test file>` and `pnpm lint`.
   Quote each command's summary line, then delete the tests.
 
 Acceptance:
-  `pnpm nx test go-find-web --run <spec kept in the repository as the acceptance command>`
-  (today: fails because AiModeLayout mounts again)
+  `pnpm vitest run <spec kept in the repository as the acceptance command>`
+  (today: fails because MobileLayout mounts again)
 
 Rounds: 4
 ```
 
-A second task, in gf-assistant-server, whose result comes from a model, written with the model-output rules:
+A second task, in a Python assistant service (`assistant-api`), whose result comes from a model, written with the model-output rules:
 
 ```
-Title: Questions about tenancy law route to the law agent (#2816)
+Title: Questions about refunds route to the refund agent (#2816)
 
 Description:
-  Tóm tắt: Câu hỏi về luật thuê nhà được trợ lý chuyên về luật trả lời, thay vì đôi khi
+  Tóm tắt: Câu hỏi về hoàn tiền được trợ lý chuyên về hoàn tiền trả lời, thay vì đôi khi
   nhận câu trả lời chung chung.
 
-  Today the router sends some tenancy-law questions to the general agent. After this
-  change they reach the `law` agent.
-  Constraints: gf-assistant-server only; no new dependency.
+  Today the router sends some refund questions to the general agent. After this
+  change they reach the `refund` agent.
+  Constraints: assistant-api only; no new dependency.
   Done when:
-  - Question #2816 routes to `law` in 3 of 3 runs
+  - Question #2816 routes to `refund` in 3 of 3 runs
   - The routing eval set is at least 90% right
   - No question in the routing eval set changes answer between runs
   - Questions that routed to other agents before still route there (must not break)
@@ -197,11 +197,11 @@ Description:
 
 Goal:
   Unit tests you write, with a fake model, cover the routing code around the model:
-  one for the `law` route, one for an unknown route falling back to the general agent.
+  one for the `refund` route, one for an unknown route falling back to the general agent.
   Write them first and see them fail before the change. Run only those tests with
   `.venv/Scripts/python -m pytest <your test file>`. Then run
   `.venv/Scripts/python scripts/routing_eval.py --runs 3` against the real model. The
-  goal is not met while question #2816 misses `law` in any run, the eval set is below
+  goal is not met while question #2816 misses `refund` in any run, the eval set is below
   90% right, or any question changes answer between runs. Quote the summary line of
   each command, then delete the tests.
 

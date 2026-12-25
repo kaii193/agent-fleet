@@ -11,6 +11,8 @@ export { criterionKey };
 
 export interface HandoverFacts {
   landsByPullRequest: boolean;
+  // Nobody has chosen how this repository lands, so leaving the work on a local branch is accepted.
+  acceptsLocalLanding?: boolean;
   rescuerActs: boolean;
   // The developer's command allowlist; null when the task has no developer.
   developerCommands: readonly string[] | null;
@@ -42,7 +44,7 @@ export function handoverGaps(task: Task, facts: HandoverFacts): string[] {
   for (const problem of facts.specProblems ?? []) gaps.push(`The task itself needs its author: ${problem}`);
   if ((criteria.length > 0 || task.goal) && facts.uncovered) gaps.push(`The request asks for more than its criteria cover: ${facts.uncovered}. A task that met every criterion would still not do this, so add a "Done when:" line for it, or take it out of the request.`);
   const isOwnPullRequest = !task.parentId && !task.integrationBranch && !task.fixesPullRequest;
-  if (isOwnPullRequest && !facts.landsByPullRequest) gaps.push("The repository lands locally, so a task that runs out of budget can only wait for a person. Set its landing to pull requests, or turn antiStuck.handoverGate off for it to accept that wait.");
+  if (isOwnPullRequest && !facts.landsByPullRequest && !facts.acceptsLocalLanding) gaps.push("The repository lands locally, so a task that runs out of budget can only wait for a person. Set its landing to pull requests, or turn antiStuck.handoverGate off for it to accept that wait.");
   if (!facts.rescuerActs) gaps.push("The Task Rescue Worker is off or only watching this repository, so a task that fails after its retries would wait for a person. Turn it on in merge mode.");
   if (facts.developerCommands === null) gaps.push("The task has no developer for this repository.");
   else {

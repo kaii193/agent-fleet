@@ -27,12 +27,12 @@ That section is also what decides acceptance criteria. `af-fleet-task` gets it f
 
 1. Prerequisites on the machine: Node 24 or later, pnpm, git, the GitHub CLI signed in (`gh auth status`), Claude Code signed in (`claude --version`). Ask the user to fix anything missing.
 2. The agent-fleet repository cloned, on `master`, up to date.
-3. Skills and MCP: from the agent-fleet repository run `node scripts/install.mjs`. It copies every `af-*` folder from `skills/` into `~/.claude/skills/` (agents are Claude Code processes and load skills from there; `AGENT_FLEET_SKILLS_DIR` only changes where the daemon checks that they exist), registers the `agent-fleet` MCP server for Claude Code and every Claude Desktop config it finds, and lists anything missing. Run it again whenever the skills change.
+3. Skills and MCP: the installed app puts the default skills in `~/.claude/skills/` by itself (agents are Claude Code processes and load skills from there). From the agent-fleet repository run `node scripts/install.mjs` once: it adds the optional skills, keeps every skill the user has edited, registers the `agent-fleet` MCP server for Claude Code and every Claude Desktop config it finds, and lists anything missing. Run it again whenever the skills change.
 4. Run the fleet from source so it always has the latest code: `scripts\start-fleet.cmd`. To start it at login, run `scripts\register-autostart.ps1` once. The fleet works only while the daemon runs: a sleeping or closed machine stops every task.
 
 ## 2. Register the workspace and its repositories
 
-1. Choose the team folder: a folder under version control that holds `team.json` and `workspaces/`, so changes to the team go through pull requests. In the app, **Team → Store in a file** points the daemon at it.
+1. Choose the team folder: a folder under version control that holds `team.json` and `workspaces/`, so changes to the team go through pull requests. In the app, **Agents → Store in a file** (the button reads **Change** once a file is set) points the daemon at it.
 2. List the repositories that make up the product, with the user. For each: its local path (the main checkout), its GitHub name, and its **role** in one word (core, web, assistant, method, docs).
 3. Register each repository and add them to one workspace (in the app, or check with the MCP tools `list_repositories` and `list_agents`).
 4. Decide which repositories agents may change. A repository people update by hand (business documents, for example) stays out of tasks; say so in `AGENTS.md`.
@@ -74,7 +74,7 @@ Write down what you could not find and ask the user. Do not guess a port, a comm
 ### Services
 | Service | Repository | Install | Start | Port variable (default) | Ready when |
 |---|---|---|---|---|---|
-| core API | mvp | `pnpm install` | `pnpm nx serve go-find-api` | `PORT` (3000) | `GET /health` returns 200 |
+| core API | shop-api | `pnpm install` | `pnpm start` | `PORT` (3000) | `GET /health` returns 200 |
 
 ### Wiring between services
 - core API → assistant: `ASSISTANT_INTERNAL_URL=http://localhost:<assistant port>`
@@ -113,7 +113,7 @@ Skill names in `team.json` must be installed `af-` skills, or the daemon refuses
 
 Setup is done when an agent in a fresh worktree can do what a task will ask of it. Check, in this order, and fix before moving on:
 
-1. **Daemon sees the team.** `list_agents`, `list_workflows` and `list_repositories` return what `team.json` says, with no error at the top of the Team tab.
+1. **Daemon sees the team.** `list_agents`, `list_workflows` and `list_repositories` return what `team.json` says, with no error at the top of the Agents tab.
 2. **Checks run as an agent sees them.** `node scripts\preflight.ts` from the agent-fleet repository creates a worktree per repository from its target branch, exactly as an agent gets it, and runs the developer's check commands. Every repository must pass or say "no tests".
 3. **Shared services are up.** Run each "Ready when" command from step 4.
 4. **Each service starts from a worktree.** For each repository, start it from a fresh worktree on a free port and hit its "Ready when" check.

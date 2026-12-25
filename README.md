@@ -223,7 +223,7 @@ App chạy từ source chỉ báo có bản mới; cập nhật bằng `git pull
 - **Dừng phát hành tự động:** tắt workflow **Release** trong tab Actions.
 - **Rút một bản lỗi:** chuyển bản đó về nháp trên trang Releases và **giữ nguyên tag** để số đó không bị dùng lại, rồi merge bản sửa.
 
-Hai file workflow mẫu nằm ở `templates/github/agent-fleet-repository/`; chúng chỉ chạy khi nằm trong `.github/workflows/`. Workflow **Check** chạy typecheck, lint và test cho mỗi pull request vào `master`.
+Hai file workflow `check.yml` và `release.yml` nằm trong `.github/workflows/`. Workflow **Check** chạy typecheck, lint và test cho mỗi pull request vào `master`.
 
 **Bằng tay.** Ở nhánh `master` mới nhất, không có thay đổi chưa commit:
 

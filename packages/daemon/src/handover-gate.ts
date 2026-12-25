@@ -123,9 +123,12 @@ export interface ProbedCommand {
   detail: string;
 }
 
+export const TARGET_BRANCH = "nhánh đích";
+export const PULL_REQUEST_BRANCH = "nhánh của pull request";
+
 // How each criterion will be proven, judged at intake: its planned command must run on the target
 // branch and fail there, before the change. probed is null when the repository turned probing off.
-export function planProofs(criteria: readonly string[], plan: readonly (string | null)[], probed: readonly ProbedCommand[] | null, allowed: readonly string[]): { proofPlan: PlannedProof[]; problems: string[] } {
+export function planProofs(criteria: readonly string[], plan: readonly (string | null)[], probed: readonly ProbedCommand[] | null, allowed: readonly string[], place = TARGET_BRANCH): { proofPlan: PlannedProof[]; problems: string[] } {
   const results = new Map((probed ?? []).map((result) => [result.command, result]));
   const proofPlan = criteria.map((criterion, index): PlannedProof => {
     const command = plan[index] ?? null;
@@ -134,17 +137,17 @@ export function planProofs(criteria: readonly string[], plan: readonly (string |
     if (!isCommandAllowed(command, allowed)) return { criterion, command, status: "cannot-run", detail: "developer không được chạy lệnh này" };
     if (!probed) return { criterion, command, status: "fails", detail: "repo tắt chạy thử (probeAcceptance), nên lệnh chưa được chạy" };
     const result = results.get(command);
-    if (!result) return { criterion, command, status: "cannot-run", detail: "chưa chạy thử được trên nhánh đích" };
+    if (!result) return { criterion, command, status: "cannot-run", detail: `chưa chạy thử được trên ${place}` };
     if (result.outcome === "unwritten") return { criterion, command, status: "unwritten", detail: `${result.detail}; developer sẽ viết (nếu gõ sai tên thì sửa lệnh)` };
     if (result.outcome === "broken") return { criterion, command, status: "broken", detail: `lệnh viết sai, không bao giờ pass được: ${result.detail}` };
-    if (result.outcome === "passes") return { criterion, command, status: "passes", detail: "đã pass trên nhánh đích, trước khi có thay đổi" };
+    if (result.outcome === "passes") return { criterion, command, status: "passes", detail: `đã pass trên ${place}, trước khi có thay đổi` };
     if (result.outcome === "cannot-run") return { criterion, command, status: "cannot-run", detail: `không chạy được ở đây: ${result.detail}` };
-    return { criterion, command, status: "fails", detail: `fail trên nhánh đích như mong đợi: ${result.detail}` };
+    return { criterion, command, status: "fails", detail: `fail trên ${place} như mong đợi: ${result.detail}` };
   });
   const problems = proofPlan.flatMap((proof, index) => {
     const name = `Tiêu chí ${index + 1} "${proof.criterion}"`;
     if (proof.status === "none") return [`${name} chưa có cách nào để Agent Fleet tự kiểm. Viết lại cho kiểm được (ai, ở đâu, trường hợp nào, ra kết quả gì), hoặc thêm "(kiểm tay)" ở cuối dòng nếu bạn chấp nhận tự kiểm trên PR.`];
-    if (proof.status === "passes") return [`${name}: lệnh \`${proof.command}\` đã pass trên nhánh đích, nên không chứng minh được thay đổi. Hoặc tiêu chí đã đạt sẵn, hoặc tiêu chí chưa nói rõ điều gì phải khác đi.`];
+    if (proof.status === "passes") return [`${name}: lệnh \`${proof.command}\` đã pass trên ${place}, nên không chứng minh được thay đổi. Hoặc tiêu chí đã đạt sẵn, hoặc tiêu chí chưa nói rõ điều gì phải khác đi.`];
     if (proof.status === "broken") return [`${name}: \`${proof.command}\` — ${proof.detail}. Sửa lại lệnh.`];
     if (proof.status === "cannot-run") return [`${name}: lệnh \`${proof.command}\` ${proof.detail}. Sửa môi trường hoặc quyền của developer, hoặc thêm "(kiểm tay)" ở cuối dòng.`];
     return [];

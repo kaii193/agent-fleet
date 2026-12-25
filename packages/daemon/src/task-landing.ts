@@ -70,6 +70,7 @@ export interface LandingGit {
 }
 
 const GH_TIMEOUT_MS = 120_000;
+const MAX_GIT_ERROR_LENGTH = 1_000;
 const PULL_REQUEST_STATES: Record<string, PullRequestState> = { OPEN: "OPEN", MERGED: "MERGED", CLOSED: "CLOSED" };
 const pullRequestDetailsSchema = z.object({
   createdAt: z.string(),
@@ -113,7 +114,7 @@ async function commonCommit(worktreePath: string, branch: string): Promise<strin
 }
 
 async function conflictedFilesIn(worktreePath: string): Promise<string[]> {
-  return (await runGit(["-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=U"], worktreePath)).trim().split("\n").filter(Boolean);
+  return (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath)).trim().split("\n").filter(Boolean);
 }
 
 async function recordMergedCommit(worktreePath: string, commit: string): Promise<void> {
@@ -138,7 +139,7 @@ async function wrapGit<T>(action: string, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    if (error instanceof GitCommandError) throw new LandingError(`${action} failed: ${error.message.slice(0, 400)}`);
+    if (error instanceof GitCommandError) throw new LandingError(`${action} failed: ${error.message.slice(0, MAX_GIT_ERROR_LENGTH)}`);
     throw error;
   }
 }
@@ -150,7 +151,7 @@ async function mergeOnce(worktreePath: string, branch: string, message: string, 
     await runGit(["merge", "--no-ff", "-m", headerOnly(message), workCommit], worktreePath);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
-    const conflicted = (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath).catch(() => "")).trim().split("\n").filter(Boolean);
+    const conflicted = await conflictedFilesIn(worktreePath).catch(() => []);
     await runGit(["merge", "--abort"], worktreePath).catch(() => "");
     await runGit(["checkout", "--quiet", "--detach", workCommit], worktreePath);
     throw new LandingError(`Merging into ${branch} conflicts in: ${conflicted.join(", ") || error.message.slice(0, 200)}`);
@@ -236,7 +237,7 @@ export const systemLandingGit: LandingGit = {
     } catch (error) {
       if (!(error instanceof GitCommandError)) throw error;
       const createdMeanwhile = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));
-      if (!createdMeanwhile.trim()) throw new LandingError(`git push ${branch} failed: ${error.message.slice(0, 400)}`);
+      if (!createdMeanwhile.trim()) throw new LandingError(`git push ${branch} failed: ${error.message.slice(0, MAX_GIT_ERROR_LENGTH)}`);
     }
   },
   async mergeForResolution(worktreePath, branch, message) {
@@ -250,8 +251,8 @@ export const systemLandingGit: LandingGit = {
       return [];
     } catch (error) {
       if (!(error instanceof GitCommandError)) throw error;
-      const conflicted = (await runGit(["diff", "--name-only", "--diff-filter=U"], worktreePath)).trim().split("\n").filter(Boolean);
-      if (conflicted.length === 0) throw new LandingError(`Merging ${branch} into the worktree failed: ${error.message.slice(0, 300)}`);
+      const conflicted = await conflictedFilesIn(worktreePath);
+      if (conflicted.length === 0) throw new LandingError(`Merging ${branch} into the worktree failed: ${error.message.slice(0, MAX_GIT_ERROR_LENGTH)}`);
       // Agents may not run git, so they could never mark a file resolved, and a goal check reading
       // `git status` would keep failing. Staging the files with their markers leaves the merge in
       // progress for Agent Fleet to commit; the markers in the files are what the agent resolves.
@@ -270,7 +271,7 @@ export const systemLandingGit: LandingGit = {
     } catch (error) {
       if (!(error instanceof GitCommandError)) throw error;
       const conflicted = await conflictedFilesIn(worktreePath);
-      if (conflicted.length === 0) throw new LandingError(`Moving the work onto its new base failed: ${error.message.slice(0, 300)}`);
+      if (conflicted.length === 0) throw new LandingError(`Moving the work onto its new base failed: ${error.message.slice(0, MAX_GIT_ERROR_LENGTH)}`);
       await recordMergedCommit(worktreePath, commit);
       await runGit(["add", "--", ...conflicted], worktreePath);
       return { conflicted, previous };

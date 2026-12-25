@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { basename, dirname, join } from "node:path";
 import type { RunEvent, Task, WorkerSettings } from "@agent-fleet/shared";
@@ -30,10 +30,16 @@ const { statusLineOf } = await import("../../packages/app/src/renderer/src/task-
 export const SHOP = "p-shop";
 export const TEST_COMMAND = "node --test";
 export const CART_FILE = "src/cart.mjs";
+export const LEGACY_FILE = "src/legacy.mjs";
+export const ACCENTED_NOTES = "docs/ghi chú.txt";
+export const ACCENTED_LEGACY = "tài liệu/bản cũ.txt";
+export const CHECK_COMMAND = "node scripts/check.mjs";
 const WAIT_MS = 90_000;
 const AS_PERSON = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+const CHECK_SCRIPT = 'import { existsSync } from "node:fs";\nconst missing = process.argv.slice(2).filter((file) => !existsSync(file));\nconsole.log(missing.length > 0 ? `missing ${missing.join(" ")}` : "checked");\nprocess.exit(missing.length);\n';
 const CART = "export const total = (items) => items.length;\n";
 const CART_TEST = 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { total } from "../src/cart.mjs";\n\ntest("counts the items", () => assert.equal(total([1, 2]), 2));\n';
+export const ACCENTED_LEGACY_TEXT = Array.from({ length: 20 }, (_, index) => `dòng ${index + 1}\n`).join("");
 const SUPERVISOR_PROOF_PATTERN = /^Proof (\d+): `<command>` \| none {3}\(for: (.*)\)$/gm;
 const CRITERION_COMMAND_PATTERN = /Proof:\s*[^`]*`([^`]+)`/;
 
@@ -51,10 +57,14 @@ export interface FleetScript {
   tasks?: (shop: FakeRepository) => Task[];
 }
 
-export function commitFiles({ directory }: FakeRepository, branch: string, files: Record<string, string>, message: string): string {
+export function commitFiles({ directory }: FakeRepository, branch: string, files: Record<string, string | null>, message: string): string {
   const seed = join(directory, "seed");
   git(seed, "switch", "-q", branch);
   for (const [path, content] of Object.entries(files)) {
+    if (content === null) {
+      rmSync(join(seed, path));
+      continue;
+    }
     mkdirSync(dirname(join(seed, path)), { recursive: true });
     writeFileSync(join(seed, path), content);
   }
@@ -66,7 +76,7 @@ export function commitFiles({ directory }: FakeRepository, branch: string, files
   return sha;
 }
 
-export function openPullRequestWith(shop: FakeRepository, number: number, title: string, files: Record<string, string>, patch: Partial<LedgerPullRequest> = {}, body = "What changes."): string {
+export function openPullRequestWith(shop: FakeRepository, number: number, title: string, files: Record<string, string | null>, patch: Partial<LedgerPullRequest> = {}, body = "What changes."): string {
   openPullRequest(shop, number, title, body, patch);
   return commitFiles(shop, `feat/pr-${number}`, files, title);
 }
@@ -107,7 +117,7 @@ function fakeClaude(reportOf: FleetScript["reportOf"]) {
 
 export async function startFleet(work: string, script: FleetScript): Promise<Fleet> {
   const shop = createFakeRepository(join(work, "shop-github"), join(work, "shop"));
-  commitFiles(shop, "main", { [CART_FILE]: CART, "test/cart.test.mjs": CART_TEST }, "add the cart");
+  commitFiles(shop, "main", { [CART_FILE]: CART, "test/cart.test.mjs": CART_TEST, [LEGACY_FILE]: "export const legacy = 1;\n", "scripts/check.mjs": CHECK_SCRIPT, [ACCENTED_NOTES]: "notes\n", [ACCENTED_LEGACY]: ACCENTED_LEGACY_TEXT }, "add the cart");
   const statePath = join(work, "state.json");
   const agent = { model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: script.developerCommands };
   const agents = [
@@ -167,6 +177,13 @@ export async function startFleet(work: string, script: FleetScript): Promise<Fle
     },
   });
   return { orchestrator, shop, writerCalls };
+}
+
+export function refuseMerges({ repoPath }: FakeRepository): () => void {
+  const hook = join(repoPath, ".git", "hooks", "pre-merge-commit");
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\necho 'merges are refused here' >&2\nexit 1\n", { mode: 0o755 });
+  return () => rmSync(hook);
 }
 
 export function workerSettingsOf(id: string, isEnabled: boolean): WorkerSettings {

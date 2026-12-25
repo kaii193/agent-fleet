@@ -48,7 +48,7 @@ function knownStateOf({ review, landing }: Pick<PullRequestStandingInput, "revie
   return isReviewNewer(review, landing?.pullRequest) ? review : (landing?.pullRequest ?? null);
 }
 
-function isMoving(task: Task, rescuerActs: boolean): boolean {
+export function isTaskMoving(task: Task, rescuerActs: boolean): boolean {
   if (MOVING_STAGES.has(task.stage)) return true;
   if (task.stage === "on-hold") return task.checkRunId !== null;
   if (task.stage !== "failed" || task.isStoppedByPerson || task.needsPerson !== null || task.rescueGaveUp) return false;
@@ -150,7 +150,7 @@ export function standingOf(input: PullRequestStandingInput): PullRequestStanding
     const problems = problemsOf(knownStateOf(input));
     return { kind: "setup", ...setupWordsOf(setup, problems) };
   }
-  const moving = fixTasks.find((task) => isMoving(task, input.rescuerActs));
+  const moving = fixTasks.find((task) => isTaskMoving(task, input.rescuerActs));
   if (moving) return { kind: "waiting", action: `A task is fixing it: ${moving.title}`, reasons: review?.reasons ?? [`A task is fixing it: ${moving.title}`] };
   const behindEarlier = input.waitsFor ? standingBehindEarlier(input, input.waitsFor) : null;
   if (behindEarlier) return behindEarlier;

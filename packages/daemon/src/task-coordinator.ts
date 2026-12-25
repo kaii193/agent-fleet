@@ -2,14 +2,14 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
+import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
 import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
 import { snapshotRef } from "./snapshot.ts";
-import { criterionKey, filesNamedIn, handoverGaps, isManualCriterion, planProofs, type ProbedCommand, type ProbeOutcome } from "./handover-gate.ts";
+import { criterionKey, filesNamedIn, findHandoverGaps, findProofPlanGaps, isManualCriterion, planProofs, type HandoverFacts, type ProbedCommand, type ProbeOutcome } from "./handover-gate.ts";
 import { triedFrom } from "./tried.ts";
 import { classifyCheckFailure, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
@@ -45,15 +45,42 @@ export function manualCriteriaOf(task: Task): string[] {
 }
 
 export function isProven(task: Task): boolean {
+  return unprovenReasonsOf(task).length === 0;
+}
+
+function rerunReasonsOf(task: Task, manualKeys: ReadonlySet<string>): MergeReason[] {
+  const unproven = (task.proofChecks ?? []).filter((check) => check.strength !== "rerun" && !manualKeys.has(criterionKey(check.criterion)));
+  const failedCount = unproven.filter((check) => check.strength === "failed").length;
+  const notRunCount = unproven.length - failedCount;
+  return [
+    ...(notRunCount > 0 ? [{ code: "not-rerun" as const, text: `${notRunCount} tiêu chí chưa được chạy lại` }] : []),
+    ...(failedCount > 0 ? [{ code: "not-rerun" as const, text: `${failedCount} tiêu chí chạy lại không đạt` }] : []),
+  ];
+}
+
+// Proven means every criterion was shown to work by a command Agent Fleet ran again itself, and
+// nothing in the change needs a person's eye; anything less waits for a person to merge.
+export function unprovenReasonsOf(task: Task): MergeReason[] {
   const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
-  // Proven means every criterion was shown to work by a command Agent Fleet ran again itself, and
-  // nothing in the change needs a person's eye; anything less waits for a person to merge.
-  const isRerunEverywhere = (task.proofChecks ?? []).every((check) => check.strength === "rerun");
-  return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && manualCriteriaOf(task).length === 0 && !task.isCodeUnreviewed && (task.suspectChanges ?? []).length === 0;
+  const manual = manualCriteriaOf(task);
+  const suspects = task.suspectChanges ?? [];
+  const notReviewedText = task.reviewVerdict === null ? "Chưa có agent nào kiểm kết quả của task" : "Kết quả kiểm chưa đạt";
+  return [
+    ...(criteria.length === 0 ? [{ code: "no-criteria" as const, text: "Task không có tiêu chí hoàn thành" }] : []),
+    ...(task.reviewVerdict !== "clear" ? [{ code: "not-reviewed" as const, text: notReviewedText }] : []),
+    ...rerunReasonsOf(task, new Set(manual.map(criterionKey))),
+    ...(manual.length > 0 ? [{ code: "manual" as const, text: `${manual.length} tiêu chí cần bạn kiểm tay` }] : []),
+    ...(task.isCodeUnreviewed ? [{ code: "code-unreviewed" as const, text: "Code chưa được review" }] : []),
+    ...(suspects.length > 0 ? [{ code: "suspect-changes" as const, text: suspectSummaryOf(suspects) }] : []),
+  ];
 }
 
 export function mayMergeByItself(task: Task): boolean {
   return task.risk !== "high" && isProven(task);
+}
+
+function draftAsTask(draft: TaskDraft, fixesPullRequest: Task["fixesPullRequest"]): Task {
+  return { ...draft, criteria: [], acceptance: draft.acceptance ?? [], fixesPullRequest } as unknown as Task;
 }
 
 function withSetupTodos(landing: TaskLanding, setupTodos: string[]): TaskLanding {
@@ -1143,7 +1170,7 @@ export class TaskCoordinator {
       "Spec: none | <each problem with the task itself, written as one question its author can answer, separated by \" ; \">",
       ...(task.criteria.length > 0 ? task.criteria : criteriaOf(task.description)).map((criterion, index) => `Proof ${index + 1}: \`<command>\` | none   (for: ${criterion})`),
       "For Spec, name only these problems: a criterion that cannot be checked (no who, case or expected result, such as 'faster' or 'nicer'); criteria that contradict each other or an acceptance command; something the task assumes that the repository shows is false (a field, screen, endpoint, file or command it names does not exist); work this machine cannot do (a production key or service missing from .env and the workspace context); an open decision that changes what the user gets (a format, an audience, which screen) that neither the task nor a decision above answers. Small choices are not problems: the planner makes them. When in doubt, none.",
-      "For each Proof line, give one command, run from the repository root, that checks that criterion and exits non-zero while the feature is missing: an existing test, a test or script the developer will write in the repository (name its file; it may not exist yet), or a short inline `node -e` or `python -c`. It must start and stop any server it needs itself, and use no $(…) and no redirect to a file. Write none when no command can check it (a look, a feeling, a production-only effect).",
+      "For each Proof line, give one command, run from the repository root, that checks that criterion and exits non-zero while the feature is missing: an existing test, a test or script the developer will write in the repository (name its file; it may not exist yet), or a short inline `node -e` or `python -c`. When the criterion names its own command after Proof:, give that command unless it cannot check the criterion. It must start and stop any server it needs itself, and use no $(…) and no redirect to a file. Write none when no command can check it (a look, a feeling, a production-only effect).",
       "For Uncovered, read the request (the description above its \"Done when:\" list) and name only a concrete outcome it asks for (a screen, a field, an answer, a case, a number) that no \"Done when:\" line would check. Background, motivation and how to build it are not outcomes. When in doubt, write none: this is the one thing that sends a task back to its author.",
     ].join("\n");
     const run = await this.startRun({
@@ -1189,6 +1216,23 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  private handoverFactsOf(projectId: string, developer: AgentProfile | undefined): HandoverFacts {
+    return { landsByPullRequest: this.host.landsByPullRequest(projectId), rescuerActs: this.host.rescuerActsOn(projectId), developerCommands: developer?.commandAllowlist ?? null };
+  }
+
+  gapsOfDraft(input: TaskDraft & { homeProjectId: string }, fixesPullRequest: Task["fixesPullRequest"]): HandoverGap[] {
+    let draft: TaskDraft;
+    try {
+      draft = this.validateDraft(input, null);
+    } catch (error) {
+      if (!(error instanceof TaskError)) throw error;
+      return [handoverGapOf({ code: "spec", detail: error.message, items: [error.message] })];
+    }
+    const settings = this.host.antiStuckOf(input.homeProjectId);
+    if (!settings.handoverGate || settings.policy !== "enforce") return [];
+    return findHandoverGaps(draftAsTask(draft, fixesPullRequest), this.handoverFactsOf(input.homeProjectId, this.host.devAgentFor(input.homeProjectId)));
+  }
+
   // check_task: the intake a task would get, run on a draft before it exists, so the chat that writes
   // it can fix every gap with its author before handing it over. Nothing is created or saved.
   async checkDraft(input: TaskDraft & { homeProjectId: string }, proofs: readonly (string | null)[]): Promise<TaskCheckResult> {
@@ -1197,8 +1241,7 @@ export class TaskCoordinator {
     const settings = this.host.antiStuckOf(input.homeProjectId);
     const criteria = criteriaOf(draft.description);
     const developer = this.host.devAgentFor(input.homeProjectId);
-    const pseudo = { ...draft, criteria: [], acceptance: draft.acceptance ?? [], fixesPullRequest: null } as unknown as Task;
-    const gaps = handoverGaps(pseudo, { landsByPullRequest: this.host.landsByPullRequest(input.homeProjectId), rescuerActs: this.host.rescuerActsOn(input.homeProjectId), developerCommands: developer?.commandAllowlist ?? null });
+    const gaps = findHandoverGaps(draftAsTask(draft, null), this.handoverFactsOf(input.homeProjectId, developer)).map((gap) => gap.detail);
     const environment = await this.host.checkEnvironment(input.homeProjectId);
     if (!environment.ok) gaps.push(`${this.host.requireProject(input.homeProjectId).name} is not ready: ${environment.detail}`);
     const allowed = developer?.commandAllowlist ?? [];
@@ -2043,7 +2086,7 @@ export class TaskCoordinator {
       const unlisted = manualCriteriaOf(this.requireTask(taskId)).filter((criterion) => !weakKeys.has(criterionKey(criterion)));
       if (unlisted.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, unlisted.map((criterion) => `Kiểm tay tiêu chí "${criterion}": ${MANUAL_DETAIL}`)) });
       const suspects = this.requireTask(taskId).suspectChanges ?? [];
-      if (suspects.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
+      if (suspects.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, suspects.map(suspectTodoOf)) });
       // Some criteria were kept from earlier rounds: QC tests everything once more, in full, before
       // the task is done.
       if ((this.requireTask(taskId).qcCarried ?? []).length > 0) {
@@ -2917,7 +2960,7 @@ export class TaskCoordinator {
     }
     await this.stopEarly(taskId, kind, reason, null, false);
     const budget = this.budgetOf(task);
-    const plain = plainStopLine(kind, this.requireTask(taskId), budget).replace(" Xem stop.md để quyết.", "");
+    const plain = plainStopLine(kind, this.requireTask(taskId), budget);
     const followUp = await this.splitRemaining(taskId);
     const rest = followUp ? ` Phần còn lại đã thành task ${followUp.id.slice(0, 8)} "${followUp.title}", đang giữ: Start nó sau khi merge pull request này.` : " Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.";
     await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `[before-merge] Task chưa xong, mới làm một phần: ${plain}${rest}`);
@@ -2974,7 +3017,7 @@ export class TaskCoordinator {
       isRetryable: true,
       nextAttemptAt: this.retryTime(),
       failureReason: `${this.requireTask(taskId).failureReason ?? reason}\nTried again on its own every 15 minutes, up to ${WAIT_RETRIES} times (this is try ${task.retryCount + 1}).`,
-      failureSummary: summary === undefined ? `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task)).replace(" Xem stop.md để quyết.", "")} ${waiting}` : summary,
+      failureSummary: summary === undefined ? `Đang chờ: ${plainStopLine(kind, this.requireTask(taskId), this.budgetOf(task))} ${waiting}` : summary,
     });
   }
 
@@ -2984,15 +3027,13 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const settings = this.antiStuckOf(task);
     if (!settings.handoverGate || !this.isEnforcing(task)) return;
-    const missing = handoverGaps(task, {
-      landsByPullRequest: this.host.landsByPullRequest(task.homeProjectId),
-      rescuerActs: this.host.rescuerActsOn(task.homeProjectId),
-      developerCommands: this.developerOf(task)?.commandAllowlist ?? null,
+    const missing = findHandoverGaps(task, {
+      ...this.handoverFactsOf(task.homeProjectId, this.developerOf(task)),
       uncovered: verdict?.uncovered ?? null,
       specProblems: verdict?.specProblems ?? [],
     });
     if (missing.length === 0) return;
-    await this.stopEarly(taskId, "not-ready", `The task was not queued, because it could not run to its pull request without a person:\n${missing.map((line) => `- ${line}`).join("\n")}`, null, true);
+    await this.stopEarly(taskId, "not-ready", `The task was not queued, because it could not run to its pull request without a person:\n${missing.map((gap) => `- ${gap.detail}`).join("\n")}`, null, true, missing);
   }
 
   private developerOf(task: Task): AgentProfile | undefined {
@@ -3009,22 +3050,22 @@ export class TaskCoordinator {
     await this.stopEarly(taskId, "environment", `${this.host.requireProject(task.homeProjectId).name} is not ready, so the task was not queued: ${check.detail}`, "environment", true);
   }
 
-  private async stopEarly(taskId: string, kind: StopKind, reason: string, failureKind: FailureKind | null, needsPerson: boolean): Promise<void> {
+  private async stopEarly(taskId: string, kind: StopKind, reason: string, failureKind: FailureKind | null, needsPerson: boolean, gaps: readonly HandoverGap[] = []): Promise<void> {
     const task = this.requireTask(taskId);
     const budget = this.budgetOf(task);
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
     const path = join(this.taskDirectory(taskId), STOP_FILE);
     await mkdir(this.taskDirectory(taskId), { recursive: true });
     await writeFile(path, this.host.maskSecrets(renderStopReport(task, kind, reason, budget, criteria)), "utf8");
-    const plain = plainStopLine(kind, task, budget);
-    this.update(taskId, { stage: "failed", checkRunId: null, isChecking: false, stopKind: kind, failureReason: `${reason}\nStop report: ${path}`, failureSummary: plain, failureKind, isRetryable: false, recovery: null, needsPerson: needsPerson ? plain : null, ladderStep: 0 });
+    const plain = gaps.length > 0 ? rejectionTextFor(gaps) : plainStopLine(kind, task, budget);
+    this.update(taskId, { handoverGaps: gaps.length > 0 ? [...gaps] : undefined, stage: "failed", checkRunId: null, isChecking: false, stopKind: kind, failureReason: `${reason}\nStop report: ${path}`, failureSummary: plain, failureKind, isRetryable: false, recovery: null, needsPerson: needsPerson ? plain : null, ladderStep: 0 });
   }
 
   private continueAfterEarlyStop(taskId: string): void {
     const task = this.requireTask(taskId);
     if (!task.stopKind) return;
     const at = this.host.now().toISOString();
-    const patch: Partial<Task> = { stopKind: null, needsPerson: null, ladderStep: 0 };
+    const patch: Partial<Task> = { stopKind: null, needsPerson: null, handoverGaps: undefined, ladderStep: 0 };
     if (task.stopKind === "budget") {
       const budget = this.budgetOf(task);
       patch.spent = { ...task.spent, granted: task.spent.granted + GRANTED_ROUNDS };
@@ -3104,7 +3145,7 @@ export class TaskCoordinator {
     const { proofPlan, problems } = planProofs(criteria, plan, probed, this.developerOf(task)?.commandAllowlist ?? []);
     this.update(taskId, { proofPlan });
     if (!this.antiStuckOf(task).handoverGate || !this.isEnforcing(task) || problems.length === 0) return;
-    await this.stopEarly(taskId, "not-ready", `The task was not queued, because some criteria cannot be proven by Agent Fleet:\n${problems.map((line) => `- ${line}`).join("\n")}`, "spec", true);
+    await this.stopEarly(taskId, "not-ready", `The task was not queued, because some criteria cannot be proven by Agent Fleet:\n${problems.map((line) => `- ${line}`).join("\n")}`, "spec", true, findProofPlanGaps(proofPlan));
   }
 
   private describeProofPlan(task: Task): string {

@@ -1,7 +1,7 @@
 import type { Task, TaskClosure } from "@agent-fleet/shared";
 import { describeClosure } from "@agent-fleet/shared";
 import { TaskStageBadge } from "../TasksView";
-import { FullTextWhenShortened, PlainText } from "./PlainText";
+import { FullTextWhenShortened, PlainText, TextWithShortFileNames } from "./PlainText";
 
 interface TaskHeaderProps {
   task: Task;
@@ -30,7 +30,7 @@ function EndReason({ task, endReason }: Pick<TaskHeaderProps, "task" | "endReaso
   if (!endReason) return null;
   return (
     <p className="task-end-reason" data-testid="task-end-reason">
-      <PlainText text={endReason} />
+      {task.stage === "failed" ? <TextWithShortFileNames text={endReason} /> : <PlainText text={endReason} />}
     </p>
   );
 }

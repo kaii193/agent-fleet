@@ -3,6 +3,7 @@ import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { withoutFileNames } from "@agent-fleet/shared";
 import { pullRequestsOf, type BoardContext } from "../board-groups";
 import type { SetupTarget } from "../board-pull-requests";
+import type { TaskEdit } from "../task-edit";
 import { currentActivityOf, endReasonOf, personActionOf, shortNameWithoutFiles, summaryTextOf } from "../task-detail-model";
 import { unfinishedDependenciesOf } from "../task-status-line";
 import { CriteriaList } from "./task-detail/CriteriaList";
@@ -44,6 +45,7 @@ interface TaskDetailProps {
   onOpenFile: (path: string) => void;
   onArchive: (taskId: string) => Promise<void>;
   onUnarchive: (taskId: string) => Promise<void>;
+  onEdit: (taskId: string, draft: TaskEdit) => Promise<void>;
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   onClose: () => void;
 }
@@ -53,7 +55,7 @@ function documentCountOf({ images: _images, verification: _verification, ...tabs
 }
 
 export function TaskDetail(props: TaskDetailProps) {
-  const { task, tasks, projects, runs, board, onSummaryMissing, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onMarkDoneElsewhere, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onConfirmSetup, onClose } = props;
+  const { task, tasks, projects, runs, board, onSummaryMissing, onSelectTask, onLoadDocuments, onApprove, onReject, onResubmit, onStart, onPass, onMarkDoneElsewhere, onHold, onDelete, onRequestChanges, onReopen, onAnswer, onSelectRun, onOpenFile, onArchive, onUnarchive, onEdit, onConfirmSetup, onClose } = props;
   const [documents, setDocuments] = useState<TaskDocuments | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [wasOpenedWithoutSummary] = useState(() => task.description.trim() !== "" && summaryTextOf(task) === null);
@@ -89,7 +91,7 @@ export function TaskDetail(props: TaskDetailProps) {
     await action();
     setIsBusy(false);
   };
-  const stageControls = { task, isBusy, act, onApprove, onReject, onRequestChanges, onResubmit, onStart, onAnswer, onPass };
+  const stageControls = { task, isBusy, act, onApprove, onReject, onRequestChanges, onResubmit, onStart, onAnswer, onPass, onEdit };
 
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>

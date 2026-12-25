@@ -1,10 +1,10 @@
-import type { PlannedProof, Task } from "@agent-fleet/shared";
+import type { HandoverGap, PlannedProof, Task } from "@agent-fleet/shared";
 import { classifyCheckFailure, firstMatchingLine, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
-import { criteriaOf, criterionKey } from "@agent-fleet/shared";
+import { criteriaOf, criteriaWithoutProof, criterionKey, handoverGapOf, splitCriterion } from "@agent-fleet/shared";
 import { parseCommand } from "./command-parts.ts";
 import { ANY_COMMAND } from "./command-rules.ts";
 
-export { criterionKey };
+export { criteriaWithoutProof, criterionKey };
 
 // What would make a task wait for a person after it is handed over, found before it is: each line
 // names one gap and what to do about it.
@@ -33,23 +33,41 @@ export function isCommandAllowed(command: string, allowlist: readonly string[]):
     .every((part) => allowlist.some((entry) => (entry.endsWith("/") ? part.startsWith(entry) : part === entry || part.startsWith(`${entry} `))));
 }
 
-export function handoverGaps(task: Task, facts: HandoverFacts): string[] {
-  const gaps: string[] = [];
+export function findHandoverGaps(task: Task, facts: HandoverFacts): HandoverGap[] {
+  const gaps: HandoverGap[] = [];
   const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
   const unproven = criteriaWithoutProof(criteria);
-  if (unproven.length > 0) gaps.push(`Each criterion must say how it is proven ("— Proof: <a request, a screen or a script, and what it must show>"), or end with "(kiểm tay)". These do not: ${unproven.map((criterion) => `"${criterion}"`).join("; ")}.`);
-  if (criteria.length === 0 && !task.goal) gaps.push('No criterion to prove: add a "Done when:" list (one line per criterion the verifier can check), or a goal.');
-  for (const problem of facts.specProblems ?? []) gaps.push(`The task itself needs its author: ${problem}`);
-  if ((criteria.length > 0 || task.goal) && facts.uncovered) gaps.push(`The request asks for more than its criteria cover: ${facts.uncovered}. A task that met every criterion would still not do this, so add a "Done when:" line for it, or take it out of the request.`);
+  if (unproven.length > 0) {
+    const detail = `Each criterion must say how it is proven ("— Proof: <a request, a screen or a script, and what it must show>"), or end with "(kiểm tay)". These do not: ${unproven.map((criterion) => `"${criterion}"`).join("; ")}.`;
+    gaps.push(handoverGapOf({ code: "no-proof", detail, items: unproven.map((criterion) => splitCriterion(criterion).outcome) }));
+  }
+  if (criteria.length === 0 && !task.goal) gaps.push(handoverGapOf({ code: "no-criteria", detail: 'No criterion to prove: add a "Done when:" list (one line per criterion the verifier can check), or a goal.', items: [] }));
+  for (const problem of facts.specProblems ?? []) gaps.push(handoverGapOf({ code: "spec", detail: `The task itself needs its author: ${problem}`, items: [problem] }));
+  if ((criteria.length > 0 || task.goal) && facts.uncovered) {
+    const detail = `The request asks for more than its criteria cover: ${facts.uncovered}. A task that met every criterion would still not do this, so add a "Done when:" line for it, or take it out of the request.`;
+    gaps.push(handoverGapOf({ code: "uncovered", detail, items: [facts.uncovered] }));
+  }
   const isOwnPullRequest = !task.parentId && !task.integrationBranch && !task.fixesPullRequest;
-  if (isOwnPullRequest && !facts.landsByPullRequest) gaps.push("The repository lands locally, so a task that runs out of budget can only wait for a person. Set its landing to pull requests, or turn antiStuck.handoverGate off for it to accept that wait.");
-  if (!facts.rescuerActs) gaps.push("The Task Rescue Worker is off or only watching this repository, so a task that fails after its retries would wait for a person. Turn it on in merge mode.");
-  if (facts.developerCommands === null) gaps.push("The task has no developer for this repository.");
-  else {
-    const refused = task.acceptance.filter((command) => !isCommandAllowed(command, facts.developerCommands ?? []));
-    if (refused.length > 0) gaps.push(`The developer may not run ${refused.map((command) => `\`${command}\``).join(", ")}, so it cannot check its own work against them. Add them to the developer's allowed commands.`);
+  if (isOwnPullRequest && !facts.landsByPullRequest) {
+    const detail = "The repository lands locally, so a task that runs out of budget can only wait for a person. Set its landing to pull requests, or turn antiStuck.handoverGate off for it to accept that wait.";
+    gaps.push(handoverGapOf({ code: "lands-locally", detail, items: [] }));
+  }
+  if (!facts.rescuerActs) {
+    const detail = "The Task Rescue Worker is off or only watching this repository, so a task that fails after its retries would wait for a person. Turn it on in merge mode.";
+    gaps.push(handoverGapOf({ code: "rescuer-off", detail, items: [] }));
+  }
+  if (facts.developerCommands === null) return [...gaps, handoverGapOf({ code: "no-developer", detail: "The task has no developer for this repository.", items: [] })];
+  const allowed = facts.developerCommands;
+  const refused = task.acceptance.filter((command) => !isCommandAllowed(command, allowed));
+  if (refused.length > 0) {
+    const detail = `The developer may not run ${refused.map((command) => `\`${command}\``).join(", ")}, so it cannot check its own work against them. Add them to the developer's allowed commands.`;
+    gaps.push(handoverGapOf({ code: "refused-command", detail, items: refused }));
   }
   return gaps;
+}
+
+export function handoverGaps(task: Task, facts: HandoverFacts): string[] {
+  return findHandoverGaps(task, facts).map((gap) => gap.detail);
 }
 
 const MANUAL_CHECK_PATTERN = /\(kiểm tay\)\s*$/iu;
@@ -58,8 +76,6 @@ const MANUAL_CHECK_PATTERN = /\(kiểm tay\)\s*$/iu;
 export function isManualCriterion(criterion: string): boolean {
   return MANUAL_CHECK_PATTERN.test(criterion.normalize("NFC"));
 }
-
-const PROOF_TEXT_PATTERN = /\b(?:proof|bằng chứng)\s*:|\(kiểm tay\)/iu;
 
 // unwritten: it runs a test or a script that is not there yet, which the developer will write.
 // broken: the command itself is wrong (a syntax error, an unknown option), so it can never pass.
@@ -136,8 +152,20 @@ export function planProofs(criteria: readonly string[], plan: readonly (string |
   return { proofPlan, problems };
 }
 
-// Each criterion must say how it is proven: "— Proof: <a request, a screen or a script, and what it
-// must show>", or "(kiểm tay)" when its author will check it on the pull request.
-export function criteriaWithoutProof(criteria: readonly string[]): string[] {
-  return criteria.filter((criterion) => !PROOF_TEXT_PATTERN.test(criterion));
+const PROOF_PLAN_GAPS: ReadonlyArray<{ status: PlannedProof["status"]; reason: string; todo: string }> = [
+  { status: "none", reason: "tiêu chí chưa có lệnh nào để Agent Fleet tự kiểm", todo: "sửa task: viết lại tiêu chí cho kiểm được bằng một lệnh, hoặc thêm “(kiểm tay)” ở cuối dòng" },
+  { status: "passes", reason: "tiêu chí có lệnh đã pass sẵn nên không chứng minh được gì", todo: "sửa task: nói rõ điều gì phải khác đi, hoặc bỏ tiêu chí đã đạt sẵn" },
+  { status: "broken", reason: "tiêu chí có lệnh viết sai", todo: "sửa task: viết lại lệnh kiểm cho đúng" },
+  { status: "cannot-run", reason: "tiêu chí có lệnh không chạy được ở đây", todo: "sửa môi trường hoặc quyền của developer, hoặc thêm “(kiểm tay)” ở cuối dòng" },
+];
+
+function describePlannedProof({ criterion, command, detail }: PlannedProof): string {
+  return `${splitCriterion(criterion).outcome}: ${command ? `\`${command}\` ` : ""}${detail}`;
+}
+
+export function findProofPlanGaps(proofPlan: readonly PlannedProof[]): HandoverGap[] {
+  return PROOF_PLAN_GAPS.flatMap(({ status, reason, todo }): HandoverGap[] => {
+    const items = proofPlan.filter((proof) => proof.status === status).map(describePlannedProof);
+    return items.length > 0 ? [{ code: "proof-plan", count: items.length, detail: items.join("\n"), reason: `${items.length} ${reason}`, todo, items }] : [];
+  });
 }

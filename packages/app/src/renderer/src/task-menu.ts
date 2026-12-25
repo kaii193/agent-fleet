@@ -1,5 +1,5 @@
 import type { Task } from "@agent-fleet/shared";
-import { canMarkDoneElsewhere, isDoneElsewhere } from "@agent-fleet/shared";
+import { canMarkDoneElsewhere, isDoneElsewhere, mustEditBeforeResume } from "@agent-fleet/shared";
 import type { ContextMenuItem } from "./components/ContextMenu";
 
 export const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
@@ -36,7 +36,8 @@ export function buildTaskMenu(task: Task, actions: TaskMenuActions): ContextMenu
   const items: ContextMenuItem[] = [{ label: "Open details", onSelect: () => actions.open(task.id) }];
   if (task.stage === "on-hold") items.push({ label: "Start", onSelect: () => actions.start(task.id) });
   if (task.stage === "backlog") items.push({ label: "Put on hold", onSelect: () => actions.hold(task.id) });
-  if (task.stage === "failed") items.push({ label: "Resume", onSelect: () => actions.start(task.id) });
+  if (mustEditBeforeResume(task)) items.push({ label: "Sửa task…", onSelect: () => actions.open(task.id) });
+  else if (task.stage === "failed") items.push({ label: "Resume", onSelect: () => actions.start(task.id) });
   if (task.stage === "failed" && task.steps.length > 0) items.push({ label: "Pass → Done", onSelect: () => actions.pass(task.id) });
   const doneElsewhereLabel = doneElsewhereLabelOf(task);
   if (doneElsewhereLabel) items.push({ label: doneElsewhereLabel, onSelect: () => actions.markDoneElsewhere(task.id) });

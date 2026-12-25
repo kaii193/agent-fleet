@@ -1,5 +1,5 @@
 import type { CriterionResult, CriterionSection, ProofCheck, Task } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, describeClosure, labelLineOf, quotedLinesOf, splitCriterion, withoutFileNames, writtenSummaryOf } from "@agent-fleet/shared";
+import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, describeClosure, gapReasonsText, handoverGapsShownOf, labelLineOf, quotedLinesOf, rejectionTextOf, splitCriterion, withoutFileNames, writtenSummaryOf } from "@agent-fleet/shared";
 import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { FAILURE_KIND_LABELS, summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
@@ -43,7 +43,7 @@ function isParkedWithQuestion(task: Task): boolean {
 }
 
 function stopActionOf(task: Task): string {
-  return task.needsPerson || summarizeFailure(task)?.needed || task.failureSummary || DEFAULT_STOP_ACTION;
+  return rejectionTextOf(task) || task.needsPerson || summarizeFailure(task)?.needed || task.failureSummary || DEFAULT_STOP_ACTION;
 }
 
 const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request", "waiting-merge"]);
@@ -65,6 +65,8 @@ export function personActionOf(task: Task, board: BoardContext): string | null {
 }
 
 function stopReasonOf(task: Task, group: GroupKey): string {
+  const gaps = handoverGapsShownOf(task);
+  if (gaps.length > 0) return `Task bị từ chối: ${gapReasonsText(gaps)}.`;
   const reason = task.failureSummary || (task.failureKind ? `The task stopped: ${FAILURE_KIND_LABELS[task.failureKind]}.` : "The task stopped before it was finished.");
   if (group !== "retrying") return reason;
   if (!task.isRetryable) return `${reason} The Task Rescue Worker takes it next.`;

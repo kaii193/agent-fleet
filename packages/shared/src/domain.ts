@@ -150,6 +150,7 @@ export interface Task {
   revisionNote: string | null;
   reopenNote: string | null;
   needsPerson: string | null;
+  handoverGaps?: HandoverGap[] | undefined;
   criteria: string[];
   personTodos: string[];
   proofChecks?: ProofCheck[] | undefined;
@@ -282,6 +283,17 @@ export interface TaskVerification {
 
 // Phase 3: a task finishes, or stops early with a report (docs/design/phase-3-finish-or-stop.md).
 export type StopKind = "budget" | "stalled" | "oscillating" | "blocked" | "environment" | "permission" | "question" | "probe" | "not-ready";
+
+export type HandoverGapCode = "no-proof" | "no-criteria" | "spec" | "uncovered" | "lands-locally" | "rescuer-off" | "no-developer" | "refused-command" | "proof-plan";
+
+export interface HandoverGap {
+  code: HandoverGapCode;
+  count: number;
+  detail: string;
+  reason: string;
+  todo: string;
+  items: string[];
+}
 
 export interface TaskSpent {
   rounds: number;
@@ -510,6 +522,11 @@ export type PullRequestChecks = "passing" | "failing" | "pending" | "none";
 
 export type PullRequestDecision = "waiting" | "reviewing" | "blocked" | "needs-human" | "would-merge" | "merged" | "skipped";
 
+export interface ManualCheckNote {
+  check: string;
+  note: string;
+}
+
 export interface PullRequestReview {
   id: string;
   projectId: string;
@@ -528,6 +545,7 @@ export interface PullRequestReview {
   protectedPaths: string[];
   manualChecks: string[];
   manualChecksDone: string[];
+  manualCheckNotes?: ManualCheckNote[] | undefined;
   afterMergeTodos?: string[];
   reviewedSha: string | null;
   reviewRunId: string | null;

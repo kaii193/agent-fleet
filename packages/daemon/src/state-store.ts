@@ -245,6 +245,9 @@ const taskSchema = z.object({
   revisionNote: z.string().nullable(),
   reopenNote: z.string().nullable().default(null),
   needsPerson: z.string().nullable().default(null),
+  handoverGaps: z
+    .array(z.object({ code: z.enum(["no-proof", "no-criteria", "spec", "uncovered", "lands-locally", "rescuer-off", "no-developer", "refused-command", "proof-plan"]), count: z.number().int(), detail: z.string(), reason: z.string(), todo: z.string(), items: z.array(z.string()) }))
+    .optional(),
   criteria: z.array(z.string()).default([]),
   personTodos: z.array(z.string()).default([]),
   proofChecks: z.array(z.object({ criterion: z.string(), strength: z.enum(["rerun", "weak", "failed"]), command: z.string().nullable(), detail: z.string(), files: z.array(z.string()).optional() })).optional(),

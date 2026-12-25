@@ -55,7 +55,7 @@ import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
 import { TaskRescuer, type RescueWriter, type TaskRescuerHost } from "./task-rescuer.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
-import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
+import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskDraft, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
 import { isAncestor, LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
@@ -63,11 +63,11 @@ import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
 import { checkName, fingerprintFailure, matchingPaths } from "./progress.ts";
-import { probeOutcomeOf } from "./handover-gate.ts";
+import { isCommandAllowed, probeOutcomeOf } from "./handover-gate.ts";
 import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
 import { killProcessTree, processStartedAt } from "./process-tree.ts";
-import { isProven, mayMergeByItself, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
+import { mayMergeByItself, unprovenReasonsOf, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -86,6 +86,7 @@ import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
 import type { DescriptionSummarizer, DescriptionToSummarize, PlainSummarizer } from "./plain-summary.ts";
 import { parseClosureReference, verifyClosureReference, type ClosureReferenceInput } from "./closure-reference.ts";
+import { conflictFixText } from "./fix-task-text.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
@@ -159,6 +160,15 @@ export interface PullRequestReviewSettings {
 
 export class OrchestratorError extends Error {
   override name = "OrchestratorError";
+}
+
+interface ProbeStart {
+  findRef: () => Promise<string>;
+  prepare: (worktreePath: string) => Promise<void>;
+}
+
+function fixedPullRequestOf({ url, branch, mergeBase, previousHead }: FixTaskSpec): NonNullable<Task["fixesPullRequest"]> {
+  return { url, branch, mergeBase, previousHead: previousHead ?? null };
 }
 
 interface ActiveRun {
@@ -570,7 +580,7 @@ export class RunOrchestrator {
       verificationOfPullRequest: (url) => {
         const tasks = this.taskCoordinator.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url));
         const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
-        return task ? isProven(task) : null;
+        return task ? unprovenReasonsOf(task) : null;
       },
       bodyRead: async (url, body) => {
         if (this.taskCoordinator.applyPullRequestBody(url, body)) await this.persist();
@@ -578,7 +588,9 @@ export class RunOrchestrator {
       waitsForPullRequest: (url) => this.pullRequestToMergeBefore(url),
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
-      developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
+      developerCommandsOf: (projectId) => this.developerCommandsOf(projectId),
+      checkCommandsOf: (projectId) => this.checkCommandsOf(projectId),
+      fixTaskGaps: (spec) => this.taskCoordinator.gapsOfDraft(this.fixTaskDraftOf(spec), fixedPullRequestOf(spec)),
       maxParallelReviews: () => this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1,
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -593,10 +605,24 @@ export class RunOrchestrator {
     return (chosenAgent ?? agents.find((agent) => agent.id === "reviewer") ?? agents.find((agent) => agent.role === "review"))?.id ?? null;
   }
 
+  private developerCommandsOf(projectId: string): string[] {
+    return this.team.devAgentFor(projectId)?.commandAllowlist ?? [];
+  }
+
+  private checkCommandsOf(projectId: string): string[] {
+    const allowed = this.developerCommandsOf(projectId);
+    const gates = this.gatesOf(projectId).filter((command) => isCommandAllowed(command, allowed));
+    return [...new Set([...gates, ...allowed.filter((command) => isCheckCommand(command) && !command.endsWith("/"))])];
+  }
+
   private async mergeBaseForConflictTask(run: Run, repoPath: string): Promise<void> {
-    const { mergeBase, previousHead } = this.findTask(run.taskId)?.fixesPullRequest ?? {};
-    if (!mergeBase || run.role !== "dev") return;
-    const worktreePath = runWorktreePath(repoPath, run.worktreeName);
+    const fixed = this.findTask(run.taskId)?.fixesPullRequest;
+    if (!fixed || run.role !== "dev") return;
+    await this.mergeBaseInto(runWorktreePath(repoPath, run.worktreeName), repoPath, fixed);
+  }
+
+  private async mergeBaseInto(worktreePath: string, repoPath: string, { mergeBase, previousHead }: NonNullable<Task["fixesPullRequest"]>): Promise<void> {
+    if (!mergeBase) return;
     const message = `Merge ${mergeBase} into the pull request branch to resolve conflicts`;
     const commit = previousHead ? await this.newBaseCommitFor(worktreePath, repoPath, mergeBase, previousHead) : null;
     if (commit && previousHead) await this.deps.landingGit.mergeOntoNewBase(worktreePath, { commit, previousBranch: null, previousHead, message });
@@ -668,6 +694,8 @@ export class RunOrchestrator {
 
   private async createMoveFixTask(task: Task, landing: OpenLanding, { branch, previousHead, conflicted }: { branch: string; previousHead: string; conflicted: string[] }): Promise<void> {
     const number = Number(landing.prUrl.split("/").pop());
+    const pullRequest = { number, title: task.title, url: landing.prUrl, branch: landing.branch, baseRef: branch };
+    const cause = `Pull request #${number} "${task.title}" (${landing.prUrl}) was built on ${task.stack?.prUrl ?? "an earlier pull request"}, which is now merged into \`${branch}\`. Moving it there conflicts in: ${conflicted.join(", ")}.`;
     await this.createPullRequestFixTask({
       projectId: task.homeProjectId,
       url: landing.prUrl,
@@ -677,12 +705,7 @@ export class RunOrchestrator {
       goal: null,
       mergeBase: branch,
       previousHead,
-      description: [
-        `Pull request #${number} "${task.title}" (${landing.prUrl}) was built on ${task.stack?.prUrl ?? "an earlier pull request"}, which is now merged into \`${branch}\`. Moving it there conflicts in: ${conflicted.join(", ")}.`,
-        `Your worktree starts at the tip of \`${landing.branch}\` with origin/${branch} already merged in by agent-fleet; the conflicting files carry conflict markers. Your result is merged back into the pull request branch, which re-runs CI.`,
-        "Resolve every conflict so both the pull request's change and the newer work on the base branch keep working. Do not change anything under deploy/ or .github/ beyond resolving markers there, and do not drop either side's changes.",
-        "Done when:\n- no conflict marker is left in any file\n- the pull request's behaviour and the base branch's behaviour both still work (must not break)",
-      ].join("\n"),
+      description: conflictFixText(pullRequest, cause, { checkCommands: this.checkCommandsOf(task.homeProjectId), developerCommands: this.developerCommandsOf(task.homeProjectId), changedFiles: [] }),
     });
   }
 
@@ -726,9 +749,9 @@ export class RunOrchestrator {
     return this.requireRun(id);
   }
 
-  private async createPullRequestFixTask(spec: FixTaskSpec): Promise<Task> {
+  private fixTaskDraftOf(spec: FixTaskSpec): TaskDraft & { homeProjectId: string } {
     const quick = this.team.listWorkflows().find((workflow) => workflow.id === "quick");
-    const task = await this.taskCoordinator.createTask({
+    return {
       homeProjectId: spec.projectId,
       title: spec.title.slice(0, 200),
       description: spec.description,
@@ -740,10 +763,11 @@ export class RunOrchestrator {
       targetBranch: null,
       parentId: null,
       integrationBranch: null,
-      source: null,
-      hold: false,
-      fixesPullRequest: { url: spec.url, branch: spec.branch, mergeBase: spec.mergeBase, previousHead: spec.previousHead ?? null },
-    });
+    };
+  }
+
+  private async createPullRequestFixTask(spec: FixTaskSpec): Promise<Task> {
+    const task = await this.taskCoordinator.createTask({ ...this.fixTaskDraftOf(spec), source: null, hold: false, fixesPullRequest: fixedPullRequestOf(spec) });
     this.pumpTasks();
     return task;
   }
@@ -1629,25 +1653,40 @@ export class RunOrchestrator {
   private async probeAcceptance(taskId: string, extraCommands: readonly string[] = []): Promise<AcceptanceProbe> {
     const task = this.findTask(taskId);
     if (!task) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
-    return this.probeOnTarget(task.homeProjectId, task.targetBranch, task.acceptance, extraCommands);
+    const fixed = task.fixesPullRequest;
+    if (!fixed) return this.probeOnTarget(task.homeProjectId, task.targetBranch, task.acceptance, extraCommands);
+    const { repoPath } = this.requireProject(task.homeProjectId);
+    const start: ProbeStart = {
+      findRef: async () => (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, fixed.branch)], repoPath)).trim(),
+      prepare: (worktreePath) => this.mergeBaseInto(worktreePath, repoPath, fixed),
+    };
+    return this.probeFrom(start, task.homeProjectId, task.acceptance, extraCommands);
   }
 
   private async probeOnTarget(projectId: string, targetBranch: string | null, acceptanceCommands: readonly string[], extraCommands: readonly string[]): Promise<AcceptanceProbe> {
+    return this.probeFrom({ findRef: () => this.targetRefFor(projectId, targetBranch), prepare: async () => undefined }, projectId, acceptanceCommands, extraCommands);
+  }
+
+  private async targetRefFor(projectId: string, targetBranch: string | null): Promise<string> {
+    const { repoPath } = this.requireProject(projectId);
+    const branch = targetBranch ?? this.repositorySettings.get(projectId)?.targetBranch ?? null;
+    if (!branch) return "HEAD";
+    await runGit(["fetch", "--quiet", "origin", branch], repoPath).catch(() => "");
+    return runGit(["rev-parse", "--verify", "--quiet", `origin/${branch}`], repoPath).then((sha) => sha.trim() || "HEAD", () => "HEAD");
+  }
+
+  private async probeFrom(start: ProbeStart, projectId: string, acceptanceCommands: readonly string[], extraCommands: readonly string[]): Promise<AcceptanceProbe> {
     const commands = [...new Set([...acceptanceCommands, ...extraCommands])];
     if (commands.length === 0) return { ran: false, report: "", cannotRun: null, alreadyPasses: [] };
     const task = { acceptance: acceptanceCommands };
     const project = this.requireProject(projectId);
     const settings = this.repositorySettings.get(project.id);
-    const branch = targetBranch ?? settings?.targetBranch ?? null;
-    let baseRef = "HEAD";
-    if (branch) {
-      await runGit(["fetch", "--quiet", "origin", branch], project.repoPath).catch(() => "");
-      baseRef = await runGit(["rev-parse", "--verify", "--quiet", `origin/${branch}`], project.repoPath).then((sha) => sha.trim() || "HEAD", () => "HEAD");
-    }
+    const baseRef = await start.findRef();
     const name = `probe-${this.deps.createId()}`;
     const path = runWorktreePath(project.repoPath, name);
     try {
       await this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []);
+      await start.prepare(path);
       const results = await this.rerunPassingFailures(await runChecks(commands, path), path);
       const outcomes = new Map(results.map((result) => [result.command, probeOutcomeOf(result, (file) => existsSync(join(path, file)))]));
       // A script the developer will write is missing with "not found", which is no reason to stop.

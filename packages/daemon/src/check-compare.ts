@@ -78,7 +78,7 @@ export type CheckFailureClass = "code" | "transient" | "environment" | "permissi
 
 const PERMISSION_PATTERN = /command not found|is not recognized as an internal or external command|EACCES: permission denied, (?:spawn|open)|denied by your permission settings|not allowed by your permission/i;
 const ENVIRONMENT_PATTERN = /(?:environment variable|env var)\S* [`'"]?[A-Z][A-Z0-9_]+[`'"]? (?:is )?(?:not set|missing|required)|missing (?:required )?(?:environment|env) variable|KeyError: '[A-Z][A-Z0-9_]+'|invalid (?:api|x-api) key|incorrect api key|api key (?:is )?(?:invalid|missing|not set)|database "[^"]+" does not exist|role "[^"]+" does not exist/i;
-const TRANSIENT_PATTERN = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|\b429\b|too many requests|rate limit|\b50[234]\b|bad gateway|service unavailable|gateway timeout|temporarily unavailable|not ready|starting up|connection refused/i;
+const TRANSIENT_PATTERN = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|(?<!\.)\b(?:429|50[234])\b(?![:.]\d)|too many requests|rate limit|bad gateway|service unavailable|gateway timeout|temporarily unavailable|not ready|starting up|connection refused/i;
 
 export function classifyCheckFailure(result: CheckResult): CheckFailureClass {
   if (!isFailure(result) || result.isTimedOut) return "code";

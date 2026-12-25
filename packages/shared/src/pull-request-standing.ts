@@ -1,4 +1,5 @@
 import type { LandingPullRequest, PullRequestChecks, PullRequestReview, Task, TaskLanding } from "./domain.ts";
+import { shortSetupTextsOf } from "./merge-reasons.ts";
 import { openSetupTodos, personTodoText } from "./person-todo.ts";
 import type { WorkerInfo } from "./protocol.ts";
 
@@ -135,13 +136,19 @@ function reviewedStanding(review: PullRequestReview, fixTasks: readonly Task[]):
   }
 }
 
+function setupWordsOf(setup: readonly string[], problems: readonly string[]): Pick<PullRequestStanding, "action" | "reasons"> {
+  const text = shortSetupTextsOf(setup).join(" · ");
+  if (text !== setup.join(" · ")) return { action: `Cần bạn xem rồi xác nhận: ${text}`, reasons: [text, ...problems] };
+  return { action: `Do this, then confirm it: ${text}`, reasons: [`Waiting for setup only a person can do: ${text}`, ...problems] };
+}
+
 export function standingOf(input: PullRequestStandingInput): PullRequestStanding {
   const { review, worker, fixTasks } = input;
   if (review?.decision === "merged") return reviewedStanding(review, fixTasks);
   const setup = setupTodosOf(input).map(personTodoText);
   if (setup.length > 0) {
     const problems = problemsOf(knownStateOf(input));
-    return { kind: "setup", action: `Do this, then confirm it: ${setup.join(" · ")}`, reasons: [`Waiting for setup only a person can do: ${setup.join(" · ")}`, ...problems] };
+    return { kind: "setup", ...setupWordsOf(setup, problems) };
   }
   const moving = fixTasks.find((task) => isMoving(task, input.rescuerActs));
   if (moving) return { kind: "waiting", action: `A task is fixing it: ${moving.title}`, reasons: review?.reasons ?? [`A task is fixing it: ${moving.title}`] };

@@ -1,5 +1,5 @@
 import type { AgentProfile, Project, Run, Task, TaskMode, TaskStage, Workflow, Workspace } from "@agent-fleet/shared";
-import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
+import { describeClosure, isDoneElsewhere, mustEditBeforeResume, rejectionTextOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { CallDaemon } from "./daemon-caller.ts";
 import { readTaskWritingGuide, skillsDirectory } from "./writing-guide.ts";
@@ -144,6 +144,7 @@ function describeDependencyWait({ dependencyWait }: Task): string {
 
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
+  if (mustEditBeforeResume(task)) return `${rejectionTextOf(task) ?? ""} Starting it again without a change is refused again: fix the task with update_task (it is checked again by itself), do not call start_tasks.`;
   if (task.stage === "on-hold" && task.readinessNote && !task.isChecked) return `Blocked and put back On hold: ${task.readinessNote}. Fix the task with update_task (it is checked again), then start it with start_tasks when the user asks.`;
   if (task.stage === "on-hold") return task.isChecked ? "On hold, checked and Ready: start_tasks runs it when the user asks." : "On hold: nothing runs until it is started (start_tasks when the user asks, or the app).";
   if (task.stage === "backlog" && !task.isChecked) return "Queued; the supervisor checks it before it runs.";

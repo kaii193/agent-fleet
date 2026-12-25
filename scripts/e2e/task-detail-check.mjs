@@ -244,15 +244,15 @@ async function checkFinishedTask({ page, daemon }) {
 async function checkNeedsYou({ page }) {
   const cases = [
     { id: "person-plan", text: "Approve the plan", buttons: ["approve-task-button", "reject-task-button", "request-changes-button"] },
-    { id: "person-stopped", text: "Chọn quy tắc giữ địa chỉ khách", buttons: ["resume-task-button", "pass-task-button"] },
+    { id: "person-stopped", text: "Chọn quy tắc giữ địa chỉ khách", buttons: ["resume-task-button", "pass-task-button"], fileNames: ["retention.ts"] },
     { id: "person-parked", text: "múi giờ nào", buttons: ["start-task-button"] },
     { id: SHOWN_AS_NEEDS_INPUT, text: "múi giờ nào", buttons: ["resubmit-task-button"] },
   ];
-  for (const { id, text, buttons } of cases) {
+  for (const { id, text, buttons, fileNames = [] } of cases) {
     await openTask(page, id);
     const block = await blockText(page, "task-needs-you");
     const found = await inDetail(page, `return [...detail.querySelectorAll('[data-testid="task-needs-you"] button')].map((button) => button.dataset.testid);`);
-    check(`6 ${id} shows Needs you with the action and its buttons`, block?.startsWith("Needs you") && block.includes(text) && found.join() === buttons.join() && fileNamesIn(block).length === 0, `"${block?.slice(0, 130)}…", buttons ${found.join(", ")}`);
+    check(`6 ${id} shows Needs you with the action and its buttons`, block?.startsWith("Needs you") && block.includes(text) && found.join() === buttons.join() && !block.includes("(tệp)") && [...new Set(fileNamesIn(block))].join() === fileNames.join(), `"${block?.slice(0, 130)}…", buttons ${found.join(", ")}`);
     if (id === "person-stopped") await page.shoot("6-needs-you");
     await closeTask(page);
   }

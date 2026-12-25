@@ -86,5 +86,5 @@ export function plainStopLine(kind: StopKind, task: Task, budget: TaskBudget): s
   const met = task.ledger.at(-1)?.met.length ?? 0;
   const total = new Set([...(task.ledger.at(-1)?.met ?? []), ...(task.ledger.at(-1)?.notMet ?? [])]).size;
   const progress = total > 0 ? ` Đã đạt ${met}/${total} tiêu chí.` : "";
-  return `${PLAIN_WHY[kind]}${progress} Đã dùng ${task.spent.rounds}/${budget.rounds + task.spent.granted} vòng. Xem stop.md để quyết.`;
+  return `${PLAIN_WHY[kind]}${progress} Đã dùng ${task.spent.rounds}/${budget.rounds + task.spent.granted} vòng.`;
 }

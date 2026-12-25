@@ -1,5 +1,5 @@
 import type { Task } from "@agent-fleet/shared";
-import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
+import { describeClosure, isDoneElsewhere, rejectionTextOf } from "@agent-fleet/shared";
 import type { GroupKey } from "./board-groups";
 import { summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
@@ -39,7 +39,7 @@ export function dependencyWaitTextOf(task: Task, tasksById: ReadonlyMap<string, 
 
 function describeStop(task: Task): string {
   const failure = summarizeFailure(task);
-  return task.needsPerson || failure?.needed || task.failureSummary || failure?.headline || "Stopped. Open it to resume or answer.";
+  return rejectionTextOf(task) || task.needsPerson || failure?.needed || task.failureSummary || failure?.headline || "Stopped. Open it to resume or answer.";
 }
 
 function describeRetry(task: Task): string {

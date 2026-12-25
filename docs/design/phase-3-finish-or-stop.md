@@ -400,6 +400,13 @@ Settings to review after the shadow week, and drop if nobody needs to change the
 - **The code review runs on a model the developers did not use**: `codeReviewModel`, else `escalationModel`, else `opus` or `sonnet`, whichever differs from the model the developers' sessions reported (`Run.modelUsed`).
 - **A reopened task** starts with fresh QC and code review state. **Snapshots** of settled or deleted tasks are removed from the repository every hour (`pruneSnapshots`). When every criterion was kept from the last round, QC goes straight to its last full pass.
 
+### 5.21 Fix tasks that can run, and reasons a person can act on
+
+- **A fix task is checked before it is created.** The PR Reviewer Worker runs the text it wrote through the handover gate (`fixTaskDraftOf`, `findHandoverGaps`). When something is missing, the writer gets the list and writes once more; when it is still missing, no task is created and the pull request says why it needs a person. A gap that comes from the settings (the Task Rescue Worker is off, no developer) calls no model and is looked at again at the next check. The texts for a failing check and a conflict are written in code, with a proof for each criterion (`fix-task-text.ts`).
+- **A long review report is condensed, not cut** (`review-findings.ts`): every Important finding keeps its file and line.
+- **The proof commands of a fix task are tried on the pull request's branch** (`ProbeStart`), with the base branch merged in when it fixes a conflict: that is the code its developer gets. On the target branch the problem does not exist yet. The rules of the gate are the same.
+- **Reasons are data** (`HandoverGap`, `MergeReason` in `shared`), and the app builds one short text from them. A task refused for a missing proof or no criteria offers the edit form instead of Resume, because the same text would be refused again. A pull request that needs a person names every reason that applies: the card counts the changed files, the task page lists them with what the review agent said of each.
+
 ## 6. Data and settings changes
 
 - `Task`: `spent`, `budget`, `ledger`, `diagnosesUsed`, `ladderStep`, `stopKind`, `questions`, `claims`, `roundNote`, `todayCheck`, `pendingSnapshots`, `installedWorktrees`; all with defaults, so `state.json` loads unchanged. `Task.nextAttemptAt`, `LedgerRound.stuckRun`. `Run`: `model`, `resumeSessionId`, `watchdog`, `pid`, `spawnedAt`.

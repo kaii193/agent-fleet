@@ -111,7 +111,7 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((done) => setTimeout(done, milliseconds));
 }
 
-// Asks the daemon to shut down (its agents stop; their tasks resume from the same step when it
+// Asks the daemon to shut down (its agents stop, and continue from where they were when it
 // starts again) and waits until it has let go of the pipe.
 async function stopDaemon(daemonPid: number | null = null): Promise<boolean> {
   const client = daemonClient;

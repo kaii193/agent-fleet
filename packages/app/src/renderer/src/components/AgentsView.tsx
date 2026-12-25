@@ -24,7 +24,7 @@ export function AgentsView(props: AgentsViewProps) {
           <button type="button" className="ghost check-for-updates" data-testid="check-for-updates" disabled={props.isCheckingForUpdates} onClick={props.onCheckForUpdates}>
             {props.isCheckingForUpdates ? "Checking…" : "Check for updates"}
           </button>
-          <button type="button" className="ghost" data-testid="restart-daemon" title="Agent đang chạy sẽ dừng, rồi task chạy tiếp từ đúng bước khi daemon lên lại" onClick={props.onRestartDaemon}>
+          <button type="button" className="ghost" data-testid="restart-daemon" title="Agent đang chạy sẽ dừng, rồi làm tiếp đúng phiên đang dở khi daemon lên lại" onClick={props.onRestartDaemon}>
             ↻ Khởi động lại daemon
           </button>
         </div>

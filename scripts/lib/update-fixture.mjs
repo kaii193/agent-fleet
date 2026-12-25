@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { APP_DIR, deleteFolder, freePort, isolatedEnvironment, openPage, sleep, waitForExit, waitUntil } from "./app-harness.mjs";
+import { APP_DIR, DAEMON_ENTRY, deleteFolder, freePort, isolatedEnvironment, openPage, sleep, waitForExit, waitUntil } from "./app-harness.mjs";
 import { isDaemonListening, requestDaemon } from "./daemon-client.mjs";
 
 const E2E_DIR = resolve(import.meta.dirname, "..", "e2e");
@@ -151,9 +151,9 @@ export async function withUpdatableApp({ name, releasesUrl, shotsDir }, use) {
     writeFileSync(`${installerLog}.daemon-pid`, String(daemonPid));
     return daemonPid;
   };
-  const openApp = async ({ version, isInstalled = true }) => {
+  const openApp = async ({ version, isInstalled = true, connectTo = pipe }) => {
     const port = await freePort();
-    const environment = isolatedEnvironment(dataDir, pipe, {
+    const environment = isolatedEnvironment(dataDir, connectTo, {
       ...agentSettings,
       AGENT_FLEET_FAKE_INSTALLER_LOG: installerLog,
       AGENT_FLEET_UPDATE_TEST_API: releasesUrl,
@@ -168,8 +168,13 @@ export async function withUpdatableApp({ name, releasesUrl, shotsDir }, use) {
     const { page } = session;
     await waitUntil("daemon connected", async () => (await page.text("connection-status")) === "daemon connected", 40_000);
     await page.resize(VIEWPORT.width, VIEWPORT.height, "light");
+    await waitUntil("the daemon to listen", () => isDaemonListening(pipe));
     await rememberDaemon();
     return page;
+  };
+  const startDaemon = () => {
+    const started = spawn(process.execPath, [DAEMON_ENTRY], { env: isolatedEnvironment(dataDir, pipe, agentSettings), stdio: "ignore" });
+    daemonPids.add(started.pid);
   };
   const waitForAppExit = async () => {
     const hasExited = await waitForExit(session.process);
@@ -192,7 +197,9 @@ export async function withUpdatableApp({ name, releasesUrl, shotsDir }, use) {
     await use({
       work,
       dataDir,
+      pipe,
       daemon,
+      startDaemon,
       openApp,
       closeApp,
       waitForAppExit,

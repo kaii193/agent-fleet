@@ -1409,17 +1409,17 @@ button.task-group-head {
 
 .chip.priority-P0 {
   color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 16%, transparent);
+  background: color-mix(in srgb, var(--failed) 16%, var(--tint-base, transparent));
 }
 
 .chip.priority-P1 {
   color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 16%, transparent);
+  background: color-mix(in srgb, var(--attention) 16%, var(--tint-base, transparent));
 }
 
 .chip.priority-P2 {
   color: var(--running);
-  background: color-mix(in srgb, var(--running) 14%, transparent);
+  background: color-mix(in srgb, var(--running) 14%, var(--tint-base, transparent));
 }
 
 .chip.risk-high {
@@ -1434,7 +1434,7 @@ button.task-group-head {
 .task-stage-developing,
 .task-stage-reviewing {
   color: var(--running);
-  background: color-mix(in srgb, var(--running) 12%, transparent);
+  background: color-mix(in srgb, var(--running) 12%, var(--tint-base, transparent));
 }
 
 .task-stage-not-needed {
@@ -1444,18 +1444,18 @@ button.task-group-head {
 
 .task-stage-awaiting-approval {
   color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 16%, transparent);
+  background: color-mix(in srgb, var(--attention) 16%, var(--tint-base, transparent));
 }
 
 .task-stage-done {
   color: var(--done);
-  background: color-mix(in srgb, var(--done) 14%, transparent);
+  background: color-mix(in srgb, var(--done) 14%, var(--tint-base, transparent));
 }
 
 .task-stage-failed,
 .task-stage-rejected {
   color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 14%, transparent);
+  background: color-mix(in srgb, var(--failed) 14%, var(--tint-base, transparent));
 }
 
 .task-title {
@@ -2419,6 +2419,10 @@ button.skill-option:hover {
   padding: 8px 10px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
+}
+
+.task-list tr.selected {
+  --tint-base: var(--panel);
 }
 
 .task-list tr.selected td {

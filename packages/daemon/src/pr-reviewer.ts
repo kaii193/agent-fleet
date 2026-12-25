@@ -96,6 +96,7 @@ export interface PullRequestReviewerHost {
   // Whether the task that opened this pull request is proven: the verifier reproduced every
   // completion criterion itself; null when no Agent Fleet task opened it.
   verificationOfPullRequest(url: string): boolean | null;
+  bodyRead(url: string, body: string): Promise<void>;
   waitsForPullRequest(url: string): string | null;
   createFixTask(spec: FixTaskSpec): Promise<Task>;
   writeFixTask(context: FixTaskContext): Promise<WrittenFixTask | null>;
@@ -425,13 +426,16 @@ export class PullRequestReviewer {
         for (const review of this.reviews.values()) if (review.projectId === repository.projectId) seen.add(review.id);
         continue;
       }
+      const handedOver: Promise<void>[] = [];
       for (const pullRequest of pullRequests) {
         const id = `${repository.projectId}#${pullRequest.number}`;
         seen.add(id);
         this.bodies.set(id, pullRequest.body);
         this.files.set(id, pullRequest.files);
         this.refresh(id, repository, pullRequest);
+        handedOver.push(this.host.bodyRead(pullRequest.url, pullRequest.body));
       }
+      await Promise.all(handedOver);
     }
     const keepMergedSince = this.host.now().getTime() - KEEP_MERGED_MS;
     for (const [id, review] of this.reviews) {

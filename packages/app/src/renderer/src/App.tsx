@@ -39,7 +39,7 @@ import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
 import { useUpdate } from "./use-update";
-import { buildTaskMenu, DONE_ELSEWHERE_LABEL } from "./task-menu";
+import { buildTaskMenu, DONE_ELSEWHERE_LABEL, doneElsewhereLabelOf } from "./task-menu";
 import { NotificationSwitch } from "./components/NotificationSwitch";
 import { PullRequestsView, type FocusedPullRequest } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
@@ -868,7 +868,7 @@ export function App() {
             />
           )}
           {doneElsewhereTask && (
-            <Modal title={DONE_ELSEWHERE_LABEL} onClose={closeDoneElsewhere}>
+            <Modal title={doneElsewhereLabelOf(doneElsewhereTask) ?? DONE_ELSEWHERE_LABEL} onClose={closeDoneElsewhere}>
               <DoneElsewhereForm key={doneElsewhereTask.id} task={doneElsewhereTask} onSubmit={(reference) => markDoneElsewhere(doneElsewhereTask.id, reference)} />
             </Modal>
           )}

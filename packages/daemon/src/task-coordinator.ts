@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
+import { isDeepStrictEqual } from "node:util";
+import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -17,7 +18,7 @@ import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
 import { dependencyGateOf, WAITING_STAGES, type DependencyContext } from "./dependency-gate.ts";
 import { noteForOpenSetup, personWaitingNote } from "./landing-note.ts";
-import { closedBaseReason, doneInAnotherRepositoryReason, pullRequestInAnotherRepository, type StackStanding } from "./stack-keeper.ts";
+import { closedBaseReason, doneInAnotherRepositoryReason, pullRequestInAnotherRepository, workNotOnTargetReason, type ClosedStanding, type MissingWork, type StackStanding } from "./stack-keeper.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
 import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
 import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
@@ -53,6 +54,22 @@ export function isProven(task: Task): boolean {
 
 export function mayMergeByItself(task: Task): boolean {
   return task.risk !== "high" && isProven(task);
+}
+
+function withSetupTodos(landing: TaskLanding, setupTodos: string[]): TaskLanding {
+  if (!landing.pullRequest) return landing;
+  const note = noteForOpenSetup(landing.note, setupTodos.length);
+  const isUpToDate = note === landing.note && isDeepStrictEqual(landing.pullRequest.setupTodos, setupTodos);
+  return isUpToDate ? landing : { ...landing, note, pullRequest: { ...landing.pullRequest, setupTodos } };
+}
+
+function isSameReference(saved: TaskClosureReference, given: TaskClosureReference): boolean {
+  if (saved.kind === "commit") return given.kind === "commit" && saved.commit.startsWith(given.commit);
+  return given.kind === "pull-request" && saved.url.toLowerCase() === given.url.toLowerCase();
+}
+
+function correctsDoneElsewhere(task: Task, reference: TaskClosureReference): boolean {
+  return isDoneElsewhere(task) && Boolean(task.closure && !isSameReference(task.closure.reference, reference));
 }
 
 export function landingTitleOf(task: Task): string {
@@ -180,7 +197,7 @@ export interface TaskHost {
   testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
   dependencyContext(): DependencyContext;
-  updateStack(taskId: string, commitTitle: string): Promise<"ready" | "closed">;
+  updateStack(taskId: string, commitTitle: string): Promise<ClosedStanding | null>;
   stackStandingOf(task: Task): Promise<StackStanding>;
   persist(): Promise<void>;
   notifyTask(task: Task): void;
@@ -749,8 +766,9 @@ export class TaskCoordinator {
   }
 
   private async landingsWithBaseBack(task: Task): Promise<TaskLanding[]> {
-    if ((await this.host.stackStandingOf(task)).kind === "closed") {
-      const reason = this.closedBaseReasonOf(task);
+    const standing = await this.host.stackStandingOf(task);
+    if (standing.kind === "closed") {
+      const reason = this.closedBaseReasonOf(task, standing.missingWork);
       this.update(task.id, { needsPerson: reason, failureReason: reason, failureSummary: reason });
       await this.host.persist();
       throw new TaskError(reason);
@@ -765,19 +783,20 @@ export class TaskCoordinator {
     );
   }
 
-  private closedBaseReasonOf(task: Task): string {
+  private closedBaseReasonOf(task: Task, missingWork: MissingWork | null): string {
     const ownUrlIn = (state: TaskLanding["state"]) => task.landings.find((landing) => landing.state === state && landing.prUrl !== null)?.prUrl ?? null;
     const closedUrl = task.stack?.prUrl ?? "";
     const earlier = this.tasks.get(task.stack?.taskId ?? "");
     const doneUrl = task.stack ? pullRequestInAnotherRepository(earlier, task.stack) : null;
-    if (earlier && doneUrl) return doneInAnotherRepositoryReason({ closedUrl, earlierTitle: earlier.title, doneUrl, ownOpenUrl: ownUrlIn("open"), ownClosedUrl: ownUrlIn("closed") });
+    if (earlier && doneUrl && !missingWork?.isEarlierMerged) return doneInAnotherRepositoryReason({ closedUrl, earlierTitle: earlier.title, doneUrl, ownOpenUrl: ownUrlIn("open"), ownClosedUrl: ownUrlIn("closed") });
+    if (earlier?.closure && missingWork) return workNotOnTargetReason({ earlierUrl: closedUrl, earlierTitle: earlier.title, reference: earlier.closure.reference, missingWork, ownClosedUrl: ownUrlIn("closed") });
     return closedBaseReason(closedUrl, earlier?.title ?? null, ownUrlIn("closed"));
   }
 
-  async stopForClosedBase(taskId: string): Promise<void> {
+  async stopForClosedBase(taskId: string, missingWork: MissingWork | null): Promise<void> {
     const task = this.requireTask(taskId);
     if (!task.stack) return;
-    const reason = this.closedBaseReasonOf(task);
+    const reason = this.closedBaseReasonOf(task, missingWork);
     this.update(taskId, {
       stage: "failed",
       stack: { ...task.stack, closedAt: this.host.now().toISOString() },
@@ -2359,18 +2378,23 @@ export class TaskCoordinator {
     }
   }
 
-  applyPullRequestBody(url: string, body: string): void {
+  applyPullRequestBody(url: string, body: string): boolean {
     const setupTodos = openSetupTodos(openBoxesOf(body), []);
+    let hasChanged = false;
     for (const task of this.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url))) {
-      const landings = task.landings.map((landing) => (landing.prUrl === url && landing.pullRequest ? { ...landing, note: noteForOpenSetup(landing.note, setupTodos.length), pullRequest: { ...landing.pullRequest, setupTodos } } : landing));
+      const landings = task.landings.map((landing) => (landing.prUrl === url ? withSetupTodos(landing, setupTodos) : landing));
+      if (landings.every((landing, index) => landing === task.landings[index])) continue;
       this.update(task.id, { landings });
+      hasChanged = true;
     }
+    return hasChanged;
   }
 
   private async land(taskId: string): Promise<void> {
     const title = landingTitleOf(this.requireTask(taskId));
-    if ((await this.host.updateStack(taskId, title)) === "closed") {
-      await this.stopForClosedBase(taskId);
+    const closedBase = await this.host.updateStack(taskId, title);
+    if (closedBase) {
+      await this.stopForClosedBase(taskId, closedBase.missingWork);
       return;
     }
     const task = this.requireTask(taskId);
@@ -3142,16 +3166,16 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
-  assertCanCloseDoneElsewhere(taskId: string): void {
+  assertCanCloseDoneElsewhere(taskId: string, reference: TaskClosureReference): void {
     const task = this.requireTask(taskId);
-    if (!canMarkDoneElsewhere(task.stage)) throw new TaskError(`Task "${task.title}" is ${task.stage}; only a task that is On hold, Queued, waiting for a person, Stopped or Rejected can be marked done elsewhere`);
+    if (!canMarkDoneElsewhere(task.stage) && !correctsDoneElsewhere(task, reference)) throw new TaskError(`Task "${task.title}" is ${task.stage}; only a task that is On hold, Queued, waiting for a person, Stopped or Rejected can be marked done elsewhere`);
     if (this.isCheckRunning(task)) throw new TaskError(`Task "${task.title}" is being checked by the supervisor; wait for the check to end, or stop it first`);
     const unfinished = this.listTasks().filter((candidate) => candidate.parentId === taskId && !isDoneForDependents(candidate));
     if (unfinished.length > 0) throw new TaskError(`Task "${task.title}" still has unfinished sub-tasks: ${this.titlesOf(unfinished.map((child) => child.id))}`);
   }
 
   async closeDoneElsewhere(taskId: string, closure: Pick<TaskClosure, "closedBy" | "reference">): Promise<Task> {
-    this.assertCanCloseDoneElsewhere(taskId);
+    this.assertCanCloseDoneElsewhere(taskId, closure.reference);
     this.update(taskId, { ...SETTLED_PROGRESS, stage: "not-needed", closure: { ...closure, kind: "done-elsewhere", at: this.host.now().toISOString() }, failureReason: null, failureSummary: null, isHeld: false });
     await this.removeHelperWorktrees(taskId);
     await this.host.persist();

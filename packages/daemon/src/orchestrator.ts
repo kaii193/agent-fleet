@@ -74,7 +74,7 @@ import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFi
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
 import type { DependencyContext } from "./dependency-gate.ts";
 import { personWaitingNote } from "./landing-note.ts";
-import { StackKeeper, type OpenLanding, type StackKeeperHost } from "./stack-keeper.ts";
+import { StackKeeper, type MissingWork, type OpenLanding, type StackKeeperHost } from "./stack-keeper.ts";
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
 import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
@@ -572,6 +572,9 @@ export class RunOrchestrator {
         const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
         return task ? isProven(task) : null;
       },
+      bodyRead: async (url, body) => {
+        if (this.taskCoordinator.applyPullRequestBody(url, body)) await this.persist();
+      },
       waitsForPullRequest: (url) => this.pullRequestToMergeBefore(url),
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
@@ -636,7 +639,7 @@ export class RunOrchestrator {
       },
       setStack: (taskId, stack) => this.taskCoordinator.setStack(taskId, stack),
       recordMove: (taskId, move) => this.taskCoordinator.recordMove(taskId, move),
-      stopForClosedBase: (taskId) => this.stopForClosedBase(taskId),
+      stopForClosedBase: (taskId, missingWork) => this.stopForClosedBase(taskId, missingWork),
       createMoveFixTask: (task, landing, move) => this.createMoveFixTask(task, landing, move),
       turnOnAutoMerge: (taskId) => this.turnOnAutoMerge(taskId),
       withWorktree: (projectId, name, ref, work) => this.withTemporaryWorktree(projectId, name, ref, work),
@@ -657,9 +660,9 @@ export class RunOrchestrator {
     }
   }
 
-  private async stopForClosedBase(taskId: string): Promise<void> {
+  private async stopForClosedBase(taskId: string, missingWork: MissingWork | null): Promise<void> {
     if (this.pulling.has(taskId)) return;
-    await this.taskCoordinator.stopForClosedBase(taskId);
+    await this.taskCoordinator.stopForClosedBase(taskId, missingWork);
     for (const run of this.listRuns().filter((candidate) => candidate.taskId === taskId && (candidate.status === "queued" || candidate.status === "running"))) await this.stopRun(run.id);
   }
 
@@ -1471,7 +1474,7 @@ export class RunOrchestrator {
     const reference = parseClosureReference(given);
     const task = this.requireTask(taskId);
     this.assertNoAgentOn(task);
-    this.taskCoordinator.assertCanCloseDoneElsewhere(taskId);
+    this.taskCoordinator.assertCanCloseDoneElsewhere(taskId, reference);
     const { repoPath } = this.requireProject(task.homeProjectId);
     const verified = await verifyClosureReference(reference, { repoPath, branch: this.branchReceivingWorkOf(task), landingGit: this.deps.landingGit });
     this.assertNoAgentOn(task);

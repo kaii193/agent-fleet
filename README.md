@@ -310,7 +310,7 @@ Tóm tắt lấy từ dòng `Tóm tắt:` ở đầu mô tả. Mô tả không b
 Task không cần làm nữa nằm ở nhóm **No longer needed** trong cột **Finished**, tách khỏi **Rejected** (task bạn từ chối). Trang chi tiết ghi ai đóng, lúc nào, và commit hoặc pull request liên quan. Có hai cách vào nhóm này:
 
 - **Agent Fleet tự đóng:** task được tạo để sửa một pull request, mà pull request đó đã merge hoặc đã đóng. Task đang chờ nó **không** chạy tiếp; báo cáo sweep ghi nó đang bị chặn, và bạn sửa phần phụ thuộc của nó.
-- **Bạn đánh dấu "Đã xong ở nơi khác":** chuột phải vào thẻ, hoặc bấm nút trong trang chi tiết, rồi nhập **một** commit (từ 7 ký tự, đã nằm trên nhánh mà task đưa việc vào) hoặc **một** link pull request đã merge. Qua Claude thì nói *"task này đã xong ở commit …"* (tool `mark_done_elsewhere`). Task đang chờ nó chạy tiếp. Đánh dấu được cả task đã từ chối, không đánh dấu được task đang có agent chạy hoặc còn task con chưa xong. Không hoàn tác được; thư mục làm việc của developer được giữ lại, dọn ở mục Storage.
+- **Bạn đánh dấu "Đã xong ở nơi khác":** chuột phải vào thẻ, hoặc bấm nút trong trang chi tiết, rồi nhập **một** commit (từ 7 ký tự, đã nằm trên nhánh mà task đưa việc vào) hoặc **một** link pull request đã merge. Qua Claude thì nói *"task này đã xong ở commit …"* (tool `mark_done_elsewhere`). Task đang chờ nó chạy tiếp. Đánh dấu được cả task đã từ chối, không đánh dấu được task đang có agent chạy hoặc còn task con chưa xong. Không hoàn tác được, nhưng ghi nhầm nơi thì sửa được: bấm **Sửa nơi đã xong** (hoặc gọi lại `mark_done_elsewhere`) với commit hay pull request khác, rồi bấm Resume ở task sau đang dừng vì nơi cũ. Thư mục làm việc của developer được giữ lại, dọn ở mục Storage.
 
 ### Giao diện sáng hoặc tối
 

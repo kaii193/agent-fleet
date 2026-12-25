@@ -521,7 +521,7 @@ export const TOOLS: readonly McpTool[] = [
     name: "mark_done_elsewhere",
     title: "Mark an Agent Fleet task as done elsewhere",
     description:
-      "Close a task whose work was already done outside it, and record where: exactly one of `commit` (on the branch the task's work goes into) or `pull_request` (merged). The task moves to No longer needed and the tasks that depend on it go on. It works on a task that is On hold, Queued, waiting for a person, Stopped or Rejected, with no agent running and no unfinished sub-task. Use it only when the user says the work is done elsewhere; it cannot be undone.",
+      "Close a task whose work was already done outside it, and record where: exactly one of `commit` (on the branch the task's work goes into) or `pull_request` (merged). The task moves to No longer needed and the tasks that depend on it go on. It works on a task that is On hold, Queued, waiting for a person, Stopped or Rejected, with no agent running and no unfinished sub-task. Use it only when the user says the work is done elsewhere; it cannot be undone, but calling it again with another reference corrects where the work was done.",
     input: z.object({
       task_id: z.string().min(1).describe(`Task id, or a unique prefix of at least ${MIN_TASK_ID_PREFIX} characters.`),
       commit: z.string().optional().describe("The commit that did the work: 7 to 40 characters of its hash."),

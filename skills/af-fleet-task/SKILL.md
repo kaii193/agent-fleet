@@ -11,7 +11,7 @@ Agent Fleet runs a team of Claude Code agents in the background: a supervisor, a
 - `create_task` and `update_task` (write). A new task created with the `checked` of `check_task` is queued at once; any other new task is checked by the supervisor at once and, when ready, waits in **Queued** to run in priority order. With `hold: true` it waits **On hold**, unchecked, until the user drags it to Queued in the app;
 - `list_tasks`, `get_task`, `get_sweep_report` (follow);
 - `start_tasks` (start On hold tasks or resume Stopped ones, only when the user asks);
-- `mark_done_elsewhere` (close a task whose work was done outside it, with the commit or the merged pull request; only when the user says so, it cannot be undone);
+- `mark_done_elsewhere` (close a task whose work was done outside it, with the commit or the merged pull request; only when the user says so, it cannot be undone, but calling it again with another reference corrects where the work was done);
 - `delete_tasks` (delete tasks the user names, for example duplicates or finished ones; GitHub is not touched).
 
 A task given to unattended agents succeeds or fails on two things: a clear **goal**, and a **check the agent can run itself**. Without a runnable check, an agent stops when it *believes* it is done and nobody is there to notice. So most of this skill is about writing that check honestly.

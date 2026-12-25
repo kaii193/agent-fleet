@@ -10,7 +10,6 @@ export const MAX_CARD_NOTE_ITEMS = 50;
 export const MAX_CARD_NOTE_ITEM_LENGTH = 2_000;
 export const MAX_CARD_LINES = 3;
 
-const MIN_LENGTH_RATIO_OF_SAME_WORK = 0.6;
 const SENTENCE_BREAK_PATTERN = /[.!?…]\s+\S/u;
 const LINK_PATTERN = /\bhttps?:\/\//i;
 const MARKUP_PATTERN = /`|\*\*/;
@@ -19,6 +18,7 @@ const SLASHED_WORDS_PATTERN = /^(?:\d+|[A-Z]{2,5})(?:\/(?:\d+|[A-Z]{2,5}))+$/;
 const ID_SOURCE = String.raw`\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=\d*[a-f])[0-9a-f]{8,}|(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7})\b`;
 const ID_PATTERN = new RegExp(ID_SOURCE, "i");
 const EVERY_ID_PATTERN = new RegExp(ID_SOURCE, "gi");
+const TASK_MENTION_PATTERN = new RegExp(String.raw`\btask\s+${ID_SOURCE}`, "gi");
 const VIETNAMESE_LETTER_PATTERN = /[\u0300\u0301\u0302\u0303\u0306\u0309\u031b\u0323đĐ]/u;
 const ENGLISH_WORDS: ReadonlySet<string> = new Set(["the", "is", "are", "was", "has", "have", "of", "and", "or", "with", "for", "your", "yourself", "you", "this", "that", "then", "not", "no", "by", "before", "after", "from", "it", "its", "must", "should"]);
 const MAX_ENGLISH_WORDS = 1;
@@ -177,7 +177,7 @@ export function cardTitleOf(title: string): string {
 }
 
 interface WorkWords {
-  words: ReadonlySet<string>;
+  words: readonly string[];
   identifiers: ReadonlySet<string>;
   paths: readonly string[];
 }
@@ -187,17 +187,24 @@ function normalizedWord(word: string): string {
 }
 
 const normalizedSet = (words: string): ReadonlySet<string> => new Set(words.split(" ").map(normalizedWord));
-const FILLER_WORDS = normalizedSet("vào của cho trên ở tại trong file tệp biến khoá key giá trị và với để một các hãy cần bạn the a an to in into on of");
+const FILLER_WORDS = normalizedSet("vào của cho trên ở tại trong và với để một các hãy cần bạn the a an to in into on of");
 const ADDING_WORDS = normalizedSet("thêm điền đặt nhập add set");
 const NEGATIONS = normalizedSet("không chưa đừng chớ not never don't");
 const ADDING = "thêm";
+const LABELS = ["khoá", "biến", "file", "tệp", "key", "giá trị"].map(normalizedWord).join("|");
+const LABEL_OF_NAME_PATTERN = new RegExp(String.raw`(?<=^| )(?:(?:${LABELS}) )+(?=\S*[_.])|(?<=[_.]\S*) (?:${LABELS})(?= |$)`, "gu");
 
 function workWordsOf(todo: string): WorkWords {
-  const text = todo.normalize("NFC").replaceAll("**", "").replaceAll(EVERY_ID_PATTERN, "");
+  const text = todo.normalize("NFC").replaceAll("**", "").replaceAll(TASK_MENTION_PATTERN, "").replaceAll(EVERY_ID_PATTERN, "");
   const spoken = (withShortFileNames(text).match(WORD_PATTERN) ?? []).map(normalizedWord);
-  const words = spoken.filter((word) => !FILLER_WORDS.has(word)).map((word) => (ADDING_WORDS.has(word) ? ADDING : word));
+  const words = spoken
+    .join(" ")
+    .replaceAll(LABEL_OF_NAME_PATTERN, "")
+    .split(" ")
+    .filter((word) => word && !FILLER_WORDS.has(word))
+    .map((word) => (ADDING_WORDS.has(word) ? ADDING : word));
   return {
-    words: new Set(words),
+    words,
     identifiers: new Set([...(text.match(CAPITAL_NAME_PATTERN) ?? []), ...(text.match(NUMBER_PATTERN) ?? []), ...spoken.filter((word) => NEGATIONS.has(word))]),
     paths: (text.match(PATH_PATTERN) ?? []).map((path) => path.replaceAll("\\", "/").toLowerCase()),
   };
@@ -215,8 +222,7 @@ function doPathsConflict(left: readonly string[], right: readonly string[]): boo
 function isSameWork(left: WorkWords, right: WorkWords): boolean {
   if (left.identifiers.size !== right.identifiers.size || !isSubset(left.identifiers, right.identifiers)) return false;
   if (doPathsConflict(left.paths, right.paths)) return false;
-  const [fewer, more] = left.words.size <= right.words.size ? [left.words, right.words] : [right.words, left.words];
-  return fewer.size > 0 && fewer.size / more.size >= MIN_LENGTH_RATIO_OF_SAME_WORK && isSubset(fewer, more);
+  return left.words.length > 0 && left.words.length === right.words.length && left.words.every((word, index) => word === right.words[index]);
 }
 
 export function groupSetupTodos(todos: readonly string[]): number[][] {

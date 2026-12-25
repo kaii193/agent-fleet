@@ -15,6 +15,8 @@ const OPEN_AND_EDIT = "Mở task xem lý do rồi sửa task.";
 const PLAN_APPROVAL: CardSentences = { what: "Plan đã viết xong.", todo: "Đọc plan rồi duyệt hoặc yêu cầu sửa." };
 const RESULT_APPROVAL: CardSentences = { what: "Kết quả đã kiểm xong.", todo: "Xem kết quả rồi duyệt hoặc từ chối." };
 const ONE_WORK_TEMPLATE: CardSentences = { what: "PR chờ bạn làm một việc trước khi merge.", todo: "Mở task xem việc đó rồi xác nhận." };
+const FIX_TASK_WAITS: CardSentences = { what: "Task sửa PR đang chờ bạn.", todo: "Mở task sửa đó để trả lời." };
+const WAITING_FIX_STAGES: ReadonlySet<Task["stage"]> = new Set(["needs-input", "awaiting-approval", "on-hold"]);
 const TEMPLATES: Record<TemplateKind, CardSentences> = {
   "pull-request": { what: "PR này không tự merge được.", todo: "Mở PR xem lý do, rồi sửa hoặc merge." },
   refused: { what: "Task chưa đủ điều kiện để chạy.", todo: OPEN_AND_EDIT },
@@ -70,8 +72,14 @@ function setupCardOf(task: Task, board: BoardContext): NeedsYouCard {
   return { ...firstUsable([firstTodo === null ? null : { what, todo: firstTodo }], { what, todo: OPEN_EACH_WORK }), note };
 }
 
+function isFixTaskWaiting(url: string, board: BoardContext): boolean {
+  return (board.pullRequests?.fixTasksByUrl.get(url) ?? []).some(({ stage }) => WAITING_FIX_STAGES.has(stage));
+}
+
 function pullRequestCardOf(task: Task, board: BoardContext): NeedsYouCard {
-  const standing = pullRequestsOf(task, board)[0]?.standing;
+  const pullRequest = pullRequestsOf(task, board)[0];
+  if (pullRequest && isFixTaskWaiting(pullRequest.url, board)) return { ...FIX_TASK_WAITS, note: null };
+  const standing = pullRequest?.standing;
   const [first, ...others] = mergeReasonsShownOf(standing?.reasons ?? []) ?? [];
   if (first === undefined) return summarizedCard(task, "pull-request", [standing?.action ?? null]);
   const todo = "Xem PR rồi merge.";

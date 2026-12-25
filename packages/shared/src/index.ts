@@ -105,3 +105,4 @@ export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, re
 export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
 export { skillFailuresOf, type SkillFailure } from "./skill-failures.ts";
+export { skillUpdatesOf, type SkillUpdate } from "./skill-updates.ts";

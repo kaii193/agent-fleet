@@ -32,9 +32,10 @@ const SKILL_PREFIX = "af-";
 const STAGED_NEW_DIR = "new";
 const STAGED_OLD_DIR = "old";
 
-// scripts/install.mjs once copied skills without a marker. A copy that still equals any version from
-// the repository's history was never edited, so it may be updated. scripts/e2e/skill-history-check.ts
-// prints the hash of every version and fails when one is missing here.
+// Every released version of each skill, oldest first, the current one last. Append only: a version's
+// place in its list is the revision in the marker, which tells an older app that a copy is newer.
+// scripts/install.mjs once copied skills without a marker; a copy that equals any version here was
+// never edited. scripts/e2e/skill-history-check.ts fails when a version is missing or misplaced.
 export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>> = {
   "af-brainstorm": ["40d854aa576b74ebc1f23a22eb222f9bac273d2a1876eefb4214b9bbb65a6244"],
   "af-brd-format": ["baa8fc7648ccb40b5cb0b605cddfe98bd0c39b0ae2bdeb636ef8ceec13815f8b"],
@@ -58,6 +59,7 @@ export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>>
     "a97f4f5babdacb9b71b5280f4953c99953fb5c72925ec6204e74037e0c2b0baa",
     "883a68589d2937fc09480d84ed94910f1033bae14c1592f05f84ddbfc54c930b",
     "fb596456156814ba2dc4f8b2d67b485440315a5c06757db18cc968ad6fe2e3b5",
+    "d98fe0f6fd205b5a6b4d254ddf673e5580d37e90247b4af8c2440f9149a00b91",
   ],
   "af-frontend-patterns": ["4d41870153b31ddf8dee285b7ea83eba2bc741eead969d1746dc245dce33212b"],
   "af-planning": [
@@ -80,6 +82,7 @@ export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>>
     "eee2d29f630d377ccb26f2762800931aac144dec510ce5c32715b76c12eb0506",
     "434bdfc09c1ffc880e308cdab7ea59b97bc2468325e50a82d708fcb0142b0cc9",
     "b04bed9069eaa46022292753fafbc24394d150e89d07d2140e5960bd1838d756",
+    "ee5d43324dd94be50e1cdb2471f5ba1d10a84490a367e4fd40866a3651d58bc0",
   ],
   "af-start-code-commit": [
     "e7c368145ade98c236d85b1259cde659a688259c91a16933f38a654067e837e6",
@@ -99,6 +102,13 @@ export interface SyncSkillsOptions {
   // Skills to install when they are not there; the other bundled skills are only kept up to date.
   installMissing: readonly string[];
   isDryRun?: boolean;
+  // Stands in for EARLIER_RELEASE_HASHES, so that a test can act as an app of another age.
+  releaseHashes?: Readonly<Record<string, readonly string[]>>;
+}
+
+interface SkillMarker {
+  hash: string;
+  revision: number | null;
 }
 
 type SkillAction = "none" | "mark" | "install" | "replace";
@@ -108,6 +118,7 @@ interface SkillPlan {
   hasNewVersion: boolean;
   action: SkillAction;
   bundledHash: string;
+  bundledRevision: number;
   isOriginUnknown?: true;
 }
 
@@ -136,36 +147,61 @@ export async function hashSkill(directory: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function readMarkerHash(directory: string): Promise<string | null> {
+function listedRevisionOf(hashes: readonly string[], hash: string): number | null {
+  const index = hashes.lastIndexOf(hash);
+  return index === -1 ? null : index + 1;
+}
+
+function bundledRevisionOf(hashes: readonly string[], hash: string): number {
+  return listedRevisionOf(hashes, hash) ?? hashes.length + 1;
+}
+
+function isRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+async function readMarker(directory: string): Promise<SkillMarker | null> {
   try {
     const marker: unknown = JSON.parse(await readFile(join(directory, SKILL_MARKER_FILE), "utf8"));
-    return typeof marker === "object" && marker !== null && "hash" in marker && typeof marker.hash === "string" ? marker.hash : null;
+    if (typeof marker !== "object" || marker === null || !("hash" in marker) || typeof marker.hash !== "string") return null;
+    return { hash: marker.hash, revision: "revision" in marker && isRevision(marker.revision) ? marker.revision : null };
   } catch (error) {
     if (isMissingFile(error) || error instanceof SyntaxError) return null;
     throw error;
   }
 }
 
-function writeMarker(directory: string, hash: string): Promise<void> {
-  return writeFile(join(directory, SKILL_MARKER_FILE), `${JSON.stringify({ hash })}\n`, "utf8");
+function writeMarker(directory: string, { hash, revision }: SkillMarker): Promise<void> {
+  return writeFile(join(directory, SKILL_MARKER_FILE), `${JSON.stringify({ hash, revision })}\n`, "utf8");
 }
 
-async function planSkill(source: string, target: string, name: string, isWanted: boolean): Promise<SkillPlan | null> {
+async function planSkill(source: string, target: string, hashes: readonly string[], isWanted: boolean): Promise<SkillPlan | null> {
   const bundledHash = await hashSkill(source);
+  const bundled = { bundledHash, bundledRevision: bundledRevisionOf(hashes, bundledHash) };
   const installed = await lstat(target).catch((error: unknown) => {
     if (isMissingFile(error)) return null;
     throw error;
   });
-  if (!installed) return isWanted ? { state: "installed", hasNewVersion: false, action: "install", bundledHash } : null;
-  if (!installed.isDirectory()) return { state: "edited", hasNewVersion: true, action: "none", bundledHash, isOriginUnknown: true };
+  if (!installed) return isWanted ? { state: "installed", hasNewVersion: false, action: "install", ...bundled } : null;
+  if (!installed.isDirectory()) return { state: "edited", hasNewVersion: true, action: "none", ...bundled, isOriginUnknown: true };
 
   const installedHash = await hashSkill(target);
-  const markerHash = await readMarkerHash(target);
-  if (installedHash === bundledHash) return { state: "current", hasNewVersion: false, action: markerHash === bundledHash ? "none" : "mark", bundledHash };
-  const isUntouched = installedHash === markerHash || EARLIER_RELEASE_HASHES[name]?.includes(installedHash) === true;
-  if (isUntouched) return { state: "updated", hasNewVersion: false, action: "replace", bundledHash };
-  if (markerHash === null) return { state: "edited", hasNewVersion: true, action: "none", bundledHash, isOriginUnknown: true };
-  return { state: "edited", hasNewVersion: markerHash !== bundledHash, action: "none", bundledHash };
+  const marker = await readMarker(target);
+  if (installedHash === bundledHash) {
+    const isMarked = marker?.hash === bundledHash && marker.revision !== null && marker.revision >= bundled.bundledRevision;
+    return { state: "current", hasNewVersion: false, action: isMarked ? "none" : "mark", ...bundled };
+  }
+
+  const isUntouched = installedHash === marker?.hash || hashes.includes(installedHash);
+  const originHash = isUntouched ? installedHash : marker?.hash;
+  if (originHash === undefined) return { state: "edited", hasNewVersion: true, action: "none", ...bundled, isOriginUnknown: true };
+
+  const markedRevision = marker?.hash === originHash ? marker.revision : null;
+  const originRevision = markedRevision ?? listedRevisionOf(hashes, originHash);
+  const isNewerThanBundle = originRevision !== null && originRevision > bundled.bundledRevision;
+  if (!isUntouched) return { state: "edited", hasNewVersion: originHash !== bundledHash && !isNewerThanBundle, action: "none", ...bundled };
+  if (isNewerThanBundle) return { state: "current", hasNewVersion: false, action: "none", ...bundled };
+  return { state: "updated", hasNewVersion: false, action: "replace", ...bundled };
 }
 
 async function putInPlace(source: string, targetDir: string, name: string, plan: SkillPlan): Promise<void> {
@@ -176,7 +212,7 @@ async function putInPlace(source: string, targetDir: string, name: string, plan:
   await mkdir(join(staging, STAGED_NEW_DIR), { recursive: true });
   await mkdir(join(staging, STAGED_OLD_DIR), { recursive: true });
   await cp(source, stagedNew, { recursive: true });
-  await writeMarker(stagedNew, plan.bundledHash);
+  await writeMarker(stagedNew, { hash: plan.bundledHash, revision: plan.bundledRevision });
   if (plan.action === "replace") await rename(target, stagedOld);
   try {
     await rename(stagedNew, target);
@@ -211,9 +247,10 @@ async function syncSkill(name: string, options: SyncSkillsOptions): Promise<Skil
   const source = join(options.sourceDir, name);
   const target = join(options.targetDir, name);
   try {
-    const plan = await planSkill(source, target, name, options.installMissing.includes(name));
+    const hashes = (options.releaseHashes ?? EARLIER_RELEASE_HASHES)[name] ?? [];
+    const plan = await planSkill(source, target, hashes, options.installMissing.includes(name));
     if (!plan) return null;
-    if (!options.isDryRun && plan.action === "mark") await writeMarker(target, plan.bundledHash);
+    if (!options.isDryRun && plan.action === "mark") await writeMarker(target, { hash: plan.bundledHash, revision: plan.bundledRevision });
     if (!options.isDryRun && (plan.action === "install" || plan.action === "replace")) await putInPlace(source, options.targetDir, name, plan);
     return { name, state: plan.state, hasNewVersion: plan.hasNewVersion, detail: null, ...(plan.isOriginUnknown && { isOriginUnknown: true }) };
   } catch (error) {

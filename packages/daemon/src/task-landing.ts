@@ -1,9 +1,12 @@
 import { execFile } from "node:child_process";
-import type { PullRequestChecks } from "@agent-fleet/shared";
+import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { openSetupTodos, type LandingPullRequest, type PullRequestChecks } from "@agent-fleet/shared";
 import { z } from "zod";
 import { GitCommandError, runGit } from "./git.ts";
-import { summarizeChecks } from "./task-sweep.ts";
+import { failingCheckNamesOf, summarizeChecks } from "./task-sweep.ts";
 import { headerOnly } from "./commit-message.ts";
+import { openBoxesOf } from "./person-todo-body.ts";
 
 export class LandingError extends Error {
   override name = "LandingError";
@@ -30,6 +33,20 @@ export interface PullRequestDetails {
   checks: PullRequestChecks;
 }
 
+export type PullRequestFacts = Omit<LandingPullRequest, "checkedAt">;
+
+export interface BaseMove {
+  commit: string;
+  previousBranch: string | null;
+  previousHead: string | null;
+  message: string;
+}
+
+export interface BaseMoveResult {
+  conflicted: string[];
+  previous: string | null;
+}
+
 export interface LandingGit {
   fetchTarget(repoPath: string, targetBranch: string): Promise<string>;
   commitAll(worktreePath: string, message: string, baseCommit: string): Promise<boolean>;
@@ -41,9 +58,15 @@ export interface LandingGit {
   pullRequestDetails(repoPath: string, prUrl: string): Promise<PullRequestDetails>;
   // The commit at the head of the pull request's branch, to tell whether a person added commits.
   pullRequestHead?(repoPath: string, prUrl: string): Promise<string | null>;
+  pullRequestBase?(repoPath: string, prUrl: string): Promise<string | null>;
+  pullRequestFacts?(repoPath: string, prUrl: string): Promise<PullRequestFacts>;
   ensureRemoteBranch(repoPath: string, branch: string, fromBranch: string): Promise<void>;
   mergeIntoBranch(worktreePath: string, branch: string, message: string): Promise<void>;
   mergeForResolution(worktreePath: string, branch: string, message: string): Promise<string[]>;
+  mergeOntoNewBase(worktreePath: string, move: BaseMove): Promise<BaseMoveResult>;
+  abortMerge(worktreePath: string): Promise<void>;
+  setPullRequestBase(repoPath: string, prUrl: string, base: string): Promise<void>;
+  mergeCommitOf(repoPath: string, prUrl: string): Promise<string | null>;
 }
 
 const GH_TIMEOUT_MS = 120_000;
@@ -52,6 +75,13 @@ const pullRequestDetailsSchema = z.object({
   createdAt: z.string(),
   statusCheckRollup: z.array(z.object({ status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).loose()).nullish(),
 });
+const pullRequestFactsSchema = z.object({
+  body: z.string().nullish(),
+  isDraft: z.boolean(),
+  mergeable: z.string().nullish(),
+  statusCheckRollup: z.array(z.object({ name: z.string().nullish(), context: z.string().nullish(), status: z.string().nullish(), conclusion: z.string().nullish(), state: z.string().nullish() }).loose()).nullish(),
+});
+const mergeCommitSchema = z.object({ mergeCommit: z.object({ oid: z.string() }).nullish() });
 const MERGE_PUSH_ATTEMPTS = 3;
 const COMMIT_TYPES = new Set(["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore"]);
 
@@ -61,18 +91,34 @@ function ghCommand(): { file: string; prefix: string[] } {
   return { file: configured ?? "gh", prefix: [] };
 }
 
-async function isMerging(worktreePath: string): Promise<boolean> {
+export async function isMerging(worktreePath: string): Promise<boolean> {
   return runGit(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktreePath).then(
     (output) => output.trim().length > 0,
     () => false,
   );
 }
 
-async function isAncestor(worktreePath: string, ancestor: string, descendant: string): Promise<boolean> {
+export async function isAncestor(worktreePath: string, ancestor: string, descendant: string): Promise<boolean> {
   return runGit(["merge-base", "--is-ancestor", ancestor, descendant], worktreePath).then(
     () => true,
     () => false,
   );
+}
+
+async function commonCommit(worktreePath: string, branch: string): Promise<string | null> {
+  return runGit(["merge-base", "HEAD", `origin/${branch}`], worktreePath).then(
+    (output) => output.trim() || null,
+    () => null,
+  );
+}
+
+async function conflictedFilesIn(worktreePath: string): Promise<string[]> {
+  return (await runGit(["-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=U"], worktreePath)).trim().split("\n").filter(Boolean);
+}
+
+async function recordMergedCommit(worktreePath: string, commit: string): Promise<void> {
+  const mergeHead = (await runGit(["rev-parse", "--git-path", "MERGE_HEAD"], worktreePath)).trim();
+  await writeFile(resolve(worktreePath, mergeHead), `${commit}\n`, "utf8");
 }
 
 function runGh(args: readonly string[], cwd: string): Promise<string> {
@@ -163,10 +209,23 @@ export const systemLandingGit: LandingGit = {
     if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
     return { createdAt: parsed.data.createdAt, checks: summarizeChecks(parsed.data.statusCheckRollup ?? []) };
   },
+  async pullRequestFacts(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "body,isDraft,mergeable,statusCheckRollup"], repoPath);
+    const parsed = pullRequestFactsSchema.safeParse(JSON.parse(output));
+    if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
+    const { body, isDraft, mergeable, statusCheckRollup } = parsed.data;
+    const rollup = statusCheckRollup ?? [];
+    return { setupTodos: openSetupTodos(openBoxesOf(body ?? ""), []), isDraft, mergeable: mergeable === "MERGEABLE" || mergeable === "CONFLICTING" ? mergeable : "UNKNOWN", checks: summarizeChecks(rollup), failingChecks: failingCheckNamesOf(rollup) };
+  },
   async pullRequestHead(repoPath, prUrl) {
     const output = await runGh(["pr", "view", prUrl, "--json", "headRefOid"], repoPath);
     const parsed = z.object({ headRefOid: z.string() }).safeParse(JSON.parse(output));
     return parsed.success ? parsed.data.headRefOid : null;
+  },
+  async pullRequestBase(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "baseRefName"], repoPath);
+    const parsed = z.object({ baseRefName: z.string() }).safeParse(JSON.parse(output));
+    return parsed.success ? parsed.data.baseRefName : null;
   },
   async ensureRemoteBranch(repoPath, branch, fromBranch) {
     const existing = await wrapGit(`git ls-remote ${branch}`, () => runGit(["ls-remote", "--heads", "origin", branch], repoPath));
@@ -199,6 +258,40 @@ export const systemLandingGit: LandingGit = {
       await runGit(["add", "--", ...conflicted], worktreePath);
       return conflicted;
     }
+  },
+  async mergeOntoNewBase(worktreePath, { commit, previousBranch, previousHead, message }) {
+    if (await isMerging(worktreePath)) return { conflicted: [], previous: null };
+    if (await isAncestor(worktreePath, commit, "HEAD")) return { conflicted: [], previous: null };
+    const previous = (previousBranch ? await commonCommit(worktreePath, previousBranch) : null) ?? previousHead;
+    if (!previous) throw new LandingError("Cannot move the work onto its new base: the commit it was built on is unknown");
+    const bridge = (await wrapGit("git commit-tree", () => runGit(["commit-tree", `${commit}^{tree}`, "-p", previous, "-m", headerOnly(message)], worktreePath))).trim();
+    try {
+      await runGit(["merge", "--no-commit", "--no-ff", bridge], worktreePath);
+    } catch (error) {
+      if (!(error instanceof GitCommandError)) throw error;
+      const conflicted = await conflictedFilesIn(worktreePath);
+      if (conflicted.length === 0) throw new LandingError(`Moving the work onto its new base failed: ${error.message.slice(0, 300)}`);
+      await recordMergedCommit(worktreePath, commit);
+      await runGit(["add", "--", ...conflicted], worktreePath);
+      return { conflicted, previous };
+    }
+    await recordMergedCommit(worktreePath, commit);
+    await wrapGit("git commit", () => runGit(["commit", "-q", "--allow-empty", "-m", headerOnly(message)], worktreePath));
+    return { conflicted: [], previous };
+  },
+  async abortMerge(worktreePath) {
+    if (await isMerging(worktreePath)) await wrapGit("git merge --abort", () => runGit(["merge", "--abort"], worktreePath));
+  },
+  async setPullRequestBase(repoPath, prUrl, base) {
+    const number = /\/(\d+)\/?$/.exec(prUrl)?.[1];
+    if (!number) throw new LandingError(`${prUrl} is not a pull request link`);
+    await runGh(["api", "-X", "PATCH", `repos/{owner}/{repo}/pulls/${number}`, "-f", `base=${base}`], repoPath);
+  },
+  async mergeCommitOf(repoPath, prUrl) {
+    const output = await runGh(["pr", "view", prUrl, "--json", "mergeCommit"], repoPath);
+    const parsed = mergeCommitSchema.safeParse(JSON.parse(output));
+    if (!parsed.success) throw new LandingError(`Unexpected gh pr view output for ${prUrl}: ${output.slice(0, 200)}`);
+    return parsed.data.mergeCommit?.oid ?? null;
   },
   async mergeIntoBranch(worktreePath, branch, message) {
     const workCommit = (await wrapGit("git rev-parse", () => runGit(["rev-parse", "HEAD"], worktreePath))).trim();

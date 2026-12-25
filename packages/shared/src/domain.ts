@@ -16,7 +16,8 @@ export type TaskStage =
   | "landing"
   | "done"
   | "failed"
-  | "rejected";
+  | "rejected"
+  | "not-needed";
 
 export type TaskPriority = "P0" | "P1" | "P2" | "P3";
 
@@ -76,6 +77,29 @@ export interface IssueSource {
   importedCount: number;
 }
 
+export type TaskClosureReference = { kind: "commit"; commit: string } | { kind: "pull-request"; url: string };
+
+export interface TaskClosure {
+  kind: "pull-request-merged" | "pull-request-closed" | "done-elsewhere";
+  closedBy: "agent-fleet" | "app-user" | "mcp-user";
+  reference: TaskClosureReference;
+  at: string;
+}
+
+export interface TaskStack {
+  taskId: string;
+  prUrl: string;
+  branch: string;
+  head: string | null;
+  closedAt: string | null;
+}
+
+export interface TaskDependencyWait {
+  finish: string[];
+  merge: string[];
+  reason: string | null;
+}
+
 export interface Task {
   id: string;
   homeProjectId: string;
@@ -91,15 +115,20 @@ export interface Task {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  waitForMerge: boolean;
+  stack: TaskStack | null;
+  dependencyWait: TaskDependencyWait | null;
   parentId: string | null;
   integrationBranch: string | null;
   diagnosisCount: number;
   diagnosisNote: string | null;
   failureSummary: string | null;
+  descriptionSummary: string | null;
   reviewSummary: string | null;
   passedSteps: string[];
   archivedAt: string | null;
-  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
+  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null; previousHead?: string | null } | null;
+  closure?: TaskClosure | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;
   recovery: TaskRecovery | null;
@@ -147,6 +176,9 @@ export interface Task {
   isCodeUnreviewed?: boolean | undefined;
   // A problem with the task itself found only after it was handed over: intake should have caught it.
   specEscape?: { at: string; reason: string } | null | undefined;
+  rescueAttempts?: TaskRescueAttempt[] | undefined;
+  rescueFailures?: number | undefined;
+  rescueGaveUp?: TaskRescueGiveUp | null | undefined;
   isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
@@ -376,6 +408,24 @@ export const DEFAULT_ANTI_STUCK: AntiStuckSettings = {
   codeReviewModel: null,
 };
 
+export type RescueGiveUpCode = "out-of-rescues" | "left" | "worker-error";
+
+export interface TaskRescueAttempt {
+  at: string;
+  verdict: "rewrite-proof" | "fix-command" | "decide" | "retry" | "person-part";
+  stoppedBecause: string;
+  reason: string;
+}
+
+export interface TaskRescueGiveUp {
+  code: RescueGiveUpCode;
+  rootCause: string;
+  why: string;
+  needed: string;
+  rescues: number;
+  at: string;
+}
+
 export interface TaskDecision {
   by: "person" | "rescue-worker" | "evaluator" | "planner";
   note: string;
@@ -395,6 +445,24 @@ export interface TaskLanding {
   // The last commit Agent Fleet pushed, and, once merged, whether a person added commits first.
   agentHead?: string | null | undefined;
   changedByPerson?: boolean | null | undefined;
+  pullRequest?: LandingPullRequest | null | undefined;
+}
+
+export interface LandingPullRequest {
+  setupTodos: string[];
+  isDraft: boolean;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  checks: PullRequestChecks;
+  failingChecks: string[];
+  checkedAt: string;
+}
+
+export interface SetupConfirmation {
+  url: string;
+  projectId: string;
+  items: string[];
+  confirmedBy: string;
+  confirmedAt: string;
 }
 
 // How Agent Fleet checked one criterion the verifier passed: it ran the verifier's command again
@@ -460,6 +528,7 @@ export interface PullRequestReview {
   protectedPaths: string[];
   manualChecks: string[];
   manualChecksDone: string[];
+  afterMergeTodos?: string[];
   reviewedSha: string | null;
   reviewRunId: string | null;
   reviewVerdict: ReviewVerdict | null;
@@ -473,6 +542,7 @@ export interface PullRequestReview {
   fixTaskIds?: string[];
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
+  fixError?: string | null;
   statusComment?: string | null;
 }
 

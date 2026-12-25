@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskDecision, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, criteriaOf, criterionProofsOf, localImagesOf, PERSON_TODO_HEADING, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages } from "@agent-fleet/shared";
+import { isDeepStrictEqual } from "node:util";
+import type { LandingPullRequest, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -15,12 +16,17 @@ import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
-import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestState } from "./task-landing.ts";
-import type { FailureToSummarize } from "./plain-summary.ts";
+import { dependencyGateOf, WAITING_STAGES, type DependencyContext } from "./dependency-gate.ts";
+import { noteForOpenSetup, personWaitingNote } from "./landing-note.ts";
+import { closedBaseReason, doneInAnotherRepositoryReason, pullRequestInAnotherRepository, workNotOnTargetReason, type ClosedStanding, type MissingWork, type StackStanding } from "./stack-keeper.ts";
+import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
+import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
+import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
 import { BLOCKING_RULES } from "./review-rules.ts";
+import { NEEDED_PATTERN, SUMMARY_PATTERN } from "./stop-cause.ts";
 
 // A task's work is proven when the verifier, an agent that knows nothing of the developer's run,
 // reproduced every completion criterion itself and showed it met with its own evidence (a
@@ -44,6 +50,39 @@ export function isProven(task: Task): boolean {
   // nothing in the change needs a person's eye; anything less waits for a person to merge.
   const isRerunEverywhere = (task.proofChecks ?? []).every((check) => check.strength === "rerun");
   return criteria.length > 0 && task.reviewVerdict === "clear" && isRerunEverywhere && manualCriteriaOf(task).length === 0 && !task.isCodeUnreviewed && (task.suspectChanges ?? []).length === 0;
+}
+
+export function mayMergeByItself(task: Task): boolean {
+  return task.risk !== "high" && isProven(task);
+}
+
+function withSetupTodos(landing: TaskLanding, setupTodos: string[]): TaskLanding {
+  if (!landing.pullRequest) return landing;
+  const note = noteForOpenSetup(landing.note, setupTodos.length);
+  const isUpToDate = note === landing.note && isDeepStrictEqual(landing.pullRequest.setupTodos, setupTodos);
+  return isUpToDate ? landing : { ...landing, note, pullRequest: { ...landing.pullRequest, setupTodos } };
+}
+
+function isSameReference(saved: TaskClosureReference, given: TaskClosureReference): boolean {
+  if (saved.kind === "commit") return given.kind === "commit" && saved.commit.startsWith(given.commit);
+  return given.kind === "pull-request" && saved.url.toLowerCase() === given.url.toLowerCase();
+}
+
+function correctsDoneElsewhere(task: Task, reference: TaskClosureReference): boolean {
+  return isDoneElsewhere(task) && Boolean(task.closure && !isSameReference(task.closure.reference, reference));
+}
+
+export function landingTitleOf(task: Task): string {
+  return task.commitTitle ?? fallbackCommitTitle(task.title);
+}
+
+function describeEarlierWork(task: Task, earlierTitle: string | undefined): string {
+  if (!task.stack) return "";
+  return `This task builds on work that is not merged yet: ${earlierTitle ? `task "${earlierTitle}", ` : ""}pull request ${task.stack.prUrl}, branch \`${task.stack.branch}\`. The worktree starts from that branch, so its code is already there: use it, do not write it again, undo it or list it as your change. This task's pull request goes on top of that one and merges after it.`;
+}
+
+function closedWithoutMergeReason(url: string | null): string {
+  return `The pull request ${url} was closed without merging`;
 }
 
 export class TaskError extends Error {
@@ -84,6 +123,7 @@ export interface LandingRequest {
   bodyFile: string;
   isAutoMergeAllowed: boolean;
   isDraft?: boolean;
+  openSetupCount?: number;
 }
 
 export interface LandingOutcome {
@@ -108,6 +148,7 @@ export interface TaskDraft {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  waitForMerge?: boolean | undefined;
   targetBranch: string | null;
   parentId: string | null;
   integrationBranch: string | null;
@@ -117,7 +158,7 @@ export interface NewTask extends TaskDraft {
   homeProjectId: string;
   source: TaskSource | null;
   hold: boolean;
-  fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null } | null;
+  fixesPullRequest?: Task["fixesPullRequest"];
   checked?: Task["preChecked"];
 }
 
@@ -136,6 +177,7 @@ export interface TaskHost {
   landRun(runId: string, request: LandingRequest): Promise<LandingOutcome>;
   pullRequestState(projectId: string, prUrl: string): Promise<PullRequestState>;
   pullRequestHead(projectId: string, prUrl: string): Promise<string | null>;
+  pullRequestFacts?(projectId: string, prUrl: string): Promise<PullRequestFacts | null>;
   devAgentFor(projectId: string): AgentProfile | undefined;
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
@@ -154,10 +196,14 @@ export interface TaskHost {
   gatesOf(projectId: string): string[];
   testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
+  dependencyContext(): DependencyContext;
+  updateStack(taskId: string, commitTitle: string): Promise<ClosedStanding | null>;
+  stackStandingOf(task: Task): Promise<StackStanding>;
   persist(): Promise<void>;
   notifyTask(task: Task): void;
   reportError(message: string, error: unknown): void;
   summarizePlainly(failure: FailureToSummarize): Promise<string | null>;
+  summarizeDescription(task: DescriptionToSummarize): Promise<string | null>;
   antiStuckOf(projectId: string): AntiStuckSettings;
   checkEnvironment(projectId: string): Promise<EnvironmentCheck>;
   snapshotRun(runId: string, ref: string, message: string): Promise<string | null>;
@@ -223,6 +269,9 @@ const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
 const PROOF_FILE = "proof.md";
 const PR_BODY_FILE = "pr-body.md";
+const PULL_REQUEST_FACTS_MAX_AGE_MS = 5 * 60_000;
+const PERSON_TODO_LABELS_INSTRUCTION = "Every line of that section starts with one label: `[before-merge]` for a setup that must exist before the change is merged (the pull request waits until a person confirms it), for example `- [before-merge] Thêm khoá MAP_API_KEY vào .env của server staging`; `[after-merge]` for something that can only be done once it is merged or deployed (it never holds the merge), for example `- [after-merge] Đăng nhập trên môi trường thật và mở trang Báo cáo`; `[note]` for something the person only needs to know, for example `- [note] Trang cũ vẫn mở được bằng link cũ`.";
+const SUMMARY_TODO_PREFIXES: Record<PersonTodoKind, string> = { "before-merge": "[ ] ", "after-merge": "Sau khi merge: ", note: "Ghi chú: " };
 const SUB_TASK_WORKFLOW_RISK: TaskRisk = "medium";
 const BRANCH_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const PARENT_OPEN_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "checking"]);
@@ -247,8 +296,6 @@ const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting
 const ROUNDS_GUIDE = `Read it first: what earlier rounds changed and how Agent Fleet checked them, which criteria are already met (do not break them), what was ruled out, and the hand-over notes of earlier developers. Do not repeat an approach it lists as ruled out.`;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|permission|spec)\b/im;
-const NEEDED_PATTERN = /^\s*\**Needed:\**\s*(.+)$/im;
-const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
 const STEP_LABELS: Record<StepRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
 const FIXABLE_DIAGNOSES: ReadonlySet<FailureKind> = new Set(["code", "conflict"]);
 const PERSON_ONLY_KINDS: ReadonlySet<FailureKind> = new Set(["permission", "spec"]);
@@ -319,6 +366,8 @@ const FRESH_PROGRESS = {
   reviewSummary: null,
   passedSteps: [],
   archivedAt: null,
+  stack: null,
+  dependencyWait: null,
 } satisfies Partial<Task>;
 // What a task carries across every retry, diagnosis, rescue and start: none of these layers may
 // reset it (docs/design/phase-3-finish-or-stop.md, 5.1).
@@ -335,8 +384,25 @@ const ANTI_STUCK_START = {
   todayCheck: null,
   pendingSnapshots: {},
   installedWorktrees: [],
+  rescueAttempts: [],
+  rescueFailures: 0,
+  rescueGaveUp: null,
 } satisfies Partial<Task>;
+const MAX_RESCUE_ATTEMPTS_KEPT = 20;
+const NO_RESCUE_GIVE_UP = { rescueGaveUp: null, rescueFailures: 0 } satisfies Partial<Task>;
 const DEFAULT_RISK: TaskRisk = "medium";
+const ENDED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "rejected", "not-needed"]);
+const SETTLED_PROGRESS = {
+  failureKind: null,
+  isRetryable: false,
+  recovery: null,
+  needsPerson: null,
+  stopKind: null,
+  nextAttemptAt: null,
+  checkRunId: null,
+  isChecking: false,
+  isStoppedByPerson: false,
+} satisfies Partial<Task>;
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "failed"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
@@ -392,6 +458,10 @@ function describeAgent(agent: AgentProfile, sharedSkills: readonly string[]): st
 }
 
 const DECIDED_BY: Record<TaskDecision["by"], string> = { person: "the task's owner", "rescue-worker": "the Task Rescue Worker", evaluator: "the reviewer", planner: "the planner" };
+
+export function canGiveUpRescueOf(task: Task): boolean {
+  return task.stage === "failed" && !task.isStoppedByPerson && !task.isRetryable;
+}
 
 export function manualChecksOf(...texts: string[]): string[] {
   const lines: string[] = [];
@@ -474,11 +544,12 @@ export function planCriteriaOf(plan: string): string[] {
 }
 
 export function personTodosOf(text: string): string[] {
-  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
+  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(personTodoText(item).replace(/^\**/, "")));
 }
 
-function withTodos(existing: readonly string[], added: readonly string[]): string[] {
-  return [...new Set([...existing, ...added.map((item) => item.trim()).filter(Boolean)])];
+function todoSection(heading: string, intro: string, items: readonly string[], marker = ""): string {
+  if (items.length === 0) return "";
+  return `${heading}\n\n${intro}\n\n${items.map((item) => `- ${marker}${item}`).join("\n")}\n\n`;
 }
 
 export function readReviewVerdict(review: string): ReviewVerdict | null {
@@ -492,6 +563,9 @@ export class TaskCoordinator {
   private readonly tasks: Map<string, Task>;
   private readonly summarizing = new Set<string>();
   private readonly summarizedReasons = new Map<string, string>();
+  private readonly describing = new Set<string>();
+  private readonly triedDescriptions = new Map<string, string>();
+  private isFillingDescriptions = false;
   private readonly spentRuns = new Set<string>();
   private readonly probing = new Set<string>();
 
@@ -548,6 +622,8 @@ export class TaskCoordinator {
       stage: "on-hold",
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,
+      closure: null,
+      descriptionSummary: null,
       preChecked: checked ?? null,
       retryCount: 0,
       isHeld: false,
@@ -605,7 +681,7 @@ export class TaskCoordinator {
     const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
     const isWaitingForInput = task.stage === "needs-input";
     const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
-    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, ...(isWaitingForInput ? { readinessNote: null } : {}) });
+    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, ...NO_RESCUE_GIVE_UP, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
     // The author fixed a task stopped at intake: it goes through intake again on its own.
@@ -620,6 +696,7 @@ export class TaskCoordinator {
     if (this.listTasks().some((candidate) => candidate.parentId === taskId)) throw new TaskError(`Task ${taskId} still has sub-tasks; delete or move them first`);
     this.linkToParent(taskId, task.parentId, null);
     this.tasks.delete(taskId);
+    this.triedDescriptions.delete(taskId);
   }
 
   private assertValidParent(parentId: string | null, homeProjectId: string, taskId: string | null): void {
@@ -648,7 +725,9 @@ export class TaskCoordinator {
     const members = [...group].map((taskId) => this.requireRestartable(taskId));
     const missing = members.flatMap((task) => task.dependsOn.filter((dependencyId) => !group.has(dependencyId) && this.tasks.get(dependencyId)?.stage === "on-hold"));
     if (missing.length > 0) throw new TaskError(`Start these together, because the tasks depend on them: ${this.titlesOf(missing)}`);
+    const returned = await this.returnFromClosedBases(members);
     for (const task of members) {
+      if (returned.has(task.id)) continue;
       // A task stopped at intake goes through intake again, so the gate sees what the person fixed.
       const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
       this.continueAfterEarlyStop(task.id);
@@ -668,6 +747,102 @@ export class TaskCoordinator {
     }
     await this.host.persist();
     return members.map((task) => this.requireTask(task.id));
+  }
+
+  private async returnFromClosedBases(members: readonly Task[]): Promise<Set<string>> {
+    const stopped = members.filter((task) => task.stack?.closedAt);
+    const landingsById = new Map<string, TaskLanding[]>();
+    for (const task of stopped) landingsById.set(task.id, await this.landingsWithBaseBack(task));
+    const returned = new Set<string>();
+    for (const [taskId, landings] of landingsById) {
+      const { stack, stepIndex, steps } = this.requireTask(taskId);
+      if (stack) this.update(taskId, { stack: { ...stack, closedAt: null }, landings });
+      const isOnlyWaitingToMerge = stepIndex >= steps.length && landings.some((landing) => landing.state === "open");
+      if (!isOnlyWaitingToMerge) continue;
+      this.update(taskId, { ...SETTLED_PROGRESS, stage: "done", failureReason: null, failureSummary: null, isHeld: false });
+      returned.add(taskId);
+    }
+    return returned;
+  }
+
+  private async landingsWithBaseBack(task: Task): Promise<TaskLanding[]> {
+    const standing = await this.host.stackStandingOf(task);
+    if (standing.kind === "closed") {
+      const reason = this.closedBaseReasonOf(task, standing.missingWork);
+      this.update(task.id, { needsPerson: reason, failureReason: reason, failureSummary: reason });
+      await this.host.persist();
+      throw new TaskError(reason);
+    }
+    return Promise.all(
+      task.landings.map(async (landing) => {
+        if (landing.state !== "closed" || !landing.prUrl) return landing;
+        const state = await this.host.pullRequestState(landing.projectId, landing.prUrl);
+        if (state === "CLOSED") throw new TaskError(`Pull request ${landing.prUrl} của task này vẫn đang đóng. Mở lại nó trên GitHub rồi bấm Resume, hoặc bỏ task này.`);
+        return { ...landing, state: state === "MERGED" ? ("merged" as const) : ("open" as const), settledAt: null };
+      }),
+    );
+  }
+
+  private closedBaseReasonOf(task: Task, missingWork: MissingWork | null): string {
+    const ownUrlIn = (state: TaskLanding["state"]) => task.landings.find((landing) => landing.state === state && landing.prUrl !== null)?.prUrl ?? null;
+    const closedUrl = task.stack?.prUrl ?? "";
+    const earlier = this.tasks.get(task.stack?.taskId ?? "");
+    const doneUrl = task.stack ? pullRequestInAnotherRepository(earlier, task.stack) : null;
+    if (earlier && doneUrl && !missingWork?.isEarlierMerged) return doneInAnotherRepositoryReason({ closedUrl, earlierTitle: earlier.title, doneUrl, ownOpenUrl: ownUrlIn("open"), ownClosedUrl: ownUrlIn("closed") });
+    if (earlier?.closure && missingWork) return workNotOnTargetReason({ earlierUrl: closedUrl, earlierTitle: earlier.title, reference: earlier.closure.reference, missingWork, ownClosedUrl: ownUrlIn("closed") });
+    return closedBaseReason(closedUrl, earlier?.title ?? null, ownUrlIn("closed"));
+  }
+
+  async stopForClosedBase(taskId: string, missingWork: MissingWork | null): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (!task.stack) return;
+    const reason = this.closedBaseReasonOf(task, missingWork);
+    this.update(taskId, {
+      stage: "failed",
+      stack: { ...task.stack, closedAt: this.host.now().toISOString() },
+      needsPerson: reason,
+      failureReason: reason,
+      failureSummary: reason,
+      isStoppedByPerson: true,
+      isRetryable: false,
+      nextAttemptAt: null,
+      recovery: null,
+      failureKind: null,
+      isChecking: false,
+    });
+    await this.host.persist();
+  }
+
+  async setStack(taskId: string, stack: TaskStack | null): Promise<void> {
+    this.update(taskId, { stack });
+    await this.host.persist();
+  }
+
+  async recordMove(taskId: string, { stack, url, pushedHead }: { stack: TaskStack | null; url: string; pushedHead: string | null }): Promise<void> {
+    const at = this.host.now().toISOString();
+    const landings = this.requireTask(taskId).landings.map((landing): TaskLanding => {
+      if (landing.prUrl !== url) return landing;
+      const pullRequest: LandingPullRequest | null = landing.pullRequest ? { ...landing.pullRequest, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
+      return { ...landing, agentHead: pushedHead ?? landing.agentHead, note: stack ? `Waits for ${stack.prUrl} to merge first` : personWaitingNote(pullRequest?.setupTodos.length ?? 0), pullRequest };
+    });
+    this.update(taskId, { stack, landings });
+    await this.host.persist();
+  }
+
+  async recordAutoMerge(taskId: string, url: string): Promise<void> {
+    const landings = this.requireTask(taskId).landings.map((landing) => (landing.prUrl === url ? { ...landing, autoMerge: true, note: "Merges by itself once CI passes" } : landing));
+    this.update(taskId, { landings });
+    await this.host.persist();
+  }
+
+  async recordDependencyWaits(): Promise<void> {
+    const context = this.host.dependencyContext();
+    const changed = this.listTasks().flatMap((task) => {
+      const dependencyWait = WAITING_STAGES.has(task.stage) ? dependencyGateOf(task, this.tasks, context).wait : null;
+      return JSON.stringify(dependencyWait) === JSON.stringify(task.dependencyWait) ? [] : [{ ...task, dependencyWait }];
+    });
+    for (const task of changed) this.saveWithoutActivity(task);
+    if (changed.length > 0) await this.host.persist();
   }
 
   async holdTogether(taskIds: readonly string[]): Promise<Task[]> {
@@ -727,6 +902,63 @@ export class TaskCoordinator {
     }
   }
 
+  async fillDescriptionSummaries(): Promise<void> {
+    if (this.isFillingDescriptions) return;
+    this.isFillingDescriptions = true;
+    try {
+      for (let task = this.nextTaskToDescribe(); task; task = this.nextTaskToDescribe()) await this.summarizeDescriptionOf(task.id);
+    } finally {
+      this.isFillingDescriptions = false;
+    }
+  }
+
+  private nextTaskToDescribe(): Task | undefined {
+    return this.listTasks().find((task) => !ENDED_STAGES.has(task.stage) && this.lacksSummary(task) && this.triedDescriptions.get(task.id) !== task.description);
+  }
+
+  private lacksSummary(task: Task): boolean {
+    return !task.descriptionSummary && !this.describing.has(task.id) && task.description.trim() !== "" && writtenSummaryOf(task.description) === null;
+  }
+
+  async summarizeDescriptionOf(taskId: string): Promise<void> {
+    const task = this.tasks.get(taskId);
+    if (!task || !this.lacksSummary(task)) return;
+    const { title, description } = task;
+    this.describing.add(taskId);
+    this.triedDescriptions.set(taskId, description);
+    try {
+      const summary = await this.host.summarizeDescription({ title, description });
+      const current = this.tasks.get(taskId);
+      if (!summary || current?.description !== description) return;
+      this.saveWithoutActivity({ ...current, descriptionSummary: summary });
+      await this.host.persist();
+    } catch (error) {
+      this.host.reportError(`Could not summarize what task ${taskId} does`, error);
+    } finally {
+      this.describing.delete(taskId);
+    }
+  }
+
+  async noteRescue(taskId: string, { attempt, failures }: { attempt?: TaskRescueAttempt; failures: number }): Promise<void> {
+    const task = this.requireTask(taskId);
+    const rescueAttempts = [...(task.rescueAttempts ?? []), ...(attempt ? [attempt] : [])].slice(-MAX_RESCUE_ATTEMPTS_KEPT);
+    this.saveWithoutActivity({ ...task, rescueAttempts, rescueFailures: failures });
+    await this.host.persist();
+  }
+
+  async giveUpRescue(taskId: string, mark: TaskRescueGiveUp): Promise<boolean> {
+    const task = this.tasks.get(taskId);
+    if (!task || !canGiveUpRescueOf(task)) return false;
+    this.saveWithoutActivity({ ...task, rescueGaveUp: mark });
+    await this.host.persist();
+    return true;
+  }
+
+  private saveWithoutActivity(task: Task): void {
+    this.tasks.set(task.id, task);
+    this.host.notifyTask(task);
+  }
+
   async archive(taskIds: readonly string[]): Promise<Task[]> {
     for (const taskId of taskIds) this.requireStage(taskId, "done");
     const archivedAt = this.host.now().toISOString();
@@ -745,6 +977,11 @@ export class TaskCoordinator {
   async passStoppedTask(taskId: string): Promise<Task> {
     const task = this.requireStage(taskId, "failed");
     if (task.steps.length === 0) throw new TaskError(`Task ${taskId} stopped before its workflow began, so there is nothing to pass; start it again instead`);
+    const returned = await this.returnFromClosedBases([task]);
+    if (returned.has(taskId)) {
+      await this.host.persist();
+      return this.requireTask(taskId);
+    }
     const step = task.steps[task.stepIndex];
     const where = step ? `at the ${STEP_LABELS[step.role]} step, skipping the steps after it,` : "while opening the pull request";
     await this.landAsItIs(taskId, `Passed by a person ${where} after it stopped with: ${task.failureSummary ?? task.failureReason ?? "no reason recorded"}`, null);
@@ -757,7 +994,7 @@ export class TaskCoordinator {
     const task = this.requireStage(taskId, "failed");
     if (task.steps.length === 0 || task.devRunIds.length === 0) return false;
     const stopped = task.failureSummary ?? task.failureReason ?? "no reason recorded";
-    await this.landAsItIs(taskId, `Task Rescue Worker opened it unfinished: ${reason} Last stop: ${stopped}`, `Task chưa xong hẳn: ${reason} Xem phần Tiêu chí hoàn thành, làm nốt hoặc đóng pull request này.`);
+    await this.landAsItIs(taskId, `Task Rescue Worker opened it unfinished: ${reason} Last stop: ${stopped}`, `[before-merge] Task chưa xong hẳn: ${reason} Xem phần Tiêu chí hoàn thành, làm nốt hoặc đóng pull request này.`);
     return true;
   }
 
@@ -776,8 +1013,9 @@ export class TaskCoordinator {
       recovery: null,
       diagnosisCount: 0,
       needsPerson: null,
+      stack: task.stack && { ...task.stack, closedAt: null },
       passedSteps: [...task.passedSteps, note],
-      personTodos: todo ? withTodos(task.personTodos, [todo]) : task.personTodos,
+      personTodos: todo ? mergePersonTodos(task.personTodos, [todo]) : task.personTodos,
     });
     await this.host.persist();
     await this.complete(taskId);
@@ -833,7 +1071,10 @@ export class TaskCoordinator {
 
   async pull(taskId: string): Promise<void> {
     const task = this.requireStage(taskId, "backlog");
+    const gate = dependencyGateOf(task, this.tasks, this.host.dependencyContext());
+    if (!gate.ready) return;
     const supervisor = this.host.supervisorAgent();
+    if (gate.stack !== task.stack) this.update(taskId, { stack: gate.stack });
     if (task.steps.length > 0 && (task.isChecked || !supervisor)) {
       await this.resumeCurrentStep(taskId);
       return;
@@ -845,7 +1086,7 @@ export class TaskCoordinator {
     await this.startReadinessCheck(taskId, supervisor);
   }
 
-  private validateDraft(draft: TaskDraft, taskId: string | null): TaskDraft {
+  private validateDraft(draft: TaskDraft, taskId: string | null): TaskDraft & { waitForMerge: boolean } {
     const title = draft.title.trim();
     if (!title) throw new TaskError("A task needs a title");
     if (title.length > MAX_TITLE_LENGTH) throw new TaskError(`Task titles are limited to ${MAX_TITLE_LENGTH} characters`);
@@ -877,7 +1118,7 @@ export class TaskCoordinator {
     if (integrationBranch && this.listTasks().some((task) => task.id !== taskId && task.integrationBranch === integrationBranch)) {
       throw new TaskError(`Another task already uses the integration branch ${integrationBranch}`);
     }
-    return { ...draft, title, description: draft.description.trim(), acceptance, dependsOn, targetBranch, parentId, integrationBranch };
+    return { ...draft, title, description: draft.description.trim(), acceptance, dependsOn, waitForMerge: draft.waitForMerge ?? this.tasks.get(taskId ?? "")?.waitForMerge ?? false, targetBranch, parentId, integrationBranch };
   }
 
   private async startReadinessCheck(taskId: string, supervisor: AgentProfile): Promise<void> {
@@ -1014,7 +1255,7 @@ export class TaskCoordinator {
     } catch (error) {
       this.host.reportError(`Could not create an issue for task ${taskId}`, error);
       const message = error instanceof Error ? error.message : String(error);
-      this.update(taskId, { personTodos: withTodos(task.personTodos, [`Tạo một issue GitHub cho task này và thêm \`Refs #<số issue>\` vào pull request; Agent Fleet không tạo được (${message.slice(0, 200)}).`]) });
+      this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Tạo một issue GitHub cho task này và thêm \`Refs #<số issue>\` vào pull request; Agent Fleet không tạo được (${message.slice(0, 200)}).`]) });
     }
   }
 
@@ -1091,12 +1332,16 @@ export class TaskCoordinator {
     const task = this.tasks.get(run.taskId);
     if (!task) return;
     this.addSpending(task.id, run);
-    if (task.stopKind !== null && task.stage === "failed") {
+    if (task.stage === "failed" && (task.stopKind !== null || task.stack?.closedAt)) {
       await this.host.persist();
       return;
     }
     if (run.role === "supervise" && task.checkRunId !== run.id) {
       await this.host.removeRunWorktree(run.id);
+      return;
+    }
+    if (task.stage === "not-needed") {
+      await this.host.persist();
       return;
     }
     if (run.usageLimitResetAt) {
@@ -1224,6 +1469,7 @@ export class TaskCoordinator {
       `You are the planner for agent-fleet task "${task.title}". You clarify the task, decide everything still open, and plan it. The task is never sent back to a person and nobody answers questions while it runs, so never ask and never stop: when something is unclear, read the code and the repositories, pick what fits the task and the existing design best, and record it under ## Decisions.`,
       task.description ? `\nTask description:\n${task.description}\n` : "",
       previousPlan,
+      describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
       task.goal ? `The task author's idea of how to prove it, as a hint for the criteria (not a script to keep): ${task.goal.condition}` : "",
       task.acceptance.length > 0 ? `Commands the task author gave, which an independent verifier runs itself before the work may land: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       describeAgent(agent, this.host.sharedSkillsOf(home.id)),
@@ -1235,6 +1481,7 @@ export class TaskCoordinator {
       "- `## Tiêu chí`: the acceptance criteria, in plain Vietnamese for the task's owner, one `- ` line each: what a user or caller sees or gets, for the exact case (who, signed in or not, which screen, which request). Cover every 'Done when' line of the task and at least one 'must not break' line, and keep every number the task gives. Never make a criterion or its proof stricter than the task: for 'no export named add', the proof lists the exports; it is never a text search of the whole repository. Everything is shown in the developer's worktree, before anything lands. The proof of one criterion is the smallest real check of its own case: only the questions or requests that case is about (three to five), run once. A whole eval suite, or any command that takes more than about 3 minutes, never proves a single criterion; it proves the 'must not break' line, run once at the end. Never write a command, a test name, a hash or a count as a criterion. End each line with ` — Bằng chứng: ` and how it will be shown: `Ảnh chụp` of the screen in that state for anything a user sees (name the page and the state); `curl` with the request and the response for an API (name the method, the path and the case); `Script` with its output for behaviour with no screen or API, such as a job, a prompt or a model's answer (say what the script runs and what its output must show).",
       "- `## Decisions`: every choice that changes what gets built or how it is proven, such as a change that never reaches the real path or criteria that contradict each other. Pick the option that keeps every acceptance criterion and number. One `- ` line each: the decision, then ` — ` and the reason. Write `- None` when there is none. Agent Fleet records them on the task and in the pull request for the owner to check.",
       "- `## Cần người làm`: only what no agent can do on this machine: a key or credential that is not in the repository's .env, a server or production change, a change under deploy/ or .github/. One `- ` line each saying exactly what the person must do, or `- None`. It never stops the task: the agents do everything else, and the pull request lists these for the person merging.",
+      PERSON_TODO_LABELS_INSTRUCTION,
       `Write the plan to exactly ${join(directory, PLAN_FILE)} (this replaces any default location a skill uses).`,
       `Then write ${join(directory, ORDER_FILE)} as JSON {"order": [["repo-name", ...], ...]}: the repositories that need changes, in the order they must change; repositories in the same inner list can change at the same time.`,
       `Use only these repository names (the first is the current directory):\n${describeRepositories([home, ...others])}`,
@@ -1272,7 +1519,7 @@ export class TaskCoordinator {
     }
     const planned = planCriteriaOf(plan);
     const criteria = planned.length > 0 ? planned : criteriaOf(this.requireTask(taskId).description);
-    this.update(taskId, { planPath, repoOrder: order, criteria, personTodos: withTodos(this.requireTask(taskId).personTodos, personTodosOf(plan)) });
+    this.update(taskId, { planPath, repoOrder: order, criteria, personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, personTodosOf(plan)) });
     this.recordPlannerDecisions(taskId, planDecisionsOf(plan));
     await this.finishStep(taskId);
   }
@@ -1352,6 +1599,7 @@ export class TaskCoordinator {
         describeAgent(agent, this.host.sharedSkillsOf(projectId)),
         earlierWorktrees.length > 0 ? `Repositories already changed for this task (read them for contracts you depend on):\n${earlierWorktrees.join("\n")}` : "",
         describeFeatureWorktree(task),
+        describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
         describeConflictMerge(task),
         describeReopen(task),
         describeDecisions(task),
@@ -1413,6 +1661,7 @@ export class TaskCoordinator {
       "- Script (behaviour with no screen or API): run a script that drives the real code path and prints the input it used and the output it got; save the command and its output in `<n>-<short-name>.txt`.",
       `Then write ${join(proofDirectory, "proof.md")}: for each criterion, its number and text, one plain Vietnamese sentence on what you tried, and the files that show it. Keep scripts you write only for proof in ${proofDirectory}, or delete them before you finish, so they are not committed. Stop every server you started before you finish.`,
       "A criterion only a person can finish (a key that is not in .env, a change under deploy/ or .github/, a production server) never stops you: do everything else, and list it under `## Cần người làm` in proof.md with exactly what the person must do.",
+      PERSON_TODO_LABELS_INSTRUCTION,
     ].join("\n");
   }
 
@@ -1564,7 +1813,7 @@ export class TaskCoordinator {
             "Use only steps you followed yourself and results you saw; this section never makes the verdict blocking.",
           ].join("\n")
         : "",
-      `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking.`,
+      `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking. ${PERSON_TODO_LABELS_INSTRUCTION}`,
       `Write your report to exactly ${reviewPath}.`,
       "Block only on what a developer can fix with the tools it has; never block on something only a person can do.",
       BLOCKING_RULES,
@@ -1701,7 +1950,7 @@ export class TaskCoordinator {
         this.update(taskId, { missingReports: { ...missing, codeReview: missing.codeReview + 1 } });
         if (await this.startCodeReview(taskId)) return;
       }
-      this.update(taskId, { codeReviewed: true, isCodeUnreviewed: true, personTodos: withTodos(task.personTodos, ["Đọc code trước khi merge: lượt review code kết thúc hai lần mà không có kết luận, nên chưa ai review code này."]) });
+      this.update(taskId, { codeReviewed: true, isCodeUnreviewed: true, personTodos: mergePersonTodos(task.personTodos, ["[before-merge] Đọc code trước khi merge: lượt review code kết thúc hai lần mà không có kết luận, nên chưa ai review code này."]) });
       await this.finishStep(taskId);
       return;
     }
@@ -1715,7 +1964,7 @@ export class TaskCoordinator {
     this.update(taskId, { codeReviewBlocks: blocks, reviewVerdict: "blocking", reviewSummary: `Review code: ${summary}` });
     if (blocks >= MAX_CODE_REVIEW_BLOCKS) {
       // Two rounds of code review findings: the work lands, with the findings for the person.
-      this.update(taskId, { codeReviewed: true, personTodos: withTodos(task.personTodos, [`Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
+      this.update(taskId, { codeReviewed: true, personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
       await this.finishStep(taskId);
       return;
     }
@@ -1741,7 +1990,7 @@ export class TaskCoordinator {
       ...(task.proofChecks && task.proofChecks.length > 0
         ? task.proofChecks.map((check) => `- ${check.strength === "rerun" ? "Đạt (Agent Fleet chạy lại, pass)" : check.strength === "weak" ? "Cần bạn kiểm" : "Chưa đạt"}: ${check.criterion}`)
         : (last ? [...last.met.map((criterion) => `- Đạt: ${criterion}`), ...last.notMet.map((criterion) => `- Chưa đạt: ${criterion}`)] : ["- Chưa kiểm."])),
-      ...(task.personTodos.length > 0 ? ["", "## Việc cần bạn", "", ...task.personTodos.map((todo) => `- [ ] ${todo}`)] : []),
+      ...(task.personTodos.length > 0 ? ["", "## Việc cần bạn", "", ...task.personTodos.map((todo) => `- ${SUMMARY_TODO_PREFIXES[readPersonTodo(todo).kind]}${personTodoText(todo)}`)] : []),
       ...(task.questions.length > 0 ? ["", "## Giả định developer đã chọn", "", ...task.questions.map((question) => `- ${question.question} → ${question.assumed} (${question.impact})`)] : []),
       "",
       "## Chi tiết",
@@ -1785,16 +2034,16 @@ export class TaskCoordinator {
           : reviewSummary;
     this.update(taskId, { proofChecks, suspectChanges: await this.suspectChangesIn(taskId) });
     this.update(taskId, { reviewPath: review?.trim() ? reviewPath : null, reviewVerdict: verdict, reviewSummary: summary || null });
-    if (review) this.update(taskId, { personTodos: withTodos(task0.personTodos, personTodosOf(review)) });
+    if (review) this.update(taskId, { personTodos: mergePersonTodos(task0.personTodos, personTodosOf(review)) });
     const judgement = await this.recordRound(taskId, review ?? "", verdict, new Set(rerunFailed.map((check) => check.criterion)));
     if (verdict === "clear") {
       const weak = proofChecks.filter((check) => check.strength === "weak");
-      if (weak.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
+      if (weak.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
       const weakKeys = new Set(weak.map((check) => criterionKey(check.criterion)));
       const unlisted = manualCriteriaOf(this.requireTask(taskId)).filter((criterion) => !weakKeys.has(criterionKey(criterion)));
-      if (unlisted.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, unlisted.map((criterion) => `Kiểm tay tiêu chí "${criterion}": ${MANUAL_DETAIL}`)) });
+      if (unlisted.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, unlisted.map((criterion) => `Kiểm tay tiêu chí "${criterion}": ${MANUAL_DETAIL}`)) });
       const suspects = this.requireTask(taskId).suspectChanges ?? [];
-      if (suspects.length > 0) this.update(taskId, { personTodos: withTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
+      if (suspects.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, suspects.map((line) => `Xem thay đổi này trước khi merge, vì nó có thể làm check xanh mà sản phẩm không chạy: ${line}`)) });
       // Some criteria were kept from earlier rounds: QC tests everything once more, in full, before
       // the task is done.
       if ((this.requireTask(taskId).qcCarried ?? []).length > 0) {
@@ -1929,7 +2178,7 @@ export class TaskCoordinator {
       task.reviewPath ? `The last review report is ${task.reviewPath}.` : "",
       `The task's worktrees, with its changes, are among the extra directories you can read: ${devWorktrees.join(", ")}`,
       describeFeatureWorktree(task),
-      conflicted.length > 0 ? `agent-fleet merged the feature's integration branch into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
+      conflicted.length > 0 ? `agent-fleet merged ${task.stack ? "the branch this work goes into" : "the feature's integration branch"} into the worktree and left conflict markers in: ${conflicted.join(", ")}` : "",
       task.diagnosisNote ? `An earlier diagnosis said: ${task.diagnosisNote}. Its approach did not work; find a different one.` : "",
       task.ledger.length > 0 ? `What each round changed, met and failed, and what the developers tried that did not work, as Agent Fleet recorded it from their runs: ${join(directory, ROUNDS_FILE)}. Do not propose an approach listed there as tried.` : "",
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
@@ -1973,7 +2222,7 @@ export class TaskCoordinator {
       }
       if (diagnosis === "spec") {
         this.update(taskId, { specEscape: { at: this.host.now().toISOString(), reason: plainSummary || summary || recovery.reason } });
-        if (neededText) this.update(taskId, { personTodos: withTodos(task.personTodos, [`Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
+        if (neededText) this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
         await this.finishAsDraft(taskId, "stalled", `the diagnosis found the task's own criteria are the problem, which no code change fixes: ${summary || recovery.reason}`);
         return;
       }
@@ -2013,6 +2262,7 @@ export class TaskCoordinator {
         `A diagnosis found the root cause and a new approach: ${diagnosisPath}. Follow its "Next approach"; do not repeat what already failed.`,
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
         describeFeatureWorktree(task),
+        describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
@@ -2085,44 +2335,84 @@ export class TaskCoordinator {
     return !agentHeads.has(head);
   }
 
-  async checkLandings(): Promise<void> {
+  async checkLandings({ isForced = false }: { isForced?: boolean } = {}): Promise<void> {
     const watched = this.listTasks().filter((candidate) => candidate.stage === "landing" || (candidate.stage === "done" && candidate.landings.some((landing) => landing.state === "open")));
     for (const task of watched) {
-      const landings = await Promise.all(
-        task.landings.map(async (landing): Promise<TaskLanding> => {
-          if (landing.state !== "open" || !landing.prUrl) return landing;
-          const state = await this.host.pullRequestState(landing.projectId, landing.prUrl).catch((error: unknown) => {
-            this.host.reportError(`Checking ${landing.prUrl} failed`, error);
-            return "OPEN" as const;
-          });
-          if (state === "OPEN") return landing;
-          const changedByPerson = state === "MERGED" ? await this.changedByPerson(landing) : null;
-          return { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString(), changedByPerson };
-        }),
-      );
-      this.update(task.id, { landings });
+      const checked = new Map(await Promise.all(task.landings.map(async (landing) => [landing, await this.checkedLanding(landing, isForced)] as const)));
+      const current = this.requireTask(task.id);
+      const landings = current.landings.map((landing) => {
+        const before = task.landings.find((candidate) => candidate.prUrl === landing.prUrl && candidate.projectId === landing.projectId);
+        const after = before && checked.get(before);
+        if (!before || !after || after === before) return landing;
+        const isBodyWrittenMeanwhile = landing.pullRequest !== before.pullRequest;
+        return isBodyWrittenMeanwhile ? { ...after, note: after.state === "open" ? landing.note : after.note, pullRequest: landing.pullRequest ?? null } : after;
+      });
+      if (landings.some((landing, index) => landing !== current.landings[index])) this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
-      if (closed) this.stopByPerson(task.id, `The pull request ${closed.prUrl} was closed without merging`);
-      else if (task.stage === "landing" && !landings.some((landing) => landing.state === "open" && landing.autoMerge)) await this.finishLanding(task.id);
+      if (closed) this.stopByPerson(task.id, closedWithoutMergeReason(closed.prUrl));
+      else if (current.stage === "landing" && !landings.some((landing) => landing.state === "open" && landing.autoMerge)) await this.finishLanding(task.id);
     }
     await this.host.persist();
   }
 
+  private async checkedLanding(landing: TaskLanding, isForced: boolean): Promise<TaskLanding> {
+    if (landing.state !== "open" || !landing.prUrl) return landing;
+    const state = await this.host.pullRequestState(landing.projectId, landing.prUrl).catch((error: unknown) => {
+      this.host.reportError(`Checking ${landing.prUrl} failed`, error);
+      return "OPEN" as const;
+    });
+    if (state === "OPEN") return this.withPullRequestFacts(landing, landing.prUrl, isForced);
+    const changedByPerson = state === "MERGED" ? await this.changedByPerson(landing) : null;
+    return { ...landing, state: state === "MERGED" ? "merged" : "closed", note: null, settledAt: this.host.now().toISOString(), changedByPerson };
+  }
+
+  private async withPullRequestFacts(landing: TaskLanding, url: string, isForced: boolean): Promise<TaskLanding> {
+    const age = landing.pullRequest ? this.host.now().getTime() - Date.parse(landing.pullRequest.checkedAt) : Number.POSITIVE_INFINITY;
+    if (!isForced && age < PULL_REQUEST_FACTS_MAX_AGE_MS) return landing;
+    try {
+      const facts = await this.host.pullRequestFacts?.(landing.projectId, url);
+      return facts ? { ...landing, note: noteForOpenSetup(landing.note, facts.setupTodos.length), pullRequest: { ...facts, checkedAt: this.host.now().toISOString() } } : landing;
+    } catch (error) {
+      this.host.reportError(`Reading the description and checks of ${url} failed`, error);
+      return landing;
+    }
+  }
+
+  applyPullRequestBody(url: string, body: string): boolean {
+    const setupTodos = openSetupTodos(openBoxesOf(body), []);
+    let hasChanged = false;
+    for (const task of this.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url))) {
+      const landings = task.landings.map((landing) => (landing.prUrl === url ? withSetupTodos(landing, setupTodos) : landing));
+      if (landings.every((landing, index) => landing === task.landings[index])) continue;
+      this.update(task.id, { landings });
+      hasChanged = true;
+    }
+    return hasChanged;
+  }
+
   private async land(taskId: string): Promise<void> {
+    const title = landingTitleOf(this.requireTask(taskId));
+    const closedBase = await this.host.updateStack(taskId, title);
+    if (closedBase) {
+      await this.stopForClosedBase(taskId, closedBase.missingWork);
+      return;
+    }
     const task = this.requireTask(taskId);
-    const title = task.commitTitle ?? fallbackCommitTitle(task.title);
     const parentBranch = task.fixesPullRequest?.branch ?? (task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null);
     const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
     const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
-    await writeFile(bodyFile, await this.pullRequestBody(taskId), "utf8");
+    const body = await this.pullRequestBody(taskId);
+    await writeFile(bodyFile, body, "utf8");
+    const setupTodos = openSetupTodos(openBoxesOf(body), []);
     const fixedPullRequest = task.landings.filter((landing) => landing.prUrl !== null && landing.prUrl === task.fixesPullRequest?.url);
     const landings: TaskLanding[] = [];
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
-      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: task.risk !== "high" && isProven(task), isDraft: task.stopKind !== null });
+      const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: mayMergeByItself(task) && setupTodos.length === 0, isDraft: task.stopKind !== null, openSetupCount: setupTodos.length });
       const at = this.host.now().toISOString();
-      landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at });
+      const pullRequest: LandingPullRequest | null = outcome.prUrl && outcome.state === "open" ? { setupTodos, isDraft: task.stopKind !== null, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
+      landings.push({ projectId: run.projectId, branch, ...outcome, openedAt: outcome.prUrl ? at : null, settledAt: outcome.state === "open" ? null : at, pullRequest });
     }
     this.update(taskId, { stage: "landing", landings: [...fixedPullRequest, ...landings] });
     await this.host.persist();
@@ -2139,7 +2429,8 @@ export class TaskCoordinator {
       ...(task.source ? [`Closes #${task.source.number}`] : []),
       ...[...referenced].filter((issueNumber) => issueNumber !== task.source?.number).map((issueNumber) => `Refs #${issueNumber}`),
     ];
-    const header = links.length > 0 ? `${links.join("\n")}\n\n` : "";
+    const order = task.stack ? `Depends on ${task.stack.prUrl}. Merge that one first.\n\n` : "";
+    const header = links.length > 0 ? `${order}${links.join("\n")}\n\n` : order;
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId);
     const childLines = children.map((child) => `- ${child.title} — ${child.landings.map((landing) => `\`${landing.branch}\` (${landing.state})`).join(", ") || "no changes"}`);
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
@@ -2158,10 +2449,14 @@ export class TaskCoordinator {
     const strengthWords: Record<ProofCheck["strength"], string> = { rerun: "Agent Fleet chạy lại, pass", weak: "cần bạn kiểm", failed: "chạy lại fail" };
     const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}${check.files && check.files.length > 0 ? ` · bằng chứng: ${check.files.map((file) => `\`${basename(file)}\``).join(", ")} (xem trong Agent Fleet, task ${task.id.slice(0, 8)})` : ""}`).join("\n")}\n\n` : "";
     const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
-    const manual = withTodos(task.personTodos, manualChecksOf(task.description));
+    const manual = mergePersonTodos(task.personTodos, manualChecksOf(task.description));
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
     const userTestSection = userTest ? `${USER_TEST_HEADING}\n\nCho người kiểm trên app sau khi deploy; không chặn merge.\n\n${userTest}\n\n` : "";
-    const manualSection = manual.length > 0 ? `${PERSON_TODO_HEADING}\n\nViệc agent không làm được trên máy này. PR Reviewer Worker không merge pull request này cho tới khi mọi ô được tích.\n\n${manual.map((line) => `- [ ] ${line}`).join("\n")}\n\n` : "";
+    const manualSection = [
+      todoSection(PERSON_TODO_HEADING, "Việc agent không làm được trên máy này. PR Reviewer Worker không merge pull request này cho tới khi mọi ô được tích.", personTodosOfKind(manual, "before-merge"), "[ ] "),
+      todoSection(AFTER_MERGE_HEADING, "Các việc này làm khi pull request đã merge; chúng không chặn merge.", personTodosOfKind(manual, "after-merge")),
+      todoSection(NOTES_HEADING, "Chỉ để biết, không phải làm gì.", personTodosOfKind(manual, "note")),
+    ].join("");
     const assumptions = task.questions.filter((question) => question.status !== "open");
     const assumed = assumptions.length > 0 ? `## Assumptions to confirm\n\nChoices the developers made where the task said nothing. Check them before merging.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
@@ -2176,7 +2471,14 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  private async addDeveloperTodos(taskId: string): Promise<void> {
+    const proof = await this.readMasked(join(this.taskDirectory(taskId), PROOF_DIRECTORY, PROOF_FILE));
+    const added = proof ? personTodosOf(proof) : [];
+    if (added.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, added) });
+  }
+
   private async complete(taskId: string): Promise<void> {
+    await this.addDeveloperTodos(taskId);
     await this.writeProof(taskId);
     const task = this.requireTask(taskId);
     const pullRequestRuns = task.devRunIds.filter((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
@@ -2618,7 +2920,7 @@ export class TaskCoordinator {
     const plain = plainStopLine(kind, this.requireTask(taskId), budget).replace(" Xem stop.md để quyết.", "");
     const followUp = await this.splitRemaining(taskId);
     const rest = followUp ? ` Phần còn lại đã thành task ${followUp.id.slice(0, 8)} "${followUp.title}", đang giữ: Start nó sau khi merge pull request này.` : " Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.";
-    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `Task chưa xong, mới làm một phần: ${plain}${rest}`);
+    await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `[before-merge] Task chưa xong, mới làm một phần: ${plain}${rest}`);
   }
 
   // A task that met some criteria and is stuck on others ships what it met as a draft, and what is
@@ -2759,8 +3061,8 @@ export class TaskCoordinator {
     const added = raised.map((question): TaskQuestion => ({ id: hashText(`${taskId}:${question.question}`), question: question.question, assumed: question.assumed, impact: question.impact, status: "assumed", answer: null, round: task.spent.rounds }));
     // A choice that changes what gets built never stops the work; it is a box the person ticks on
     // the pull request, which also keeps the PR Reviewer Worker from merging it unconfirmed.
-    const confirmations = added.filter((question) => question.impact === "high").map((question) => `Xác nhận lựa chọn của developer: ${question.question} → đã chọn: ${question.assumed}`);
-    this.update(taskId, { questions: [...task.questions, ...added], personTodos: withTodos(task.personTodos, confirmations) });
+    const confirmations = added.filter((question) => question.impact === "high").map((question) => `[before-merge] Xác nhận lựa chọn của developer: ${question.question} → đã chọn: ${question.assumed}`);
+    this.update(taskId, { questions: [...task.questions, ...added], personTodos: mergePersonTodos(task.personTodos, confirmations) });
   }
 
   private async probeAcceptance(taskId: string, plan: readonly (string | null)[] | null): Promise<void> {
@@ -2847,20 +3149,42 @@ export class TaskCoordinator {
   // pull request is merged or closed; it is closed with that reason instead of being retried,
   // rescued or handed to a person.
   fixTasksToCheck(): Task[] {
-    return this.listTasks().filter((task) => task.fixesPullRequest?.url && !task.archivedAt && task.stage !== "done" && task.stage !== "rejected");
+    return this.listTasks().filter((task) => task.fixesPullRequest?.url && !task.archivedAt && task.stage !== "done" && task.stage !== "rejected" && task.stage !== "not-needed");
   }
 
-  async closeAsObsolete(taskId: string, reason: string): Promise<void> {
+  async closeAsObsolete(taskId: string, reason: string, url: string, state: Exclude<PullRequestState, "OPEN">): Promise<void> {
     const task = this.requireTask(taskId);
-    this.update(taskId, { stage: "rejected", failureReason: reason, failureSummary: reason, failureKind: null, isRetryable: false, recovery: null, needsPerson: null, checkRunId: null, isChecking: false });
+    const closure: TaskClosure = { kind: state === "MERGED" ? "pull-request-merged" : "pull-request-closed", closedBy: "agent-fleet", reference: { kind: "pull-request", url }, at: this.host.now().toISOString() };
+    this.update(taskId, { ...SETTLED_PROGRESS, stage: "not-needed", closure, failureReason: reason, failureSummary: reason });
     for (const runId of task.devRunIds) await this.host.removeRunWorktree(runId);
     await this.removeHelperWorktrees(taskId);
     await this.host.persist();
   }
 
+  async stopForClosedPullRequest(taskId: string, url: string): Promise<void> {
+    this.stopByPerson(taskId, closedWithoutMergeReason(url));
+    await this.host.persist();
+  }
+
+  assertCanCloseDoneElsewhere(taskId: string, reference: TaskClosureReference): void {
+    const task = this.requireTask(taskId);
+    if (!canMarkDoneElsewhere(task.stage) && !correctsDoneElsewhere(task, reference)) throw new TaskError(`Task "${task.title}" is ${task.stage}; only a task that is On hold, Queued, waiting for a person, Stopped or Rejected can be marked done elsewhere`);
+    if (this.isCheckRunning(task)) throw new TaskError(`Task "${task.title}" is being checked by the supervisor; wait for the check to end, or stop it first`);
+    const unfinished = this.listTasks().filter((candidate) => candidate.parentId === taskId && !isDoneForDependents(candidate));
+    if (unfinished.length > 0) throw new TaskError(`Task "${task.title}" still has unfinished sub-tasks: ${this.titlesOf(unfinished.map((child) => child.id))}`);
+  }
+
+  async closeDoneElsewhere(taskId: string, closure: Pick<TaskClosure, "closedBy" | "reference">): Promise<Task> {
+    this.assertCanCloseDoneElsewhere(taskId, closure.reference);
+    this.update(taskId, { ...SETTLED_PROGRESS, stage: "not-needed", closure: { ...closure, kind: "done-elsewhere", at: this.host.now().toISOString() }, failureReason: null, failureSummary: null, isHeld: false });
+    await this.removeHelperWorktrees(taskId);
+    await this.host.persist();
+    return this.requireTask(taskId);
+  }
+
   async addPersonTodo(taskId: string, todo: string): Promise<void> {
     const task = this.requireTask(taskId);
-    this.update(taskId, { personTodos: withTodos(task.personTodos, [todo]) });
+    this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [todo]) });
     await this.host.persist();
   }
 
@@ -2964,7 +3288,10 @@ export class TaskCoordinator {
   }
 
   private update(taskId: string, patch: Partial<Task>): Task {
-    const next: Task = { ...this.requireTask(taskId), ...patch, updatedAt: this.host.now().toISOString() };
+    const current = this.requireTask(taskId);
+    const isDescriptionChanged = patch.description !== undefined && patch.description !== current.description;
+    const merged: Task = { ...current, ...patch, ...(isDescriptionChanged ? { descriptionSummary: null } : {}), updatedAt: this.host.now().toISOString() };
+    const next: Task = canGiveUpRescueOf(merged) ? merged : { ...merged, ...NO_RESCUE_GIVE_UP };
     this.tasks.set(taskId, next);
     this.host.notifyTask(next);
     return next;

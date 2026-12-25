@@ -17,8 +17,8 @@ function formatBytes(bytes: number): string {
 
 const CONFIRMATIONS: Record<StorageTarget, string> = {
   "finished-tasks":
-    "Delete every done, failed and rejected task, with their run logs, plans, reviews, proofs and leftover worktrees? Pull requests and issues on GitHub are not touched. Tasks that unfinished tasks depend on are kept.",
-  "leftover-worktrees": "Delete the worktrees (and their local branches) left by failed, rejected or retried runs? Uncommitted work in them is lost.",
+    "Delete every done, failed, rejected and no longer needed task, with their run logs, plans, reviews, proofs and leftover worktrees? Pull requests and issues on GitHub are not touched. Tasks that unfinished tasks depend on are kept.",
+  "leftover-worktrees": "Delete the worktrees (and their local branches) left by failed, rejected, no longer needed or retried runs? Uncommitted work in them is lost.",
   "sweep-reports": "Delete all saved sweep reports?",
   "daemon-log": "Empty the daemon log?",
 };

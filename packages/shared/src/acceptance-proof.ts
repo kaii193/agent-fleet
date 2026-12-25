@@ -9,6 +9,7 @@ const COMMAND_PATTERN = /Lệnh\s*:\s*`([^`]+)`/u;
 // A file of QC's own output, named as a link or in backticks: ![…](qc/1-cart.png), `qc/1-cart.json`.
 const PROOF_FILE_PATTERN = /(?:\]\(|`)(?:\.\/)?(qc\/[^)`\s]+)/gu;
 const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Cần người làm|Kiểm tay)(?![\p{L}])/iu;
+const CRITERION_PROOF_PATTERN = /^([\s\S]*?)\s*[—–-]+\s*(?:proof|bằng chứng)\s*:\s*([\s\S]*)$/iu;
 const IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
 const LOCAL_IMAGE_PATH_PATTERN = /^(?:qc|proof)\/[\w./-]+\.(?:png|jpe?g|webp|gif)$/i;
 
@@ -106,6 +107,55 @@ export function criterionProofsOf(section: string): CriterionProof[] {
     if (command && last && !last.command) last.command = command;
   }
   return proofs;
+}
+
+export interface CriterionSection {
+  criterion: string | null;
+  result: CriterionResult | null;
+  body: string;
+}
+
+export function criterionSectionsOf(section: string): CriterionSection[] {
+  const sections: { criterion: string | null; result: CriterionResult | null; lines: string[] }[] = [{ criterion: null, result: null, lines: [] }];
+  let isFenced = false;
+  for (const line of section.split(/\r?\n/)) {
+    const current = sections.at(-1);
+    if (FENCE_PATTERN.test(line)) isFenced = !isFenced;
+    const heading = isFenced ? null : CRITERION_HEADING_PATTERN.exec(line)?.[1];
+    if (heading) {
+      sections.push({ criterion: heading, result: null, lines: [] });
+      continue;
+    }
+    if (!current) continue;
+    const word = isFenced ? null : RESULT_PATTERN.exec(line)?.[1];
+    if (word && !current.result) current.result = resultOf(word);
+    current.lines.push(line);
+  }
+  return sections.map(({ criterion, result, lines }) => ({ criterion, result, body: lines.join("\n").trim() })).filter(({ criterion, body }) => criterion !== null || body);
+}
+
+export interface CriterionText {
+  outcome: string;
+  proof: string | null;
+}
+
+export function splitCriterion(line: string): CriterionText {
+  const match = CRITERION_PROOF_PATTERN.exec(line.normalize("NFC"));
+  if (!match) return { outcome: line.trim(), proof: null };
+  return { outcome: (match[1] ?? "").trim(), proof: (match[2] ?? "").trim() || null };
+}
+
+// The same criterion however an agent copied it: without its number, its proof or "(kiểm tay)".
+export function criterionKey(criterion: string): string {
+  return criterion
+    .normalize("NFC")
+    .replace(/^\s*\d+[.)]\s*/, "")
+    .replace(/\s*[—–-]+\s*(?:proof|bằng chứng)\s*:[\s\S]*$/iu, "")
+    .replace(/\(kiểm tay\)/giu, "")
+    .replace(/[`*_"“”.]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
 export function proofGapOf(review: string, criteria: readonly string[]): string | null {

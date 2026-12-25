@@ -168,6 +168,10 @@ function renderBlock(block: Block, index: number, images: Images): ReactNode {
   );
 }
 
+export function InlineMarkdown({ text }: { text: string }) {
+  return <>{renderInline(text, {})}</>;
+}
+
 export function Markdown({ text, testId, images = {} }: { text: string; testId?: string; images?: Images }) {
   return (
     <div className="markdown" data-testid={testId}>

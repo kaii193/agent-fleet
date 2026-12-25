@@ -12,7 +12,13 @@ interface PendingConfirm extends ConfirmRequest {
   resolve: (isConfirmed: boolean) => void;
 }
 
-export function useConfirm(): { confirm: (request: ConfirmRequest) => Promise<boolean>; dialog: ReactElement | null } {
+interface Confirmation {
+  confirm: (request: ConfirmRequest) => Promise<boolean>;
+  cancel: () => void;
+  dialog: ReactElement | null;
+}
+
+export function useConfirm(): Confirmation {
   const [pending, setPending] = useState<PendingConfirm | null>(null);
   const confirm = useCallback((request: ConfirmRequest) => new Promise<boolean>((resolve) => setPending({ ...request, resolve })), []);
   const settle = useCallback(
@@ -22,7 +28,8 @@ export function useConfirm(): { confirm: (request: ConfirmRequest) => Promise<bo
     },
     [pending],
   );
-  return { confirm, dialog: pending ? <ConfirmDialog request={pending} onSettle={settle} /> : null };
+  const cancel = useCallback(() => settle(false), [settle]);
+  return { confirm, cancel, dialog: pending ? <ConfirmDialog request={pending} onSettle={settle} /> : null };
 }
 
 function ConfirmDialog({ request, onSettle }: { request: ConfirmRequest; onSettle: (isConfirmed: boolean) => void }) {

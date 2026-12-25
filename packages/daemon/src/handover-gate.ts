@@ -1,8 +1,10 @@
 import type { PlannedProof, Task } from "@agent-fleet/shared";
 import { classifyCheckFailure, firstMatchingLine, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
-import { criteriaOf } from "@agent-fleet/shared";
+import { criteriaOf, criterionKey } from "@agent-fleet/shared";
 import { parseCommand } from "./command-parts.ts";
 import { ANY_COMMAND } from "./command-rules.ts";
+
+export { criterionKey };
 
 // What would make a task wait for a person after it is handed over, found before it is: each line
 // names one gap and what to do about it.
@@ -55,19 +57,6 @@ const MANUAL_CHECK_PATTERN = /\(kiểm tay\)\s*$/iu;
 // A criterion its author checks by hand on the pull request, whatever an agent says about it.
 export function isManualCriterion(criterion: string): boolean {
   return MANUAL_CHECK_PATTERN.test(criterion.normalize("NFC"));
-}
-
-// The same criterion however an agent copied it: without its number, its proof or "(kiểm tay)".
-export function criterionKey(criterion: string): string {
-  return criterion
-    .normalize("NFC")
-    .replace(/^\s*\d+[.)]\s*/, "")
-    .replace(/\s*[—–-]+\s*(?:proof|bằng chứng)\s*:[\s\S]*$/iu, "")
-    .replace(/\(kiểm tay\)/giu, "")
-    .replace(/[`*_"“”.]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
 }
 
 const PROOF_TEXT_PATTERN = /\b(?:proof|bằng chứng)\s*:|\(kiểm tay\)/iu;

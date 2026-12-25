@@ -26,7 +26,7 @@ export function StatsBar({ runs, stoppedTasks, runningEverywhere, maxConcurrentR
           <span>{label}</span>
         </div>
       ))}
-      <div className="stat" data-testid="stat-stopped" title="Tasks in the Stopped column">
+      <div className="stat" data-testid="stat-stopped" title="Failed tasks on the board">
         <i className="swatch swatch-failed" aria-hidden="true" />
         <b>{stoppedTasks}</b>
         <span>stopped</span>

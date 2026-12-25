@@ -11,6 +11,7 @@ Agent Fleet runs a team of Claude Code agents in the background: a supervisor, a
 - `create_task` and `update_task` (write). A new task created with the `checked` of `check_task` is queued at once; any other new task is checked by the supervisor at once and, when ready, waits in **Queued** to run in priority order. With `hold: true` it waits **On hold**, unchecked, until the user drags it to Queued in the app;
 - `list_tasks`, `get_task`, `get_sweep_report` (follow);
 - `start_tasks` (start On hold tasks or resume Stopped ones, only when the user asks);
+- `mark_done_elsewhere` (close a task whose work was done outside it, with the commit or the merged pull request; only when the user says so, it cannot be undone, but calling it again with another reference corrects where the work was done);
 - `delete_tasks` (delete tasks the user names, for example duplicates or finished ones; GitHub is not touched).
 
 A task given to unattended agents succeeds or fails on two things: a clear **goal**, and a **check the agent can run itself**. Without a runnable check, an agent stops when it *believes* it is done and nobody is there to notice. So most of this skill is about writing that check honestly.
@@ -34,8 +35,9 @@ When the workspace has no context file, or it has no "How the product runs" sect
 ## 2. Shape the work into tasks
 
 - **One outcome = one task.** A task may span several repositories: name the repository that owns the change as the main one, and the planner orders the rest (the workspace `AGENTS.md` says who owns what). Do not split one feature into one task per repository; the planner already does that, in dependency order.
-- **Split only unrelated outcomes.** Two features that could ship independently are two tasks.
-- **Order with `depends_on`, not by timing.** If task B needs task A's result, create A first and pass A's id in B's `depends_on`. The supervisor will not start B until A is done and, when A landed as a pull request, until that PR is merged.
+- **Split only unrelated outcomes.** Two features that could ship independently are two tasks. Related work in one repository is one task, or one parent task when the diff would be too large to review. Never cut it into small tasks that only wait for each other.
+- **Order with `depends_on`, not by timing.** If task B needs task A's result, create A first and pass A's id in B's `depends_on`. In the same repository and target branch, B starts as soon as A is finished, on top of A's open pull request: B's worktree already holds A's code, B's pull request shows only B's change, and it merges after A's. B waits for the merge on its own when A is in another repository or targets another branch, or when B depends on two pull requests that do not build on each other.
+- **Use `wait_for_merge` only when the merged version is truly needed**, for example when B uses something released or deployed from the target branch. Leave it out otherwise: it makes B wait for a person.
 - **Several related tasks in one repository = one parent task (epic).** When two or more tasks build one feature in the same repository (they depend on each other, share a data model, or would ship together), do not let each open its own pull request. Group them:
   1. Create the **parent** first: `create_task` with `integration_branch` (a clear feature branch, e.g. `feat/findy-memory`), a title naming the whole feature, `risk: "high"`, and a description saying what must work once all parts are together. Its "Done when" list covers the whole feature end to end, as behaviour. Never put "the whole suite passes on the integration branch" in a goal: the developer works in a worktree and cannot prove the state of a branch, so that goal can only end "not met". The repository's gates and Agent Fleet's own landing check cover the full suite. Agent Fleet pushes the integration branch to GitHub right away, as the base for the sub-tasks.
   2. Create each **sub-task** with `parent` set to the parent's id, still ordered with `depends_on`.
@@ -99,6 +101,7 @@ The rules below for acceptance criteria (AC) and proof are the **default**. When
 
 - **Title:** outcome-first, under 80 characters. For example "Saved searches send an email when a new listing matches", not "Implement alerts".
 - **Description:** a task prompt, not a story.
+  - The first line starts with `Tóm tắt:` and holds one to three plain Vietnamese sentences on what the user gets: no file name, no function or command, no technical term. The task page in the app shows this line at the top, and folds the rest away as the full brief for the agents.
   - The end state and who it is for: one to three sentences.
   - Constraints that are real: an API that must not change, no new dependency, which repositories are in scope.
   - A **"Done when"** list: these are the acceptance criteria, and the reviewer checks the code against them.
@@ -108,7 +111,7 @@ The rules below for acceptance criteria (AC) and proof are the **default**. When
     - Every line's proof must be one the workspace context says agents can produce in that repository. A line whose proof needs a service, an account or a screen the context does not list, or lists as out of reach, is not a "Done when" line: put it under "Manual checks when merging", or ask the user to make the environment ready first.
     - Nothing that only a person or a real environment can check (a production database, a real phone, a live third-party service). Put that under **"Manual checks when merging"** in the description; it never goes into the goal. Model output is not one of these: follow the model-output rules under Goal.
     - Agent Fleet checks every line at intake, before the task is handed over: it plans one command per line and runs it on the target branch, where it must fail. A line with no command that can check it stops the task at intake; if the person accepts checking it by hand on the pull request, end the line with `(kiểm tay)`. A command that already passes there also stops it: the line does not say what must change.
-    - Each "Manual checks when merging" line becomes a box in the pull request, and the PR Reviewer Worker waits for those boxes before merging. List only checks that truly need a person or a real server; write `- none` when there are none.
+    - Each "Manual checks when merging" line goes into the pull request; the ones to do before merging become boxes, and the PR Reviewer Worker waits for those boxes. Start each line with one label: `[before-merge]` for a setup that must exist before merging (only a person can confirm it, and the pull request waits), `[after-merge]` for a step after the merge (listed apart, never blocks), `[note]` for something to know. A line without a label is read by its wording and may block. List only checks that truly need a person or a real server; write `- none` when there are none.
   - The issue number (`#123`) or link, if there is one.
 - **Target branch** (`target_branch`): leave empty for the repository's default, set in `repositories` of gofind-method's `agent-fleet/team.json` (today: mvp `main`, also `dev`; gf-assistant-server `dev`; gofind-brd and gofind-method `main`). Set it only when the repository allows more than one and the user names one, for example `dev` for mvp. A branch the repository does not allow is refused.
 - **Goal** (`goal`): the proof. The implement step loops on it until a separate checker sees it met.
@@ -145,6 +148,9 @@ A task in mvp written with the defaults above:
 Title: Signing the handover in AI mode does not reload the chat (#1385)
 
 Description:
+  Tóm tắt: Người thuê ký biên bản bàn giao xong vẫn ở nguyên cuộc trò chuyện đang mở,
+  không phải chờ trang tải lại từ đầu.
+
   In AI mode, after a tenant signs the handover record, they stay in the same chat;
   today the AI mode layout mounts again and the chat reloads.
   Constraints: mvp only; no API change; no new dependency.
@@ -176,6 +182,9 @@ A second task, in gf-assistant-server, whose result comes from a model, written 
 Title: Questions about tenancy law route to the law agent (#2816)
 
 Description:
+  Tóm tắt: Câu hỏi về luật thuê nhà được trợ lý chuyên về luật trả lời, thay vì đôi khi
+  nhận câu trả lời chung chung.
+
   Today the router sends some tenancy-law questions to the general agent. After this
   change they reach the `law` agent.
   Constraints: gf-assistant-server only; no new dependency.
@@ -210,6 +219,7 @@ Rounds: 4
 The user is here only now: after `create_task`, nobody can fix the task itself, and a problem found later ends as a draft pull request with a question. So do the supervisor's check yourself, here, and let Agent Fleet run its own:
 
 1. **Review each task as the supervisor would**, reading the workspace context and the repository where you can:
+   - the description starts with a `Tóm tắt:` line that someone who does not code understands;
    - every "Done when" line ends with `— Proof: <a request, a screen or a script, and what it must show>`, or with `(kiểm tay)` when the user will check it on the pull request;
    - nothing the request asks for is left without a line;
    - no line contradicts another, the goal or an acceptance command;
@@ -242,7 +252,7 @@ Then say which tasks went to **Queued**: they are checked now, and run when read
 When asked for status later, call `get_sweep_report` first. The daemon sweeps every few minutes (5 by default), and the sweep has already found the trouble:
 - runs it stopped after 20 minutes without activity;
 - tasks it put back in the backlog after a transient failure (each task is retried once);
-- backlog tasks blocked by a failed or rejected dependency;
+- backlog tasks blocked by a dependency that failed, was rejected, or was closed because its pull request was merged or closed;
 - tasks waiting for a person for more than 2 hours;
 - pull requests open for more than 24 hours or with failing checks.
 

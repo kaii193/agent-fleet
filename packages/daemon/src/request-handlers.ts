@@ -33,6 +33,7 @@ const taskDraftShape = {
   priority: z.enum(["P0", "P1", "P2", "P3"]),
   risk: z.enum(["low", "medium", "high"]).nullable(),
   dependsOn: z.array(z.string()).max(50),
+  waitForMerge: z.boolean().optional(),
   targetBranch: z.string().max(200).nullable().default(null),
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().max(200).nullable().default(null),
@@ -82,6 +83,8 @@ const workerSettingsSchema = z.object({
 const MAX_TASK_GROUP = 100;
 const taskGroupSchema = z.object({ taskIds: z.array(z.string()).min(1).max(MAX_TASK_GROUP) });
 const clearStorageSchema = z.object({ target: z.enum(["finished-tasks", "leftover-worktrees", "sweep-reports", "daemon-log"]) });
+const confirmPullRequestSetupSchema = z.object({ url: z.string().min(1).max(500), items: z.array(z.string().min(1).max(2000)).min(1).max(50) });
+const closeTaskDoneElsewhereSchema = z.object({ taskId: z.string(), commit: z.string().nullish(), pullRequest: z.string().nullish(), closedBy: z.enum(["app-user", "mcp-user"]) });
 const taskChangesSchema = z.object({ taskId: z.string(), note: z.string() });
 
 function parseParams<T>(method: DaemonMethodName, schema: z.ZodType<T>, params: unknown): T {
@@ -181,6 +184,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async listPullRequestReviews() {
       return orchestrator.listPullRequestReviews();
     },
+    async confirmPullRequestSetup(params) {
+      const { url, items } = parseParams("confirmPullRequestSetup", confirmPullRequestSetupSchema, params);
+      return orchestrator.confirmPullRequestSetup(url, items);
+    },
     async reviewPullRequestsNow(params) {
       return orchestrator.reviewPullRequestsNow(parseParams("reviewPullRequestsNow", z.object({ id: z.string().optional() }), params).id);
     },
@@ -210,6 +217,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async requestTaskChanges(params) {
       const { taskId, note } = parseParams("requestTaskChanges", taskChangesSchema, params);
       return orchestrator.requestTaskChanges(taskId, note);
+    },
+    async summarizeTaskOnOpen(params) {
+      return orchestrator.summarizeTaskOnOpen(parseParams("summarizeTaskOnOpen", taskIdSchema, params).taskId);
     },
     async getTaskDocuments(params) {
       return orchestrator.getTaskDocuments(parseParams("getTaskDocuments", taskIdSchema, params).taskId);
@@ -242,6 +252,13 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
       parseParams("getDaemonInfo", noParamsSchema, params);
       return orchestrator.describeDaemon();
     },
+    async getUpdateReadiness(params) {
+      parseParams("getUpdateReadiness", noParamsSchema, params);
+      return orchestrator.getUpdateReadiness();
+    },
+    async holdNewWork(params) {
+      return orchestrator.holdNewWork(parseParams("holdNewWork", z.object({ isHeld: z.boolean() }), params).isHeld);
+    },
     async resumeAfterUsageLimit(params) {
       parseParams("resumeAfterUsageLimit", noParamsSchema, params);
       return orchestrator.resumeAfterUsageLimit();
@@ -259,6 +276,9 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     async getStorageUsage(params) {
       parseParams("getStorageUsage", noParamsSchema, params);
       return orchestrator.getStorageUsage();
+    },
+    async closeTaskDoneElsewhere(params) {
+      return orchestrator.closeTaskDoneElsewhere(parseParams("closeTaskDoneElsewhere", closeTaskDoneElsewhereSchema, params));
     },
     async deleteTask(params) {
       return orchestrator.deleteTask(parseParams("deleteTask", taskIdSchema, params).taskId);

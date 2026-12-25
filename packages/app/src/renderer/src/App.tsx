@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from "react";
-import type { AgentProfile, DaemonNotification, Task, TaskDocuments, WorkspaceContext } from "@agent-fleet/shared";
+import { useCallback, useEffect, useReducer, useState, type CSSProperties, type MouseEvent } from "react";
+import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type Task, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
 import { ContextEditor } from "./components/ContextEditor";
+import { DoneElsewhereForm, type DoneElsewhereReference } from "./components/DoneElsewhereForm";
 import { FeatureStrip } from "./components/FeatureStrip";
 import { Modal } from "./components/Modal";
 import { NewRunForm } from "./components/NewRunForm";
 import { NewTaskForm, type TaskDraft } from "./components/NewTaskForm";
 import { RunDetail } from "./components/RunDetail";
 import { TaskDetail } from "./components/TaskDetail";
-import { SweepPanel } from "./components/SweepPanel";
+import { ActivityPanel } from "./components/ActivityPanel";
 import { TasksView } from "./components/TasksView";
 import { StoragePanel } from "./components/StoragePanel";
 import { holdGroupFor, startGroupFor } from "./task-groups";
@@ -19,20 +20,28 @@ import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
 import { TaskList } from "./components/TaskList";
 import { groupByTask, listActiveAgents } from "./active-agents";
-import { ActiveAgents } from "./components/ActiveAgents";
+import { attentionItemsOf, settlingKeysOf, type AttentionItem } from "./attention";
+import type { BoardContext } from "./board-groups";
+import { collectPullRequestData, type SetupTarget } from "./board-pull-requests";
+import { readNotificationChoice, saveNotificationChoice } from "./notification-choice";
+import { useAttention } from "./use-attention";
 import { TeamView } from "./components/TeamView";
 import { StatsBar } from "./components/StatsBar";
+import { ThemeSelect } from "./components/ThemeSelect";
+import { UpdateButton } from "./components/UpdateButton";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { WorkspaceBoard } from "./components/WorkspaceBoard";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
 import { callDaemon } from "./daemon-api";
 import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
-import { alertFor } from "./task-alerts";
 import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
-import { buildTaskMenu } from "./task-menu";
-import { PullRequestsView } from "./components/PullRequestsView";
+import { useUpdate } from "./use-update";
+import { buildTaskMenu, DONE_ELSEWHERE_LABEL, doneElsewhereLabelOf } from "./task-menu";
+import { NotificationSwitch } from "./components/NotificationSwitch";
+import { PullRequestsView, type FocusedPullRequest } from "./components/PullRequestsView";
 import { WorkersView } from "./components/WorkersView";
 import { filterByTime, TIME_RANGE_LABELS, toDateInput, type CustomRange, type TimeRange } from "./task-time";
 
@@ -44,6 +53,8 @@ const FEATURE_FILTER_KEY = "agent-fleet.feature-filter";
 const TIME_RANGE_KEY = "agent-fleet.time-range";
 const CUSTOM_FROM_KEY = "agent-fleet.time-from";
 const CUSTOM_TO_KEY = "agent-fleet.time-to";
+const TASK_RESCUER_ID = "task-rescuer";
+const PR_REVIEWER_ID = "pr-reviewer";
 const DAEMON_INFO_REFRESH_MS = 60_000;
 const VIEWS: ReadonlyArray<[BoardView, string]> = [
   ["fleet", "Runs"],
@@ -62,6 +73,16 @@ function toAction(notification: DaemonNotification): AppAction {
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
 }
 
+type FormDialogState = "closed" | "open" | "set-aside";
+
+function setAsideWhenOpen(dialog: FormDialogState): FormDialogState {
+  return dialog === "open" ? "set-aside" : dialog;
+}
+
+function keepOpen(): void {}
+
+function ignoreUntilConnected(): void {}
+
 function useNow(): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -69,6 +90,11 @@ function useNow(): Date {
     return () => clearInterval(timer);
   }, []);
   return now;
+}
+
+function doesRescuerAct(daemonInfo: DaemonInfo | null): boolean {
+  if (!daemonInfo) return true;
+  return daemonInfo.workers.some((worker) => worker.id === TASK_RESCUER_ID && worker.isEnabled && worker.mode === "merge");
 }
 
 function describeBoardTitle(filter: BoardFilter, groups: readonly WorkspaceGroup[]): string {
@@ -108,6 +134,16 @@ export function App() {
       // Remembering the layout is a convenience: without storage the board shows by default.
     }
   };
+  const [areNotificationsOn, setAreNotificationsOn] = useState(readNotificationChoice);
+  const changeNotifications = (areOn: boolean) => {
+    setAreNotificationsOn(areOn);
+    saveNotificationChoice(areOn);
+  };
+  const [focusedPullRequest, setFocusedPullRequest] = useState<FocusedPullRequest | null>(null);
+  const chooseView = (view: BoardView) => {
+    setFocusedPullRequest(null);
+    dispatch({ type: "view-changed", view });
+  };
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
   const [featureFilterValue, setFeatureFilterValue] = useState(() => readSavedText(FEATURE_FILTER_KEY, (value): value is string => value.length > 0, ALL_FEATURES));
   const [timeRange, setTimeRange] = useState<TimeRange>(() => readSavedText(TIME_RANGE_KEY, (value): value is TimeRange => value in TIME_RANGE_LABELS, "all"));
@@ -130,39 +166,26 @@ export function App() {
     saveItem(CUSTOM_FROM_KEY, customRange.from);
     saveItem(CUSTOM_TO_KEY, customRange.to);
   }, [customRange]);
-  const [isNewRunOpen, setIsNewRunOpen] = useState(false);
-  const closeNewRun = useCallback(() => setIsNewRunOpen(false), []);
-  const [isNewTaskOpen, setIsNewTaskOpen] = useState(false);
-  const closeNewTask = useCallback(() => setIsNewTaskOpen(false), []);
+  const [newRunDialog, setNewRunDialog] = useState<FormDialogState>("closed");
+  const closeNewRun = useCallback(() => setNewRunDialog("closed"), []);
+  const [newTaskDialog, setNewTaskDialog] = useState<FormDialogState>("closed");
+  const closeNewTask = useCallback(() => setNewTaskDialog("closed"), []);
+  const [doneElsewhereTaskId, setDoneElsewhereTaskId] = useState<string | null>(null);
+  const closeDoneElsewhere = useCallback(() => setDoneElsewhereTaskId(null), []);
   const now = useNow();
 
   const reportError = useCallback((error: unknown) => {
     dispatch({ type: "error-raised", message: error instanceof Error ? error.message : String(error) });
   }, []);
 
-  const tasksRef = useRef(state.tasks);
-  const pullRequestReviewsRef = useRef(state.pullRequestReviews);
-  pullRequestReviewsRef.current = state.pullRequestReviews;
-  tasksRef.current = state.tasks;
+  const showNotice = useCallback((message: string) => dispatch({ type: "notice-raised", message }), []);
+  const update = useUpdate(showNotice, reportError);
 
   const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
 
   useEffect(() => {
     const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
-    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => {
-      if (notification.notification === "pull-request-reviews-updated" && "Notification" in window) {
-        for (const review of notification.reviews) {
-          const before = pullRequestReviewsRef.current.find((candidate) => candidate.id === review.id);
-          if (review.decision !== "needs-human" || before?.decision === "needs-human") continue;
-          new Notification(`PR cần bạn: ${review.repository} #${review.number}`, { body: review.reasons[0] ?? review.title });
-        }
-      }
-      if (notification.notification === "task-updated") {
-        const alert = alertFor(tasksRef.current.find((task) => task.id === notification.task.id), notification.task);
-        if (alert && "Notification" in window) new Notification(alert.title, { body: alert.body });
-      }
-      dispatch(toAction(notification));
-    });
+    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => dispatch(toAction(notification)));
     window.agentFleet
       .getStatus()
       .then((status) => dispatch({ type: "connection-changed", status }))
@@ -214,7 +237,7 @@ export function App() {
     void refreshWorkspaces();
   }, [state.connectionStatus, reloadSnapshot, refreshWorkspaces]);
 
-  const { confirm, dialog: confirmDialog } = useConfirm();
+  const { confirm, cancel: cancelConfirm, dialog: confirmDialog } = useConfirm();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const runSafely = async (action: () => Promise<void>) => {
@@ -269,7 +292,7 @@ export function App() {
       const run = await callDaemon("createRun", { projectId, prompt });
       dispatch({ type: "run-updated", run });
       dispatch({ type: "run-selected", runId: run.id, events: [] });
-      setIsNewRunOpen(false);
+      closeNewRun();
       return true;
     } catch (error) {
       reportError(error);
@@ -288,7 +311,7 @@ export function App() {
       dispatch({ type: "task-updated", task });
       dispatch({ type: "view-changed", view: "tasks" });
       dispatch({ type: "task-selected", taskId: task.id });
-      setIsNewTaskOpen(false);
+      closeNewTask();
       return true;
     } catch (error) {
       reportError(error);
@@ -310,6 +333,12 @@ export function App() {
       if (!isConfirmed) return;
       dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
     });
+  const markDoneElsewhere = async (taskId: string, reference: DoneElsewhereReference) => {
+    const task = await callDaemon("closeTaskDoneElsewhere", { taskId, ...reference, closedBy: "app-user" });
+    dispatch({ type: "task-updated", task });
+    dispatch({ type: "task-selected", taskId });
+    closeDoneElsewhere();
+  };
   const archiveTask = (taskId: string) =>
     runSafely(async () => {
       for (const task of await callDaemon("archiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
@@ -333,6 +362,7 @@ export function App() {
       start: startTask,
       hold: holdTask,
       pass: passTask,
+      markDoneElsewhere: setDoneElsewhereTaskId,
       archive: archiveTask,
       unarchive: unarchiveTask,
       openUrl: (url) => window.open(url, "_blank"),
@@ -345,6 +375,20 @@ export function App() {
     runSafely(async () => {
       const opened = await window.agentFleet.openTaskFile(path);
       if (!opened.ok) throw new Error(opened.error);
+    });
+  const confirmSetup = (targets: readonly SetupTarget[]) =>
+    runSafely(async () => {
+      if (targets.length === 0) return;
+      const describeItem = (target: SetupTarget, item: string) => (targets.length > 1 ? `PR #${target.number}: ${personTodoText(item)}` : personTodoText(item));
+      const isConfirmed = await confirm({
+        title: "Is this setup done?",
+        message: "Agent Fleet ticks these boxes in the pull request and notes that you confirmed them. The pull request still merges only when CI passes, the review is clear and there is no conflict.",
+        items: [...new Set(targets.flatMap((target) => target.items.map((item) => describeItem(target, item))))],
+        confirmLabel: "Yes, it is done",
+        tone: "default",
+      });
+      if (!isConfirmed) return;
+      for (const { url, items } of targets) dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("confirmPullRequestSetup", { url, items }) });
     });
   const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
   const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
@@ -425,6 +469,8 @@ export function App() {
     [reportError],
   );
 
+  const requestTaskSummary = useCallback((taskId: string) => void callDaemon("summarizeTaskOnOpen", { taskId }).catch(reportError), [reportError]);
+
   const loadDiff = async (runId: string): Promise<string> => {
     try {
       return (await callDaemon("getRunDiff", { runId })).diff;
@@ -450,6 +496,29 @@ export function App() {
       await callDaemon("deleteRunWorktree", { runId, isUnmergedBranchConfirmed: true });
     });
 
+  const showWindowWithoutDialogs = () => {
+    window.agentFleet.showWindow().catch(reportError);
+    dispatch({ type: "task-deselected" });
+    dispatch({ type: "run-deselected" });
+    closeMenu();
+    cancelConfirm();
+    closeDoneElsewhere();
+    update.closeDialog();
+    setNewRunDialog(setAsideWhenOpen);
+    setNewTaskDialog(setAsideWhenOpen);
+  };
+
+  const openAttentionItem = (item: AttentionItem) => {
+    showWindowWithoutDialogs();
+    dispatch({ type: "view-changed", view: item.taskId ? "tasks" : "prs" });
+    if (item.taskId) {
+      dispatch({ type: "task-selected", taskId: item.taskId });
+      return;
+    }
+    const [url] = item.pullRequestUrls;
+    setFocusedPullRequest(url ? { url } : null);
+  };
+
   const allGroups = groupProjectsByWorkspace(state.workspaces, state.projects);
   const visibleGroups = applyBoardFilter(allGroups, state.filter);
   const visibleProjectIds = new Set(visibleGroups.flatMap((group) => group.members.map((member) => member.project.id)));
@@ -461,6 +530,7 @@ export function App() {
   const editingWorkspace = state.workspaces.find((workspace) => workspace.id === state.editingContextWorkspaceId);
   const preferredProjectId = visibleGroups.length === 1 && visibleGroups[0]?.members.length === 1 ? (visibleGroups[0].members[0]?.project.id ?? null) : null;
   const title = describeBoardTitle(state.filter, visibleGroups);
+  const doneElsewhereTask = state.tasks.find((task) => task.id === doneElsewhereTaskId);
   const selectedTask = state.tasks.find((task) => task.id === state.selectedTaskId);
   const visibleTasks = state.tasks.filter((task) => visibleProjectIds.has(task.homeProjectId));
   const featureFilter: FeatureFilter =
@@ -470,6 +540,26 @@ export function App() {
         ? { kind: "feature", id: featureFilterValue }
         : { kind: "all" };
   const filteredTasks = filterByTime(filterByFeature(visibleTasks, featureFilter), state.runs, timeRange, now, customRange);
+  const prReviewer = state.daemonInfo?.workers.find((worker) => worker.id === PR_REVIEWER_ID) ?? null;
+  const pullRequestData = state.daemonInfo && state.areReviewsLoaded ? collectPullRequestData(state.tasks, state.pullRequestReviews, prReviewer) : undefined;
+  const board: BoardContext = { tasksById: new Map(state.tasks.map((task) => [task.id, task])), now, rescuerActs: doesRescuerAct(state.daemonInfo), pullRequests: pullRequestData };
+  const attentionItems = attentionItemsOf(state.tasks, board);
+  const isAttentionKnown = state.areTasksLoaded && pullRequestData !== undefined;
+  const openBoardFor = (items: readonly AttentionItem[]) => {
+    showWindowWithoutDialogs();
+    chooseView("tasks");
+    setTaskLayout("board");
+    const isHidden = (taskId: string | null) => state.tasks.some((task) => task.id === taskId) && !filteredTasks.some((task) => task.id === taskId);
+    if (!items.some((item) => isHidden(item.taskId))) return;
+    dispatch({ type: "filter-changed", filter: { kind: "all" } });
+    setFeatureFilterValue(ALL_FEATURES);
+    setTimeRange("all");
+  };
+  useAttention({ items: attentionItems, settlingKeys: settlingKeysOf(state.tasks, board), isKnown: isAttentionKnown, areNotificationsOn, openItem: openAttentionItem, openBoard: openBoardFor, reportError });
+  const stoppedTasks = filteredTasks.filter((task) => task.stage === "failed" && !task.integrationBranch).length;
+  const hasDaemonAnswered = state.daemonInfo !== null;
+  const panelKey = `${refreshCount}-${hasDaemonAnswered}`;
+  const reportPanelError = hasDaemonAnswered ? reportError : ignoreUntilConnected;
   const hasDrawer = Boolean(selectedRun || editingWorkspace || selectedTask);
 
   return (
@@ -489,7 +579,12 @@ export function App() {
       <section className="main">
         <header className="top">
           <h1>{title}</h1>
-          <StatsBar runs={visibleRuns} stoppedTasks={visibleTasks.filter((task) => task.stage === "failed" || task.stage === "rejected").length} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
+          <StatsBar runs={visibleRuns} stoppedTasks={stoppedTasks} runningEverywhere={runningEverywhere} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} />
+          {isAttentionKnown && (
+            <button type="button" className={attentionItems.length > 0 ? "needs-you-count active" : "needs-you-count"} data-testid="needs-you-count" onClick={() => chooseView(attentionItems.length > 0 && attentionItems.every((item) => item.taskId === null) ? "prs" : "tasks")}>
+              <b>{attentionItems.length}</b> {attentionItems.length === 1 ? "thing needs you" : "things need you"}
+            </button>
+          )}
           <span className={`connection connection-${state.connectionStatus}`} data-testid="connection-status">
             daemon {state.connectionStatus}
           </span>
@@ -498,6 +593,9 @@ export function App() {
               Reconnect
             </button>
           )}
+          {update.status && <UpdateButton status={update.status} onOpen={update.openDialog} />}
+          <NotificationSwitch areOn={areNotificationsOn} onChange={changeNotifications} />
+          <ThemeSelect />
         </header>
         <div className="toolbar">
           <div className="tabs" role="tablist">
@@ -509,7 +607,7 @@ export function App() {
                 data-testid={`tab-${view}`}
                 aria-selected={state.view === view}
                 className={state.view === view ? "on" : undefined}
-                onClick={() => dispatch({ type: "view-changed", view })}
+                onClick={() => chooseView(view)}
               >
                 {label}
               </button>
@@ -519,22 +617,22 @@ export function App() {
             <button type="button" className="ghost" data-testid="refresh-button" title="Reload everything from the daemon, keeping this tab" disabled={state.connectionStatus !== "connected"} onClick={refreshAll}>
               ↻ Refresh
             </button>
-            <button type="button" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setIsNewRunOpen(true)}>
+            <button type="button" data-testid="open-new-run" disabled={state.projects.length === 0} onClick={() => setNewRunDialog("open")}>
               + Quick run
             </button>
-            <button type="button" className="primary" data-testid="open-new-task" disabled={state.projects.length === 0} onClick={() => setIsNewTaskOpen(true)}>
+            <button type="button" className="primary" data-testid="open-new-task" disabled={state.projects.length === 0} onClick={() => setNewTaskDialog("open")}>
               + New task
             </button>
           </div>
         </div>
-        {isNewRunOpen && (
-          <Modal title="Quick run (one agent, no plan)" onClose={closeNewRun}>
+        {newRunDialog !== "closed" && (
+          <Modal title="Quick run (one agent, no plan)" isSetAside={newRunDialog === "set-aside"} onClose={closeNewRun}>
             <NewRunForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateRun={createRun} />
           </Modal>
         )}
-        {isNewTaskOpen && (
-          <Modal title="New task for the agent team" onClose={closeNewTask}>
-            <NewTaskForm projects={state.projects} preferredProjectId={preferredProjectId} onCreateTask={createTask} onError={reportError} />
+        {newTaskDialog !== "closed" && (
+          <Modal title="New task for the agent team" isSetAside={newTaskDialog === "set-aside"} onClose={closeNewTask}>
+            <NewTaskForm projects={state.projects} tasks={state.tasks} preferredProjectId={preferredProjectId} onCreateTask={createTask} onError={reportError} />
           </Modal>
         )}
         {state.noticeMessage && (
@@ -574,8 +672,20 @@ export function App() {
               </>
             ) : state.view === "tasks" ? (
               <>
-                <SweepPanel key={refreshCount} onError={reportError} />
-                <ActiveAgents agents={activeAgents} pausedUntil={state.daemonInfo?.pausedUntil ?? null} maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null} now={now} onSelectRun={selectRun} onResumeNow={() => callDaemon("resumeAfterUsageLimit", {}).then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo })).catch(reportError)} />
+                <ActivityPanel
+                  key={panelKey}
+                  agents={activeAgents}
+                  pausedUntil={state.daemonInfo?.pausedUntil ?? null}
+                  maxConcurrentRuns={state.daemonInfo?.maxConcurrentRuns ?? null}
+                  now={now}
+                  onSelectRun={selectRun}
+                  onResumeNow={() =>
+                    callDaemon("resumeAfterUsageLimit", {})
+                      .then((daemonInfo) => dispatch({ type: "daemon-info-loaded", daemonInfo }))
+                      .catch(reportError)
+                  }
+                  onError={reportPanelError}
+                />
                 <div className="task-view-tools">
                 <div className="layout-switch" role="tablist">
                   {(["board", "list"] as const).map((layout) => (
@@ -610,7 +720,7 @@ export function App() {
                 </div>
                 {taskLayout === "board" && (
                   <FeatureStrip
-                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active.filter((feature) => feature.stage !== "done")}
+                    features={splitArchived(listFeatures(filteredTasks), state.tasks, now).active.filter((feature) => feature.stage !== "done" && feature.stage !== "not-needed")}
                     tasks={state.tasks}
                     onOpen={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onStart={startFeature}
@@ -626,24 +736,25 @@ export function App() {
                 ) : taskLayout === "list" ? (
                   <TaskList
                     tasks={filteredTasks}
+                    board={board}
                     projects={state.projects}
                     activeAgentsByTask={groupByTask(activeAgents)}
                     onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                     onDeleteTasks={deleteTasks}
                     onTaskContextMenu={openTaskMenu}
-                    now={now}
                   />
                 ) : (
                 <TasksView
                   activeAgentsByTask={groupByTask(activeAgents)}
                   tasks={filteredTasks}
+                  board={board}
                   projects={state.projects}
                   selectedTaskId={state.selectedTaskId}
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                   onStartTask={startTask}
                   onHoldTask={holdTask}
+                  onConfirmSetup={confirmSetup}
                   onTaskContextMenu={openTaskMenu}
-                  now={now}
                 />
                 )}
               </>
@@ -652,7 +763,11 @@ export function App() {
                 tasks={state.tasks}
                 projects={state.projects}
                 reviews={state.pullRequestReviews}
-                worker={state.daemonInfo?.workers.find((worker) => worker.id === "pr-reviewer") ?? null}
+                worker={prReviewer}
+                data={pullRequestData}
+                rescuerActs={board.rescuerActs}
+                focus={focusedPullRequest}
+                onConfirmSetup={confirmSetup}
                 now={now}
                 onOpenTask={(taskId) => dispatch({ type: "task-selected", taskId })}
                 onReviewAgain={(id) => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", { id }) }))}
@@ -689,7 +804,7 @@ export function App() {
                 }}
                 onRunNow={async (workerId) => {
                   try {
-                    if (workerId === "pr-reviewer") dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
+                    if (workerId === PR_REVIEWER_ID) dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
                     else await callDaemon("runWorkerNow", { id: workerId });
                     dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
                   } catch (error) {
@@ -698,12 +813,15 @@ export function App() {
                 }}
               />
             ) : state.view === "workflows" ? (
-              <TeamView key={refreshCount} onError={reportError} section="workflows" />
+              <TeamView key={panelKey} onError={reportPanelError} section="workflows" />
             ) : (
               <>
                 <AgentsView
                   daemonInfo={state.daemonInfo}
                   onSetMaxConcurrentRuns={setMaxConcurrentRuns}
+                  currentVersion={update.status?.currentVersion ?? null}
+                  isCheckingForUpdates={update.isChecking}
+                  onCheckForUpdates={update.checkNow}
                   onRestartDaemon={() => {
                     if (!window.confirm("Khởi động lại daemon? Agent đang chạy sẽ dừng, rồi task chạy tiếp từ đúng bước khi daemon lên lại.")) return;
                     window.agentFleet
@@ -714,17 +832,20 @@ export function App() {
                       .catch(reportError);
                   }}
                 />
-                <TeamView key={`agents-${refreshCount}`} onError={reportError} section="agents" />
-                <StoragePanel key={refreshCount} onError={reportError} onCleared={reloadSnapshot} />
+                <TeamView key={`agents-${panelKey}`} onError={reportPanelError} section="agents" />
+                <StoragePanel key={panelKey} onError={reportPanelError} onCleared={reloadSnapshot} />
               </>
             )}
           </div>
           {selectedTask && (
             <TaskDetail
+              key={selectedTask.id}
               task={selectedTask}
               tasks={state.tasks}
               projects={state.projects}
               runs={state.runs}
+              board={board}
+              onSummaryMissing={requestTaskSummary}
               onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}
               onLoadDocuments={loadTaskDocuments}
               onApprove={approveTask}
@@ -732,6 +853,7 @@ export function App() {
               onResubmit={resubmitTask}
               onStart={startTask}
               onPass={passTask}
+              onMarkDoneElsewhere={setDoneElsewhereTaskId}
               onHold={holdTask}
               onDelete={deleteTask}
               onRequestChanges={requestTaskChanges}
@@ -741,8 +863,14 @@ export function App() {
               onOpenFile={openTaskFile}
               onArchive={archiveTask}
               onUnarchive={unarchiveTask}
-              onClose={() => dispatch({ type: "task-deselected" })}
+              onConfirmSetup={confirmSetup}
+              onClose={doneElsewhereTask ? keepOpen : () => dispatch({ type: "task-deselected" })}
             />
+          )}
+          {doneElsewhereTask && (
+            <Modal title={doneElsewhereLabelOf(doneElsewhereTask) ?? DONE_ELSEWHERE_LABEL} onClose={closeDoneElsewhere}>
+              <DoneElsewhereForm key={doneElsewhereTask.id} task={doneElsewhereTask} onSubmit={(reference) => markDoneElsewhere(doneElsewhereTask.id, reference)} />
+            </Modal>
           )}
           {editingWorkspace && (
             <ContextEditor
@@ -768,6 +896,7 @@ export function App() {
         </div>
       </section>
       {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
+      {update.isDialogOpen && update.status?.latest && <UpdateDialog status={update.status} latest={update.status.latest} onClose={update.closeDialog} />}
       {confirmDialog}
     </div>
   );

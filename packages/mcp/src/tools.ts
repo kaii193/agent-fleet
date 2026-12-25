@@ -1,4 +1,5 @@
 import type { AgentProfile, Project, Run, Task, TaskMode, TaskStage, Workflow, Workspace } from "@agent-fleet/shared";
+import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { CallDaemon } from "./daemon-caller.ts";
 import { readTaskWritingGuide, skillsDirectory } from "./writing-guide.ts";
@@ -19,11 +20,15 @@ const MAX_DOCUMENT_CHARACTERS = 20_000;
 const MIN_TASK_ID_PREFIX = 4;
 const DEFAULT_TASK_LIMIT = 20;
 const MAX_TASK_LIMIT = 100;
-const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected"] as const satisfies readonly TaskStage[];
+const TASK_STAGES = ["on-hold", "backlog", "checking", "needs-input", "planning", "awaiting-approval", "developing", "reviewing", "done", "failed", "rejected", "not-needed"] as const satisfies readonly TaskStage[];
 const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 const DEFAULT_GOAL_ROUNDS = 8;
 const MAX_GOAL_ROUNDS = 30;
+const TASK_GROUPING_NOTE =
+  "Put related work in one repository into one task, or into one parent task with sub-tasks when the diff would be too large to review; never make small tasks that only wait for each other. A task with `depends_on` starts as soon as the earlier task is finished, on top of its open pull request, and its own pull request merges after that one; when the two are in different repositories or go into different target branches, or it depends on two separate branches, it waits for the merge by itself.";
+const DEPENDS_ON_DESCRIPTION = "Task ids (or unique prefixes) that must be finished first. In the same repository their pull requests may still be open: this task starts from that branch.";
+const WAIT_FOR_MERGE_DESCRIPTION = "true only when the task truly needs the merged version of the tasks in `depends_on`, for example something released or deployed from the target branch. Default false: it starts once they are finished, even while their pull requests are open.";
 const APPROVAL_NOTE = "A new task is checked by the supervisor at once and, when ready, waits in Queued to run in priority order; with hold it waits On hold until it is started. start_tasks starts held tasks or resumes stopped ones when the user asks; approving, rejecting and requesting changes happen only in the app.";
 
 function defineTool<Schema extends z.ZodType>(definition: {
@@ -92,6 +97,12 @@ function truncate(text: string): string {
   return `${text.slice(0, MAX_DOCUMENT_CHARACTERS)}\n… (truncated; ${text.length - MAX_DOCUMENT_CHARACTERS} more characters in the file)`;
 }
 
+function describeRescueGiveUp({ rescueGaveUp }: Task) {
+  if (!rescueGaveUp) return null;
+  const { rootCause, why, needed, rescues, at } = rescueGaveUp;
+  return { rootCause, why, needed, rescues, at };
+}
+
 function summarizeTask(task: Task, projects: readonly Project[]) {
   return {
     taskId: task.id,
@@ -103,6 +114,7 @@ function summarizeTask(task: Task, projects: readonly Project[]) {
     risk: task.risk ?? "decided by the supervisor",
     ...(task.integrationBranch ? { integrationBranch: task.integrationBranch, subTasks: task.dependsOn.length } : {}),
     ...(task.parentId ? { parentTaskId: task.parentId } : {}),
+    rescueGaveUp: describeRescueGiveUp(task),
     updatedAt: task.updatedAt,
   };
 }
@@ -117,18 +129,33 @@ function resolveMode(workflows: readonly Workflow[], args: { workflow?: string |
   return { kind: "auto" };
 }
 
+function describeNoLongerNeeded(task: Task): string {
+  const closing = task.closure ? describeClosure(task.closure) : "No longer needed.";
+  return isDoneElsewhere(task) ? `${closing} Tasks that depend on it go on.` : `${closing} Tasks that depend on it stay blocked until their dependencies are changed with update_task.`;
+}
+
+function describeDependencyWait({ dependencyWait }: Task): string {
+  if (!dependencyWait) return "";
+  const { finish, merge, reason } = dependencyWait;
+  const finishing = finish.length > 0 ? [`${finish.length} earlier task(s) finish`] : [];
+  const merging = merge.length > 0 ? [`${merge.length} earlier task(s) are merged${reason ? ` (${reason})` : ""}`] : [];
+  return [...finishing, ...merging, ""].join(" and ");
+}
+
 function describeNextStep(task: Task): string {
   const step = task.steps[task.stepIndex];
   if (task.stage === "on-hold" && task.readinessNote && !task.isChecked) return `Blocked and put back On hold: ${task.readinessNote}. Fix the task with update_task (it is checked again), then start it with start_tasks when the user asks.`;
   if (task.stage === "on-hold") return task.isChecked ? "On hold, checked and Ready: start_tasks runs it when the user asks." : "On hold: nothing runs until it is started (start_tasks when the user asks, or the app).";
   if (task.stage === "backlog" && !task.isChecked) return "Queued; the supervisor checks it before it runs.";
-  if (task.stage === "backlog") return task.dependsOn.length > 0 ? "Checked and ready; it runs when its dependencies are merged and a slot is free." : "Checked and ready; it runs when a slot is free.";
+  if (task.stage === "backlog") return `Checked and ready; it runs when ${describeDependencyWait(task)}a slot is free.`;
   if (task.stage === "checking") return "The supervisor is checking whether the task is ready (goal and a runnable proof).";
   if (task.stage === "needs-input") return `Not ready: ${task.readinessNote ?? "see the task"}. Fix it with update_task; it goes back to the backlog.`;
   if (task.stage === "awaiting-approval") return `Waiting for a person to approve the ${step?.role === "plan" ? "plan" : "review"} in the Agent Fleet app.`;
   if (task.stage === "done") return "Finished; the developers' work was gathered into a fleet/ branch of each repository.";
+  if (task.rescueGaveUp) return `The Task Rescue Worker gave up on it and nothing runs until its owner decides. Root cause: ${task.rescueGaveUp.rootCause} To decide: ${task.rescueGaveUp.needed} When the user asks: answer_task gives the answer and resumes it, update_task changes the task (the worker then looks at it again), start_tasks resumes it as it is.`;
   if (task.stage === "failed") return `Stopped: ${task.failureSummary ?? task.failureReason ?? "unknown reason"}. When the user asks, start_tasks resumes it from the step that stopped.`;
   if (task.stage === "rejected") return "Rejected by a person.";
+  if (task.stage === "not-needed") return describeNoLongerNeeded(task);
   return `Agents are working on the ${step?.role ?? task.stage} step.`;
 }
 
@@ -279,7 +306,8 @@ export const TOOLS: readonly McpTool[] = [
     title: "Add a task to Agent Fleet",
     description: [
       "Before writing the first task in a conversation, call get_task_writing_guide and follow it.",
-      "Add a task to Agent Fleet. The supervisor judges its risk at once and it waits in Queued, running by priority (P0 first) once its dependencies are merged. It is never sent back for input: a planner clarifies it and decides what is open, writes the acceptance criteria in plain words with how each is shown (a screenshot, a curl call or a script), the developer works until each is proven, and QC tests every criterion itself before the pull request opens. Set `hold` when the user says not to do it yet (for example a later sprint): it then waits On hold, unchecked, until a person drags it to Queued in the app.",
+      "Add a task to Agent Fleet. The supervisor judges its risk at once and it waits in Queued, running by priority (P0 first). It is never sent back for input: a planner clarifies it and decides what is open, writes the acceptance criteria in plain words with how each is shown (a screenshot, a curl call or a script), the developer works until each is proven, and QC tests every criterion itself before the pull request opens. Set `hold` when the user says not to do it yet (for example a later sprint): it then waits On hold, unchecked, until a person drags it to Queued in the app.",
+      TASK_GROUPING_NOTE,
       "Write the description as a task prompt: the end state, real constraints, and a 'Done when' list of what a user or caller sees. `goal` is optional: the planner turns the 'Done when' list into the criteria the developer loops on.",
       "Leave `workflow` empty to let the risk choose it; set `goal_only` for small tasks that need no plan.",
       APPROVAL_NOTE,
@@ -293,7 +321,8 @@ export const TOOLS: readonly McpTool[] = [
       goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional().describe(`Failed checks before the loop gives up (default ${DEFAULT_GOAL_ROUNDS}).`),
       priority: z.enum(PRIORITIES).optional().describe("P0 (urgent) … P3 (low); default P2."),
       risk: z.enum(RISKS).optional().describe("Leave empty for the supervisor to judge. high = auth, payments, migrations, contract changes, CI."),
-      depends_on: z.array(z.string()).optional().describe("Task ids (or unique prefixes) that must be done first."),
+      depends_on: z.array(z.string()).optional().describe(DEPENDS_ON_DESCRIPTION),
+      wait_for_merge: z.boolean().optional().describe(WAIT_FOR_MERGE_DESCRIPTION),
       workflow: z.string().optional().describe("Force a workflow by name; empty = chosen by risk."),
       goal_only: z.boolean().optional().describe("Skip planning: only the goal loop (needs `goal`)."),
       review: z.boolean().optional().describe("With goal_only: also review before gathering."),
@@ -320,6 +349,7 @@ export const TOOLS: readonly McpTool[] = [
         priority: args.priority ?? "P2",
         risk: args.risk ?? null,
         dependsOn: resolveDependencies(tasks, args.depends_on),
+        waitForMerge: args.wait_for_merge ?? false,
         targetBranch: args.target_branch?.trim() || null,
         parentId: args.parent?.trim() ? findTask(tasks, args.parent).id : null,
         integrationBranch: args.integration_branch?.trim() || null,
@@ -333,7 +363,7 @@ export const TOOLS: readonly McpTool[] = [
     name: "update_task",
     title: "Fix a task that has not run or has stopped",
     description:
-      "Change a task that is On hold, in the backlog, sent back as 'needs input' by the supervisor, or Stopped. Only the fields you pass change. A 'needs input' task goes back to the backlog to be checked again. A Stopped task keeps its finished steps; fix its goal or description here, then resume it with start_tasks.",
+      "Change a task that is On hold, in the backlog, sent back as 'needs input' by the supervisor, or Stopped. Only the fields you pass change. A 'needs input' task goes back to the backlog to be checked again. A Stopped task keeps its finished steps; fix its goal or description here, then resume it with start_tasks. Set `wait_for_merge` only when the task truly needs the merged version of the tasks it depends on; otherwise it starts once they are finished, on top of their open pull request.",
     input: z.object({
       task_id: z.string().min(1).describe("Task id or unique prefix."),
       title: z.string().min(1).max(200).optional(),
@@ -343,7 +373,8 @@ export const TOOLS: readonly McpTool[] = [
       goal_rounds: z.number().int().min(1).max(MAX_GOAL_ROUNDS).optional(),
       priority: z.enum(PRIORITIES).optional(),
       risk: z.enum([...RISKS, "auto"]).optional().describe("auto = let the supervisor judge."),
-      depends_on: z.array(z.string()).optional(),
+      depends_on: z.array(z.string()).optional().describe(`Replaces the earlier tasks. ${DEPENDS_ON_DESCRIPTION}`),
+      wait_for_merge: z.boolean().optional().describe(WAIT_FOR_MERGE_DESCRIPTION),
       workflow: z.string().optional(),
       goal_only: z.boolean().optional(),
       review: z.boolean().optional(),
@@ -367,6 +398,7 @@ export const TOOLS: readonly McpTool[] = [
           priority: args.priority ?? task.priority,
           risk: args.risk === undefined ? task.risk : args.risk === "auto" ? null : args.risk,
           dependsOn: args.depends_on === undefined ? task.dependsOn : resolveDependencies(tasks, args.depends_on),
+          waitForMerge: args.wait_for_merge ?? task.waitForMerge,
           targetBranch: args.target_branch === undefined ? task.targetBranch : args.target_branch.trim() || null,
           parentId: args.parent === undefined ? task.parentId : args.parent.trim() ? findTask(tasks, args.parent).id : null,
           integrationBranch: task.integrationBranch,
@@ -379,7 +411,7 @@ export const TOOLS: readonly McpTool[] = [
   defineTool({
     name: "list_tasks",
     title: "List Agent Fleet tasks",
-    description: "List Agent Fleet tasks, newest first, optionally only those in one stage.",
+    description: "List Agent Fleet tasks, newest first, optionally only those in one stage. `rescueGaveUp` is set on a stopped task the Task Rescue Worker will not touch again: its root cause and what its owner must decide; null on every other task.",
     input: z.object({
       stage: z.enum(TASK_STAGES).optional().describe("Only tasks in this stage."),
       limit: z.number().int().min(1).max(MAX_TASK_LIMIT).optional().describe(`How many tasks to return (default ${DEFAULT_TASK_LIMIT}).`),
@@ -396,7 +428,7 @@ export const TOOLS: readonly McpTool[] = [
   defineTool({
     name: "get_task",
     title: "Get an Agent Fleet task",
-    description: "Show one task in detail: stage, what happens next, the order repositories change in, every agent run, the review verdict, and the plan and review documents.",
+    description: "Show one task in detail: stage, what happens next, the order repositories change in, every agent run, the review verdict, and the plan and review documents. For a task the Task Rescue Worker gave up on, `rescueGaveUp` holds the root cause, why it gave up and what to decide; `rescueAttempts` lists each rescue.",
     input: z.object({ task_id: z.string().min(1).describe(`Task id, or a unique prefix of at least ${MIN_TASK_ID_PREFIX} characters.`) }),
     async run(args, daemon) {
       const [tasks, projects, runs, agents] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {}), daemon("listRuns", {}), daemon("listAgents", {})]);
@@ -409,12 +441,17 @@ export const TOOLS: readonly McpTool[] = [
         goal: task.goal,
         githubIssue: task.source?.url ?? null,
         dependsOn: task.dependsOn.map((dependencyId) => tasks.find((candidate) => candidate.id === dependencyId)?.title ?? dependencyId),
+        waitForMerge: task.waitForMerge,
+        waitsFor: task.dependencyWait,
+        buildsOnPullRequest: task.stack?.prUrl ?? null,
         readinessNote: task.readinessNote,
         next: describeNextStep(task),
+        rescueAttempts: task.rescueAttempts ?? [],
         steps: describeWorkflow(task, agents),
         currentStep: task.steps[task.stepIndex]?.role ?? null,
         repositoryOrder: task.repoOrder.map((group) => group.map(projectName)),
         reviewVerdict: task.reviewVerdict,
+        closure: task.closure ?? null,
         failureSummary: task.failureSummary,
         failureReason: task.failureReason,
         runs: runs
@@ -478,6 +515,22 @@ export const TOOLS: readonly McpTool[] = [
         }
       }
       return { stopped, refused };
+    },
+  }),
+  defineTool({
+    name: "mark_done_elsewhere",
+    title: "Mark an Agent Fleet task as done elsewhere",
+    description:
+      "Close a task whose work was already done outside it, and record where: exactly one of `commit` (on the branch the task's work goes into) or `pull_request` (merged). The task moves to No longer needed and the tasks that depend on it go on. It works on a task that is On hold, Queued, waiting for a person, Stopped or Rejected, with no agent running and no unfinished sub-task. Use it only when the user says the work is done elsewhere; it cannot be undone, but calling it again with another reference corrects where the work was done.",
+    input: z.object({
+      task_id: z.string().min(1).describe(`Task id, or a unique prefix of at least ${MIN_TASK_ID_PREFIX} characters.`),
+      commit: z.string().optional().describe("The commit that did the work: 7 to 40 characters of its hash."),
+      pull_request: z.string().optional().describe("Full link of the merged pull request that did the work, in this or another repository."),
+    }),
+    async run(args, daemon) {
+      const [tasks, projects] = await Promise.all([daemon("listTasks", {}), daemon("listProjects", {})]);
+      const task = await daemon("closeTaskDoneElsewhere", { taskId: findTask(tasks, args.task_id).id, commit: args.commit ?? null, pullRequest: args.pull_request ?? null, closedBy: "mcp-user" });
+      return { ...summarizeTask(task, projects), closure: task.closure ?? null, next: describeNextStep(task) };
     },
   }),
   defineTool({

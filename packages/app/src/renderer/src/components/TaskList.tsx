@@ -1,10 +1,10 @@
 import { useState, type CSSProperties, type MouseEvent } from "react";
 import type { Project, Task } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
+import { BOARD_GROUPS, groupKeyOf, type BoardContext, type GroupKey } from "../board-groups";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { AgentChip } from "./ActiveAgents";
-import { isInLane, LANES, TaskStageBadge, type LaneKey } from "./TasksView";
-import { splitArchived } from "../task-archive";
+import { TaskStageBadge } from "./TasksView";
 
 function FeatureCell({ task, tasks }: { task: Task; tasks: readonly Task[] }) {
   const featureId = featureIdOf(task);
@@ -20,34 +20,31 @@ function FeatureCell({ task, tasks }: { task: Task; tasks: readonly Task[] }) {
 
 interface TaskListProps {
   tasks: readonly Task[];
+  board: BoardContext;
   projects: readonly Project[];
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
   onSelectTask: (taskId: string) => void;
   onDeleteTasks: (taskIds: readonly string[]) => Promise<void>;
   onTaskContextMenu: (task: Task, event: MouseEvent) => void;
-  now: Date;
 }
 
-const ARCHIVED = "archived";
-const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+const DELETABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
 const ALL = "all";
 
 function formatWhen(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, onDeleteTasks, onTaskContextMenu, now }: TaskListProps) {
+export function TaskList({ tasks, board, projects, activeAgentsByTask, onSelectTask, onDeleteTasks, onTaskContextMenu }: TaskListProps) {
   const [query, setQuery] = useState("");
-  const [lane, setLane] = useState<LaneKey | typeof ALL | typeof ARCHIVED>(ALL);
-  const archivedIds = new Set(splitArchived(tasks, tasks, now).archived.map((task) => task.id));
+  const [chosenGroup, setChosenGroup] = useState<GroupKey | typeof ALL>(ALL);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
 
   const projectName = (projectId: string) => projects.find((project) => project.id === projectId)?.name ?? "unknown";
-  const chosenLane = lane === ALL || lane === ARCHIVED ? null : (LANES.find((candidate) => candidate.key === lane) ?? null);
   const needle = query.trim().toLowerCase();
   const visible = [...tasks]
-    .filter((task) => (lane === ARCHIVED ? archivedIds.has(task.id) : !chosenLane || isInLane(chosenLane, task)))
+    .filter((task) => chosenGroup === ALL || groupKeyOf(task, board) === chosenGroup)
     .filter((task) => !needle || task.title.toLowerCase().includes(needle) || projectName(task.homeProjectId).toLowerCase().includes(needle))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const selectable = visible.filter((task) => DELETABLE_STAGES.has(task.stage));
@@ -77,14 +74,13 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
     <section className="task-list" data-testid="task-list">
       <div className="task-list-toolbar">
         <input data-testid="task-list-search" placeholder="Search title or repository" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <select data-testid="task-list-lane" value={lane} onChange={(event) => setLane(event.target.value as LaneKey | typeof ALL | typeof ARCHIVED)}>
+        <select data-testid="task-list-group" value={chosenGroup} onChange={(event) => setChosenGroup(event.target.value as GroupKey | typeof ALL)}>
           <option value={ALL}>All stages ({tasks.length})</option>
-          {LANES.map((candidate) => (
-            <option key={candidate.key} value={candidate.key}>
-              {candidate.title} ({tasks.filter((task) => candidate.stages.includes(task.stage)).length})
+          {BOARD_GROUPS.map((group) => (
+            <option key={group.key} value={group.key}>
+              {group.title} ({tasks.filter((task) => groupKeyOf(task, board) === group.key).length})
             </option>
           ))}
-          <option value={ARCHIVED}>Archived ({archivedIds.size})</option>
         </select>
         <span className="muted">{visible.length} shown</span>
         <button type="button" className="danger" data-testid="task-list-delete" disabled={selectedVisible.length === 0 || isDeleting} onClick={deleteSelected}>
@@ -138,7 +134,7 @@ export function TaskList({ tasks, projects, activeAgentsByTask, onSelectTask, on
                   </td>
                   <td>
                     <TaskStageBadge stage={task.stage} />
-                    {archivedIds.has(task.id) && <span className="chip">Archived</span>}
+                    {groupKeyOf(task, board) === "archived" && <span className="chip">Archived</span>}
                   </td>
                   <td className="mono">{projectName(task.homeProjectId)}</td>
                   <td>

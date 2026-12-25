@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { CreateTaskParams, Project, TaskPriority, TaskRisk, Workflow } from "@agent-fleet/shared";
+import type { CreateTaskParams, Project, Task, TaskPriority, TaskRisk, Workflow } from "@agent-fleet/shared";
+import { isDoneForDependents } from "@agent-fleet/shared";
 import { callDaemon } from "../daemon-api";
 import { ROLE_LABELS } from "./TeamView";
 
@@ -7,6 +8,7 @@ export type TaskDraft = CreateTaskParams;
 
 interface NewTaskFormProps {
   projects: readonly Project[];
+  tasks: readonly Task[];
   preferredProjectId: string | null;
   onCreateTask: (draft: TaskDraft) => Promise<boolean>;
   onError: (error: unknown) => void;
@@ -19,11 +21,17 @@ const MAX_GOAL_ROUNDS = 30;
 const PRIORITIES: readonly TaskPriority[] = ["P0", "P1", "P2", "P3"];
 const RISKS: readonly TaskRisk[] = ["low", "medium", "high"];
 const MODE_CHOICES: readonly ModeChoice[] = ["auto", "workflow", "goal-only"];
+const ENDED_WITHOUT_WORK: ReadonlySet<Task["stage"]> = new Set(["rejected", "not-needed"]);
 const MODE_LABELS: Record<ModeChoice, string> = { auto: "Auto (by risk)", workflow: "Pick a workflow", "goal-only": "Goal only" };
 
-export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onError }: NewTaskFormProps) {
+function canRunBefore(task: Task): boolean {
+  if (ENDED_WITHOUT_WORK.has(task.stage) || task.archivedAt !== null || task.fixesPullRequest || task.parentId) return false;
+  return !isDoneForDependents(task);
+}
+
+export function NewTaskForm({ projects, tasks, preferredProjectId, onCreateTask, onError }: NewTaskFormProps) {
   const [mode, setMode] = useState<ModeChoice>("auto");
-  const [chosenProjectId, setChosenProjectId] = useState("");
+  const [projectId, setProjectId] = useState(preferredProjectId ?? projects[0]?.id ?? "");
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [chosenWorkflowId, setChosenWorkflowId] = useState("");
   const [title, setTitle] = useState("");
@@ -34,16 +42,21 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
   const [risk, setRisk] = useState<TaskRisk | null>(null);
   const [isReviewed, setIsReviewed] = useState(false);
   const [isHeld, setIsHeld] = useState(false);
+  const [chosenEarlierIds, setChosenEarlierIds] = useState<readonly string[]>([]);
+  const [isWaitingForMerge, setIsWaitingForMerge] = useState(false);
   const [targetBranch, setTargetBranch] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const projectId = chosenProjectId || preferredProjectId || projects[0]?.id || "";
   const workflowId = chosenWorkflowId || workflows[0]?.id || "";
   const workflow = workflows.find((candidate) => candidate.id === workflowId);
+  const earlierTasks = tasks.filter(canRunBefore).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const dependsOn = chosenEarlierIds.filter((taskId) => earlierTasks.some((task) => task.id === taskId));
   const canSubmit = Boolean(title.trim()) && (mode !== "goal-only" || Boolean(goal.trim())) && (mode !== "workflow" || Boolean(workflowId));
 
   useEffect(() => {
     callDaemon("listWorkflows", {}).then(setWorkflows).catch(onError);
   }, [onError]);
+
+  const toggleEarlierTask = (taskId: string, isChosen: boolean) => setChosenEarlierIds(isChosen ? [...dependsOn, taskId] : dependsOn.filter((chosenId) => chosenId !== taskId));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -56,7 +69,8 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
       mode: mode === "workflow" ? { kind: "workflow", workflowId } : mode === "goal-only" ? { kind: "goal-only", review: isReviewed } : { kind: "auto" },
       priority,
       risk,
-      dependsOn: [],
+      dependsOn,
+      waitForMerge: dependsOn.length > 0 && isWaitingForMerge,
       targetBranch: targetBranch.trim() || null,
       parentId: null,
       integrationBranch: null,
@@ -67,6 +81,8 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
     setTitle("");
     setDescription("");
     setGoal("");
+    setChosenEarlierIds([]);
+    setIsWaitingForMerge(false);
   };
 
   if (projects.length === 0) return <p className="muted">Add a repository first.</p>;
@@ -82,7 +98,7 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
         ))}
       </div>
       <label htmlFor="task-project">Main repository</label>
-      <select id="task-project" data-testid="task-project-select" value={projectId} onChange={(event) => setChosenProjectId(event.target.value)}>
+      <select id="task-project" data-testid="task-project-select" value={projectId} onChange={(event) => setProjectId(event.target.value)}>
         {projects.map((project) => (
           <option key={project.id} value={project.id}>
             {project.name}
@@ -171,6 +187,26 @@ export function NewTaskForm({ projects, preferredProjectId, onCreateTask, onErro
           <input type="checkbox" data-testid="task-goal-review" checked={isReviewed} onChange={(event) => setIsReviewed(event.target.checked)} />
           Review before gathering
         </label>
+      )}
+      {earlierTasks.length > 0 && (
+        <fieldset className="earlier-tasks">
+          <legend>Run after</legend>
+          <div className="earlier-task-list" data-testid="task-earlier-list">
+            {earlierTasks.map((task) => (
+              <label key={task.id} className="inline">
+                <input type="checkbox" data-testid={`task-earlier-${task.id}`} checked={dependsOn.includes(task.id)} onChange={(event) => toggleEarlierTask(task.id, event.target.checked)} />
+                <span>
+                  {task.title} <span className="muted">· {projects.find((project) => project.id === task.homeProjectId)?.name ?? "unknown"}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <label className="inline">
+            <input type="checkbox" data-testid="task-wait-for-merge" disabled={dependsOn.length === 0} checked={dependsOn.length > 0 && isWaitingForMerge} onChange={(event) => setIsWaitingForMerge(event.target.checked)} />
+            Wait until they are merged
+          </label>
+          <p className="muted">Without it, this task starts as soon as they are finished, on top of their open pull request.</p>
+        </fieldset>
       )}
       <label className="inline">
         <input type="checkbox" data-testid="task-hold" checked={isHeld} onChange={(event) => setIsHeld(event.target.checked)} />

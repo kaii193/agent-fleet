@@ -1,5 +1,6 @@
 import { existsSync, unwatchFile, watchFile } from "node:fs";
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type {
   AgentProfile,
@@ -11,14 +12,19 @@ import type {
   StorageUsage,
   PullRequestReview,
   WorkerActivity,
+  UpdateReadiness,
   WorkerInfo,
   WorkerSettings,
   SweepPullRequest,
   SweepReport,
   SweepTaskNote,
+  TaskClosure,
+  TaskLanding,
+  TaskStack,
   SweepStoppedRun,
   IssueSource,
   RepositorySettings,
+  SetupConfirmation,
   SkillSummary,
   TaskDraftParams,
   TaskRisk,
@@ -52,7 +58,7 @@ import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceCo
 import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
-import { LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
+import { isAncestor, LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
 import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
@@ -61,11 +67,14 @@ import { probeOutcomeOf } from "./handover-gate.ts";
 import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
 import { killProcessTree, processStartedAt } from "./process-tree.ts";
-import { isProven, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
+import { isProven, mayMergeByItself, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
+import type { DependencyContext } from "./dependency-gate.ts";
+import { personWaitingNote } from "./landing-note.ts";
+import { StackKeeper, type MissingWork, type OpenLanding, type StackKeeperHost } from "./stack-keeper.ts";
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
 import { isUsageLimitMessage, usageLimitResetAt } from "./usage-limit.ts";
@@ -75,11 +84,15 @@ import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-
 import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
-import type { PlainSummarizer } from "./plain-summary.ts";
+import type { DescriptionSummarizer, DescriptionToSummarize, PlainSummarizer } from "./plain-summary.ts";
+import { parseClosureReference, verifyClosureReference, type ClosureReferenceInput } from "./closure-reference.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
+import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
 import { metadataProblems } from "./pr-metadata.ts";
+import { BackgroundWork } from "./background-work.ts";
+import { WorkHold } from "./work-hold.ts";
 
 export interface AgentSettings {
   executable: string;
@@ -121,6 +134,7 @@ export interface OrchestratorDependencies {
   now: () => Date;
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
+  summarizeDescription?: DescriptionSummarizer;
   // How long to wait before re-running a check that failed for a passing reason, and how often to
   // poll a service a "Ready when" start command is bringing up (phase 3).
   checkRetryDelaysMs?: readonly number[];
@@ -205,12 +219,13 @@ const WAITING_FOR_PERSON_LIMIT_MS = 2 * MS_PER_HOUR;
 const STALE_PULL_REQUEST_HOURS = 24;
 const MIN_CONCURRENT_RUNS = 1;
 const MAX_CONCURRENT_RUNS = 16;
-const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected"]);
-const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected"]);
+const FINISHED_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected", "not-needed"]);
+const DELETABLE_TASK_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "done", "failed", "rejected", "not-needed"]);
 const DEFAULT_REVIEW_ROUNDS = 20;
 const DEFAULT_CHECK_RETRY_DELAYS_MS: readonly number[] = [30_000, 60_000, 120_000];
 const DEFAULT_READY_POLL_MS = 3000;
 const DEFAULT_TARGET_BRANCH = "main";
+const ENV_FILE = ".env";
 const SHELL_COMMAND_PATTERN = /"command":"((?:[^"\\]|\\.)*)/;
 const TEAM_FILE_POLL_MS = 2000;
 const DEFAULT_RISK_WORKFLOW_IDS: Record<TaskRisk, string> = { low: "quick", medium: "standard", high: "high-risk" };
@@ -325,6 +340,7 @@ export class RunOrchestrator {
   private readonly pendingResolutions = new Map<string, () => void>();
   private workspaces: Workspace[];
   private readonly taskCoordinator: TaskCoordinator;
+  private readonly stackKeeper: StackKeeper;
   private readonly team: TeamRegistry;
   private readonly issuePoller: IssuePoller;
   private teamFile: TeamFileStatus = { path: null, loadedAt: null, error: null };
@@ -334,11 +350,16 @@ export class RunOrchestrator {
   private riskWorkflows: RiskWorkflows = {};
   private pumping: Promise<void> = Promise.resolve();
   private readonly pulling = new Set<string>();
+  private readonly background = new BackgroundWork();
+  private readonly workHold = new WorkHold(() => this.pumpTasks());
+  private isShuttingDown = false;
   private latestSweep: SweepReport | null = null;
   private maxConcurrentRunsOverride: number | null = null;
   private pausedUntil: Date | null = null;
   private sweepInFlight: Promise<SweepReport> | null = null;
   private readonly pullRequestReviewer: PullRequestReviewer | null;
+  private readonly confirmingSetup = new Map<string, Promise<unknown>>();
+  private setupConfirmations: SetupConfirmation[] = [];
   private readonly workerSettings = new Map<string, WorkerSettings>();
   private pullRequestTimer: ReturnType<typeof setInterval> | null = null;
   private readonly taskRescuer: TaskRescuer | null;
@@ -356,6 +377,7 @@ export class RunOrchestrator {
     this.maxConcurrentRunsOverride = state.maxConcurrentRuns ?? null;
     this.pausedUntil = state.pausedUntil ? new Date(state.pausedUntil) : null;
     this.taskCoordinator = new TaskCoordinator(this.createTaskHost(), deps.tasksRoot, state.tasks);
+    this.stackKeeper = new StackKeeper(this.createStackKeeperHost(), deps.landingGit);
     this.issuePoller = new IssuePoller(state.issueSources, deps.issueReader, {
       repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
       hasTaskForIssue: (projectId, issueNumber) =>
@@ -366,6 +388,7 @@ export class RunOrchestrator {
       now: () => this.deps.now(),
     });
     this.pullRequestReviewer = deps.pullRequests ? new PullRequestReviewer(this.createPullRequestReviewerHost(), deps.pullRequests.source, deps.pullRequests.dataDir) : null;
+    this.setupConfirmations = [...(state.setupConfirmations ?? [])];
     for (const settings of state.workerSettings ?? []) this.workerSettings.set(settings.id, settings);
     this.taskRescuer = deps.rescueTask ? new TaskRescuer(this.createTaskRescuerHost(), deps.rescueTask, dirname(deps.tasksRoot)) : null;
     if (this.taskRescuer && !this.workerSettings.has(TASK_RESCUER_ID)) {
@@ -395,7 +418,10 @@ export class RunOrchestrator {
     const settings = this.taskRescuerSettings();
     const rescuer = this.taskRescuer;
     if (!rescuer || !settings?.isEnabled) return;
-    const pollRescues = () => rescuer.poll().catch((error: unknown) => this.deps.reportError("Rescuing stopped tasks failed", error));
+    const pollRescues = async () => {
+      if (this.isNewWorkBlocked()) return;
+      await this.background.track(rescuer.poll()).catch((error: unknown) => this.deps.reportError("Rescuing stopped tasks failed", error));
+    };
     this.taskRescueTimer = setInterval(pollRescues, settings.intervalMinutes * MS_PER_MINUTE);
     this.taskRescueTimer.unref();
     void pollRescues();
@@ -416,6 +442,9 @@ export class RunOrchestrator {
       },
       landUnfinished: (taskId, reason) => this.taskCoordinator.landUnfinished(taskId, reason),
       addPersonTodo: (taskId, todo) => this.taskCoordinator.addPersonTodo(taskId, todo),
+      noteRescue: (taskId, note) => this.taskCoordinator.noteRescue(taskId, note),
+      giveUpRescue: (taskId, mark) => this.taskCoordinator.giveUpRescue(taskId, mark),
+      summarizeStop: async (task, reason) => (this.deps.summarizePlainly ? this.deps.summarizePlainly({ title: task.title, needsPerson: true, report: reason }) : null),
       isActing: () => this.taskRescuerSettings()?.mode === "merge",
       now: () => this.deps.now(),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -433,7 +462,7 @@ export class RunOrchestrator {
       team: "Workers",
       description:
         settings.mode === "merge"
-          ? "Looks at tasks that stopped on their own. When the goal asks for proof the developer can never give, it rewrites how the goal is proven (never the acceptance criteria or a threshold) and resumes the task. When only a person can unblock it, it moves the task to Needs human with what to do. Tasks a person stopped are left alone; each task is rescued at most twice."
+          ? "Looks at tasks that stopped on their own. When the goal asks for proof the developer can never give, it rewrites how the goal is proven (never the acceptance criteria or a threshold) and resumes the task. What only a person can do is listed for the person merging. Tasks a person stopped are left alone. After three rescues it opens the work done so far as a pull request; a task with no work to open, one it cannot help, or one it failed on three times goes to 'Rescue gave up' in Needs you, with the root cause and what to decide."
           : "Looks at tasks that stopped on their own and says what it would do: rewrite how the goal is proven and resume, resume as it is, or hand it to a person. Shadow mode: it changes nothing.",
       lastCheckedAt: this.taskRescuer.lastCheckedAt(),
       activeReviews: [],
@@ -451,7 +480,10 @@ export class RunOrchestrator {
     const settings = this.pullRequestReviewerSettings();
     const reviewer = this.pullRequestReviewer;
     if (!reviewer || !settings?.isEnabled) return;
-    const pollReviews = () => reviewer.poll().catch((error: unknown) => this.deps.reportError("Reviewing pull requests failed", error));
+    const pollReviews = async () => {
+      if (this.isNewWorkBlocked()) return;
+      await this.background.track(reviewer.poll()).catch((error: unknown) => this.deps.reportError("Reviewing pull requests failed", error));
+    };
     this.pullRequestTimer = setInterval(pollReviews, settings.intervalMinutes * MS_PER_MINUTE);
     this.pullRequestTimer.unref();
     void pollReviews();
@@ -487,8 +519,8 @@ export class RunOrchestrator {
   }
 
   async runWorkerNow(id: string): Promise<WorkerInfo[]> {
-    if (id === TASK_RESCUER_ID && this.taskRescuer) await this.taskRescuer.poll();
-    else if (id === PR_REVIEWER_ID && this.pullRequestReviewer) await this.pullRequestReviewer.poll();
+    if (id === TASK_RESCUER_ID && this.taskRescuer) await this.background.track(this.taskRescuer.poll());
+    else if (id === PR_REVIEWER_ID && this.pullRequestReviewer) await this.background.track(this.pullRequestReviewer.poll());
     else throw new OrchestratorError(`Unknown worker ${id}`);
     return this.listWorkers();
   }
@@ -540,6 +572,10 @@ export class RunOrchestrator {
         const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
         return task ? isProven(task) : null;
       },
+      bodyRead: async (url, body) => {
+        if (this.taskCoordinator.applyPullRequestBody(url, body)) await this.persist();
+      },
+      waitsForPullRequest: (url) => this.pullRequestToMergeBefore(url),
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
       developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
@@ -558,9 +594,111 @@ export class RunOrchestrator {
   }
 
   private async mergeBaseForConflictTask(run: Run, repoPath: string): Promise<void> {
-    const mergeBase = this.findTask(run.taskId)?.fixesPullRequest?.mergeBase;
+    const { mergeBase, previousHead } = this.findTask(run.taskId)?.fixesPullRequest ?? {};
     if (!mergeBase || run.role !== "dev") return;
-    await this.deps.landingGit.mergeForResolution(runWorktreePath(repoPath, run.worktreeName), mergeBase, `Merge ${mergeBase} into the pull request branch to resolve conflicts`);
+    const worktreePath = runWorktreePath(repoPath, run.worktreeName);
+    const message = `Merge ${mergeBase} into the pull request branch to resolve conflicts`;
+    const commit = previousHead ? await this.newBaseCommitFor(worktreePath, repoPath, mergeBase, previousHead) : null;
+    if (commit && previousHead) await this.deps.landingGit.mergeOntoNewBase(worktreePath, { commit, previousBranch: null, previousHead, message });
+    else await this.deps.landingGit.mergeForResolution(worktreePath, mergeBase, message);
+  }
+
+  private async newBaseCommitFor(worktreePath: string, repoPath: string, branch: string, previousHead: string): Promise<string | null> {
+    const commit = (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, branch)], repoPath)).trim();
+    const shared = (await runGit(["merge-base", "HEAD", commit], worktreePath)).trim();
+    return (await isAncestor(worktreePath, shared, previousHead)) ? commit : null;
+  }
+
+  private pullRequestToMergeBefore(url: string): string | null {
+    return this.taskCoordinator.listTasks().find((task) => task.stack && task.landings.some((landing) => landing.prUrl === url))?.stack?.prUrl ?? null;
+  }
+
+  private dependencyContext(): DependencyContext {
+    return {
+      targetBranchOf: (task) => this.targetBranchFor(task.homeProjectId, null, task.targetBranch),
+      opensPullRequest: (task) => this.landsByPullRequest(task.homeProjectId),
+      isDraft: (landing) => this.isDraftPullRequest(landing),
+      holdsMergedWork: (base, earlier) => this.stackKeeper.holdsMergedWork(base, earlier),
+    };
+  }
+
+  private homeDevRunOf(task: Task): Run | undefined {
+    return task.devRunIds.map((runId) => this.requireRun(runId)).find((run) => run.projectId === task.homeProjectId);
+  }
+
+  private createStackKeeperHost(): StackKeeperHost {
+    return {
+      listTasks: () => this.taskCoordinator.listTasks(),
+      findTask: (taskId) => this.findTask(taskId),
+      repoPathOf: (projectId) => this.requireProject(projectId).repoPath,
+      targetBranchOf: (task) => this.targetBranchFor(task.homeProjectId, null, task.targetBranch),
+      homeDevRunOf: (task) => this.homeDevRunOf(task),
+      hasActiveRun: (taskId) => this.hasActiveRun(taskId),
+      setRunBase: (runId, baseCommit) => {
+        this.updateRun(runId, { baseCommit });
+      },
+      setStack: (taskId, stack) => this.taskCoordinator.setStack(taskId, stack),
+      recordMove: (taskId, move) => this.taskCoordinator.recordMove(taskId, move),
+      stopForClosedBase: (taskId, missingWork) => this.stopForClosedBase(taskId, missingWork),
+      createMoveFixTask: (task, landing, move) => this.createMoveFixTask(task, landing, move),
+      turnOnAutoMerge: (taskId) => this.turnOnAutoMerge(taskId),
+      withWorktree: (projectId, name, ref, work) => this.withTemporaryWorktree(projectId, name, ref, work),
+      reportError: (message, error) => this.deps.reportError(message, error),
+    };
+  }
+
+  private async withTemporaryWorktree<Result>(projectId: string, name: string, ref: string, work: (worktreePath: string) => Promise<Result>): Promise<Result> {
+    const { repoPath } = this.requireProject(projectId);
+    const worktreePath = runWorktreePath(repoPath, name);
+    const remove = () => this.deps.deleteWorktree({ repoPath, worktreePath, worktreeName: name }, true);
+    await remove();
+    try {
+      await this.deps.prepareWorktree(repoPath, name, worktreeBranchName(name), [], ref, []);
+      return await work(worktreePath);
+    } finally {
+      await remove().catch((error: unknown) => this.deps.reportError(`Could not remove the worktree ${name}`, error));
+    }
+  }
+
+  private async stopForClosedBase(taskId: string, missingWork: MissingWork | null): Promise<void> {
+    if (this.pulling.has(taskId)) return;
+    await this.taskCoordinator.stopForClosedBase(taskId, missingWork);
+    for (const run of this.listRuns().filter((candidate) => candidate.taskId === taskId && (candidate.status === "queued" || candidate.status === "running"))) await this.stopRun(run.id);
+  }
+
+  private async createMoveFixTask(task: Task, landing: OpenLanding, { branch, previousHead, conflicted }: { branch: string; previousHead: string; conflicted: string[] }): Promise<void> {
+    const number = Number(landing.prUrl.split("/").pop());
+    await this.createPullRequestFixTask({
+      projectId: task.homeProjectId,
+      url: landing.prUrl,
+      number,
+      branch: landing.branch,
+      title: `Resolve conflicts of PR #${number} with ${branch}`,
+      goal: null,
+      mergeBase: branch,
+      previousHead,
+      description: [
+        `Pull request #${number} "${task.title}" (${landing.prUrl}) was built on ${task.stack?.prUrl ?? "an earlier pull request"}, which is now merged into \`${branch}\`. Moving it there conflicts in: ${conflicted.join(", ")}.`,
+        `Your worktree starts at the tip of \`${landing.branch}\` with origin/${branch} already merged in by agent-fleet; the conflicting files carry conflict markers. Your result is merged back into the pull request branch, which re-runs CI.`,
+        "Resolve every conflict so both the pull request's change and the newer work on the base branch keep working. Do not change anything under deploy/ or .github/ beyond resolving markers there, and do not drop either side's changes.",
+        "Done when:\n- no conflict marker is left in any file\n- the pull request's behaviour and the base branch's behaviour both still work (must not break)",
+      ].join("\n"),
+    });
+  }
+
+  private async turnOnAutoMerge(taskId: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    if (task.stopKind !== null || !mayMergeByItself(task)) return;
+    for (const landing of task.landings) {
+      const settings = this.repositorySettings.get(landing.projectId);
+      if (settings?.landing !== "pr-auto-merge" || landing.state !== "open" || !landing.prUrl || (landing.pullRequest?.setupTodos.length ?? 0) > 0) continue;
+      try {
+        await this.deps.landingGit.enableAutoMerge(this.requireProject(landing.projectId).repoPath, landing.prUrl, settings.mergeMethod);
+        await this.taskCoordinator.recordAutoMerge(taskId, landing.prUrl);
+      } catch (error) {
+        this.deps.reportError(`Auto-merge could not be turned on for ${landing.prUrl}`, error);
+      }
+    }
   }
 
   private deepReviewAgentId(): string | null {
@@ -604,7 +742,7 @@ export class RunOrchestrator {
       integrationBranch: null,
       source: null,
       hold: false,
-      fixesPullRequest: { url: spec.url, branch: spec.branch, mergeBase: spec.mergeBase },
+      fixesPullRequest: { url: spec.url, branch: spec.branch, mergeBase: spec.mergeBase, previousHead: spec.previousHead ?? null },
     });
     this.pumpTasks();
     return task;
@@ -616,9 +754,71 @@ export class RunOrchestrator {
 
   async reviewPullRequestsNow(id: string | undefined): Promise<PullRequestReview[]> {
     if (!this.pullRequestReviewer) throw new OrchestratorError("The PR Reviewer Worker is not available in this daemon");
-    if (id) await this.pullRequestReviewer.reviewAgain(id);
-    else await this.pullRequestReviewer.poll();
+    if (id) {
+      await this.pullRequestReviewer.reviewAgain(id);
+      return this.pullRequestReviewer.list();
+    }
+    await this.background.track(this.pullRequestReviewer.poll());
+    await this.background.track(this.taskCoordinator.checkLandings({ isForced: true }));
     return this.pullRequestReviewer.list();
+  }
+
+  private isDraftPullRequest({ projectId, prUrl, pullRequest }: TaskLanding): boolean {
+    const review = prUrl && this.isWatchedByWorker(projectId, prUrl) ? this.pullRequestReviewer?.reviewOf(prUrl) : undefined;
+    return review?.isDraft ?? pullRequest?.isDraft ?? false;
+  }
+
+  private isWatchedByWorker(projectId: string, url: string): boolean {
+    const settings = this.pullRequestReviewerSettings();
+    return Boolean(settings?.isEnabled && settings.projectIds.includes(projectId) && this.pullRequestReviewer?.reviewOf(url));
+  }
+
+  listSetupConfirmations(): SetupConfirmation[] {
+    return [...this.setupConfirmations];
+  }
+
+  async confirmPullRequestSetup(url: string, items: readonly string[]): Promise<PullRequestReview[]> {
+    const previous = this.confirmingSetup.get(url) ?? Promise.resolve();
+    const confirming = previous.catch(() => undefined).then(() => this.confirmSetupOnce(url, items));
+    this.confirmingSetup.set(url, confirming);
+    try {
+      await confirming;
+    } finally {
+      if (this.confirmingSetup.get(url) === confirming) this.confirmingSetup.delete(url);
+    }
+    return this.listPullRequestReviews();
+  }
+
+  private projectOfPullRequest(url: string): Project {
+    const landing = this.taskCoordinator.listTasks().flatMap((task) => task.landings).find((candidate) => candidate.prUrl === url);
+    const projectId = landing?.projectId ?? this.pullRequestReviewer?.reviewOf(url)?.projectId;
+    if (!projectId) throw new OrchestratorError(`Agent Fleet does not know the pull request ${url}`);
+    return this.requireProject(projectId);
+  }
+
+  private async writePullRequestBody(source: PullRequestSource, repoPath: string, url: string, body: string): Promise<string> {
+    try {
+      return await source.writeBody(repoPath, url, body);
+    } catch (error) {
+      throw new OrchestratorError(`GitHub did not accept the change, so the setup of ${url} is not confirmed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+
+  private async confirmSetupOnce(url: string, items: readonly string[]): Promise<void> {
+    const source = this.deps.pullRequests?.source;
+    if (!source) throw new OrchestratorError("This daemon cannot change pull requests");
+    const project = this.projectOfPullRequest(url);
+    const { body, isOpen } = await source.readBody(project.repoPath, url);
+    if (!isOpen) throw new OrchestratorError(`The pull request ${url} is not open any more`);
+    const ticked = tickBoxes(body, items);
+    if (ticked.missing.length > 0) throw new OrchestratorError(`The pull request description changed: it no longer has "${ticked.missing.join('", "')}". Check pull requests again, then confirm what is listed.`);
+    const written = ticked.body === body ? body : await this.writePullRequestBody(source, project.repoPath, url, ticked.body);
+    const stillOpen = new Set(openBoxesOf(written));
+    if (items.some((item) => stillOpen.has(item))) throw new OrchestratorError(`GitHub kept the setup boxes of ${url} open; try again`);
+    this.setupConfirmations = [...this.setupConfirmations, { url, projectId: project.id, items: [...items], confirmedBy: userInfo().username, confirmedAt: this.deps.now().toISOString() }];
+    this.taskCoordinator.applyPullRequestBody(url, written);
+    await this.pullRequestReviewer?.applyBody(url, written);
+    await this.persist();
   }
 
   static async create(unlockedDeps: OrchestratorDependencies): Promise<RunOrchestrator> {
@@ -847,7 +1047,9 @@ export class RunOrchestrator {
     if (draft.mode.kind === "workflow") this.team.requireWorkflow(draft.mode.workflowId);
     const homeProjectId = this.taskCoordinator.listTasks().find((task) => task.id === taskId)?.homeProjectId;
     if (homeProjectId) this.assertTargetBranchAllowed(homeProjectId, draft.targetBranch);
-    return this.taskCoordinator.updateTask(taskId, draft);
+    const updated = await this.taskCoordinator.updateTask(taskId, draft);
+    this.fillDescriptionSummaries();
+    return updated;
   }
 
   async startTasks(taskIds: readonly string[]): Promise<Task[]> {
@@ -895,15 +1097,40 @@ export class RunOrchestrator {
   }
 
   pumpTasks(): void {
+    if (this.isNewWorkBlocked()) return;
     this.pumping = this.pumping
-      .then(() => this.taskCoordinator.checkLandings())
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.taskCoordinator.checkLandings()))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.stackKeeper.follow()))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.stackKeeper.checkMergedWork(this.dependencyContext())))
+      .then(() => (this.isNewWorkBlocked() ? undefined : this.taskCoordinator.recordDependencyWaits()))
       .then(() => {
-        if (this.isPaused()) return;
+        if (this.isPaused() || this.isNewWorkBlocked()) return;
         this.startQueuedRuns();
         return this.startWaitingTasks();
       })
       .catch((error: unknown) => this.deps.reportError("Starting tasks from the backlog failed", error));
+    void this.background.track(this.pumping);
     this.taskCoordinator.fillMissingSummaries().catch((error: unknown) => this.deps.reportError("Summarizing stopped tasks failed", error));
+    this.fillDescriptionSummaries();
+  }
+
+  private fillDescriptionSummaries(): void {
+    this.taskCoordinator.fillDescriptionSummaries().catch((error: unknown) => this.deps.reportError("Summarizing what the tasks do failed", error));
+  }
+
+  summarizeTaskOnOpen(taskId: string): { accepted: true } {
+    this.taskCoordinator
+      .summarizeDescriptionOf(taskId)
+      .then(() => this.fillDescriptionSummaries())
+      .catch((error: unknown) => this.deps.reportError(`Summarizing what task ${taskId} does failed`, error));
+    return { accepted: true };
+  }
+
+  private async summarizeMaskedDescription({ title, description }: DescriptionToSummarize): Promise<string | null> {
+    if (!this.deps.summarizeDescription) return null;
+    const mask = new SecretMask();
+    mask.replace(await this.readSecretsOf((linkPaths) => [...linkPaths, ENV_FILE]));
+    return this.deps.summarizeDescription({ title: mask.mask(title), description: mask.mask(description) });
   }
 
   // Starting a task can run its acceptance commands first (minutes of real evals), so each start
@@ -911,7 +1138,7 @@ export class RunOrchestrator {
   private async startWaitingTasks(): Promise<void> {
     const tasks = this.taskCoordinator.listTasks();
     const capacity = this.maxConcurrentRuns() - countActiveTasks(tasks) - tasks.filter((task) => this.pulling.has(task.id) && task.stage === "backlog").length;
-    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id)), capacity)) {
+    for (const task of pickTasksToStart(tasks.filter((candidate) => !this.pulling.has(candidate.id)), capacity, this.dependencyContext())) {
       this.pulling.add(task.id);
       this.taskCoordinator
         .pull(task.id)
@@ -1100,6 +1327,7 @@ export class RunOrchestrator {
       const project = this.requireProject(run.projectId);
       this.updateRun(runId, { baseCommit: (await runGit(["rev-parse", `origin/${branch}`], project.repoPath)).trim() });
     }
+    if (task?.stack && !task.fixesPullRequest) conflicted.push(...(await this.stackKeeper.prepareResolution(taskId, `wip: ${task.title}`)));
     return conflicted;
   }
 
@@ -1123,6 +1351,10 @@ export class RunOrchestrator {
       const commit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, parentBranch));
       return { baseCommit: commit, startCommit: commit };
     }
+    if (task?.stack && task.homeProjectId === run.projectId) {
+      const commit = await this.stackedStartCommit(run, task.id, task.stack, repoPath);
+      return { baseCommit: commit, startCommit: commit };
+    }
     const target = this.targetBranchFor(run.projectId, run.taskId);
     const targetCommit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, target));
     if (!task?.integrationBranch || task.homeProjectId !== run.projectId) return { baseCommit: targetCommit, startCommit: targetCommit };
@@ -1130,6 +1362,19 @@ export class RunOrchestrator {
     const integrationCommit = await revParse(await this.deps.landingGit.fetchTarget(repoPath, task.integrationBranch));
     const mergeBase = (await runGit(["merge-base", targetCommit, integrationCommit], repoPath)).trim();
     return { baseCommit: mergeBase, startCommit: integrationCommit };
+  }
+
+  private async stackedStartCommit(run: Run, taskId: string, stack: TaskStack, repoPath: string): Promise<string> {
+    let commit: string;
+    try {
+      commit = (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, stack.branch)], repoPath)).trim();
+    } catch (error) {
+      if (!stack.head) throw error;
+      this.deps.reportError(`Could not fetch ${stack.branch}; starting from its last known commit`, error);
+      commit = stack.head;
+    }
+    if (run.role === "dev" || !stack.head) await this.taskCoordinator.setStack(taskId, { ...stack, head: commit });
+    return commit;
   }
 
   private async landRun(runId: string, request: LandingRequest): Promise<LandingOutcome> {
@@ -1152,11 +1397,13 @@ export class RunOrchestrator {
       await this.deps.landingGit.mergeIntoBranch(run.worktreePath, integrationBranch, `Merge ${request.branch}: ${request.title}`);
       return { prUrl: null, autoMerge: false, state: "merged", note: `Merged into ${integrationBranch}` };
     }
-    const base = this.targetBranchFor(project.id, run.taskId);
+    const task = this.findTask(run.taskId);
+    const base = task?.stack && task.homeProjectId === project.id ? task.stack.branch : this.targetBranchFor(project.id, run.taskId);
     const prUrl = await this.deps.landingGit.createPullRequest(project.repoPath, { base, head: request.branch, title: request.title, bodyFile: request.bodyFile, draft: request.isDraft === true });
+    if (task?.stack) return { agentHead, prUrl, autoMerge: false, state: "open", note: `Waits for ${task.stack.prUrl} to merge first` };
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
-      const note = settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
+      const note = !request.openSetupCount && settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : personWaitingNote(request.openSetupCount ?? 0);
       return { agentHead, prUrl, autoMerge: false, state: "open", note };
     }
     try {
@@ -1185,7 +1432,7 @@ export class RunOrchestrator {
   }
 
   async approveTask(taskId: string): Promise<Task> {
-    const task = await this.taskCoordinator.approve(taskId);
+    const task = await this.background.track(this.taskCoordinator.approve(taskId), taskId);
     this.pumpTasks();
     return task;
   }
@@ -1199,7 +1446,7 @@ export class RunOrchestrator {
   }
 
   async passTask(taskId: string): Promise<Task> {
-    const task = await this.taskCoordinator.passStoppedTask(taskId);
+    const task = await this.background.track(this.taskCoordinator.passStoppedTask(taskId), taskId);
     this.pumpTasks();
     return task;
   }
@@ -1221,6 +1468,31 @@ export class RunOrchestrator {
     const task = await this.taskCoordinator.reject(taskId);
     this.pumpTasks();
     return task;
+  }
+
+  async closeTaskDoneElsewhere({ taskId, closedBy, ...given }: ClosureReferenceInput & { taskId: string; closedBy: Exclude<TaskClosure["closedBy"], "agent-fleet"> }): Promise<Task> {
+    const reference = parseClosureReference(given);
+    const task = this.requireTask(taskId);
+    this.assertNoAgentOn(task);
+    this.taskCoordinator.assertCanCloseDoneElsewhere(taskId, reference);
+    const { repoPath } = this.requireProject(task.homeProjectId);
+    const verified = await verifyClosureReference(reference, { repoPath, branch: this.branchReceivingWorkOf(task), landingGit: this.deps.landingGit });
+    this.assertNoAgentOn(task);
+    const closed = await this.taskCoordinator.closeDoneElsewhere(taskId, { closedBy, reference: verified });
+    this.pumpTasks();
+    return closed;
+  }
+
+  private assertNoAgentOn(task: Task): void {
+    if (this.hasActiveRun(task.id) || this.pulling.has(task.id)) throw new OrchestratorError(`Task "${task.title}" has an agent working on it or about to start; stop the task first`);
+  }
+
+  private hasActiveRun(taskId: string): boolean {
+    return this.listRuns().some((run) => run.taskId === taskId && (run.status === "queued" || run.status === "running"));
+  }
+
+  private branchReceivingWorkOf(task: Task): string {
+    return task.fixesPullRequest?.branch ?? this.findTask(task.parentId)?.integrationBranch ?? this.targetBranchFor(task.homeProjectId, task.id);
   }
 
   requestTaskChanges(taskId: string, note: string): Promise<Task> {
@@ -1257,8 +1529,15 @@ export class RunOrchestrator {
       testAccountsOf: (projectId) => this.repositorySettings.get(projectId)?.testAccounts ?? [],
       maskSecrets: (text) => this.secrets.mask(text),
       prepareConflictResolution: (taskId) => this.prepareConflictResolution(taskId),
+      dependencyContext: () => this.dependencyContext(),
+      updateStack: (taskId, commitTitle) => this.stackKeeper.updateBeforeLanding(taskId, commitTitle),
+      stackStandingOf: (task) => this.stackKeeper.standingOf(task),
       pullRequestState: (projectId, prUrl) => this.deps.landingGit.pullRequestState(this.requireProject(projectId).repoPath, prUrl),
       pullRequestHead: (projectId, prUrl) => this.deps.landingGit.pullRequestHead?.(this.requireProject(projectId).repoPath, prUrl) ?? Promise.resolve(null),
+      pullRequestFacts: async (projectId, prUrl) => {
+        if (this.isWatchedByWorker(projectId, prUrl)) return null;
+        return (await this.deps.landingGit.pullRequestFacts?.(this.requireProject(projectId).repoPath, prUrl)) ?? null;
+      },
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
@@ -1273,6 +1552,7 @@ export class RunOrchestrator {
       notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
       reportError: (message, error) => this.deps.reportError(message, error),
       summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
+      summarizeDescription: (task) => this.summarizeMaskedDescription(task),
       antiStuckOf: (projectId) => this.antiStuckOf(projectId),
       checkEnvironment: (projectId) => this.checkEnvironment(projectId),
       snapshotRun: async (runId, ref, message) => {
@@ -1500,12 +1780,30 @@ export class RunOrchestrator {
     };
   }
 
+  getUpdateReadiness(): UpdateReadiness {
+    const activeRuns = [...this.activeRuns.keys()].map((runId) => this.requireRun(runId));
+    const busyTaskIds = new Set([...activeRuns.flatMap((run) => (run.taskId ? [run.taskId] : [])), ...this.background.taskIds(), ...this.pulling]);
+    return {
+      daemonPid: process.pid,
+      isHoldingNewWork: this.workHold.isHeld(),
+      runningTasks: busyTaskIds.size,
+      otherRuns: activeRuns.filter((run) => !run.taskId).length,
+      isIdle: this.activeRuns.size === 0 && this.pulling.size === 0 && this.background.isEmpty(),
+    };
+  }
+
+  holdNewWork(isHeld: boolean): UpdateReadiness {
+    if (isHeld) this.workHold.renew();
+    else this.workHold.release();
+    return this.getUpdateReadiness();
+  }
+
   getSweepReport(): SweepReport | null {
     return this.latestSweep;
   }
 
   runSweep(): Promise<SweepReport> {
-    this.sweepInFlight ??= this.sweep().finally(() => {
+    this.sweepInFlight ??= this.background.track(this.sweep()).finally(() => {
       this.sweepInFlight = null;
     });
     return this.sweepInFlight;
@@ -1522,11 +1820,17 @@ export class RunOrchestrator {
         errors.push(`Checking ${url} for task ${shortId(task.id)} failed: ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      if (state === "OPEN") continue;
-      const isWorking = this.listRuns().some((run) => run.taskId === task.id && (run.status === "queued" || run.status === "running"));
-      if (isWorking) await this.stopTasks([task.id]);
+      const current = this.taskCoordinator.fixTasksToCheck().find((candidate) => candidate.id === task.id);
+      if (state === "OPEN" || !current) continue;
+      const isOwnPullRequestClosed = state === "CLOSED" && current.landings.some((landing) => landing.prUrl === url);
+      if (isOwnPullRequestClosed && current.stage === "failed" && current.isStoppedByPerson) continue;
+      if (this.hasActiveRun(task.id)) await this.stopTasks([task.id]);
+      if (isOwnPullRequestClosed) {
+        await this.taskCoordinator.stopForClosedPullRequest(task.id, url);
+        continue;
+      }
       const reason = `Không cần làm nữa: pull request ${url} đã ${state === "MERGED" ? "merge" : "đóng"}, nên không còn gì để sửa trên nó.`;
-      await this.taskCoordinator.closeAsObsolete(task.id, reason);
+      await this.taskCoordinator.closeAsObsolete(task.id, reason, url, state);
       closed.push({ taskId: task.id, title: task.title, note: reason });
     }
     return closed;
@@ -1635,7 +1939,7 @@ export class RunOrchestrator {
   // The guard runs on its own timer, whether or not the sweep is on: a stuck developer is ended and
   // a task waiting to be tried again is tried, without anyone pressing anything.
   runGuard(): Promise<void> {
-    this.guardInFlight ??= this.guard().finally(() => {
+    this.guardInFlight ??= this.background.track(this.guard()).finally(() => {
       this.guardInFlight = null;
     });
     return this.guardInFlight;
@@ -1677,7 +1981,7 @@ export class RunOrchestrator {
     const inUse = new Set(
       this.taskCoordinator
         .listTasks()
-        .filter((task) => !task.archivedAt && (task.stage !== "done" || task.landings.some((landing) => landing.state === "open")))
+        .filter((task) => !task.archivedAt && task.stage !== "not-needed" && (task.stage !== "done" || task.landings.some((landing) => landing.state === "open")))
         .map((task) => task.id.slice(0, 8)),
     );
     const known = new Set(this.taskCoordinator.listTasks().map((task) => task.id.slice(0, 8)));
@@ -1710,6 +2014,7 @@ export class RunOrchestrator {
     const now = this.deps.now();
     const stale: SweepPullRequest[] = [];
     for (const task of this.taskCoordinator.listTasks()) {
+      if (task.stage === "not-needed") continue;
       for (const landing of task.landings) {
         if (landing.state !== "open" || !landing.prUrl) continue;
         try {
@@ -1855,7 +2160,7 @@ export class RunOrchestrator {
       throw new OrchestratorError(`Run ${runId} is already being gathered`);
     }
     if (!run.worktreePath) throw new OrchestratorError(`Run ${runId} has no worktree to gather`);
-    this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error));
+    void this.background.track(this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error)));
     return this.requireRun(runId);
   }
 
@@ -2048,6 +2353,7 @@ export class RunOrchestrator {
   }
 
   async stopAgentsForShutdown(): Promise<number> {
+    this.isShuttingDown = true;
     const running = [...this.activeRuns.values()].filter((active) => active.handle);
     await Promise.allSettled(running.map((active) => active.handle?.stop()));
     return running.length;
@@ -2095,6 +2401,10 @@ export class RunOrchestrator {
     await this.persist();
   }
 
+  private isNewWorkBlocked(): boolean {
+    return this.isShuttingDown || this.workHold.isHeld();
+  }
+
   private isPaused(): boolean {
     return this.pausedUntil !== null && this.pausedUntil.getTime() > this.deps.now().getTime();
   }
@@ -2117,13 +2427,14 @@ export class RunOrchestrator {
   // Task runs and worker runs (the PR Reviewer Worker's reviews) have separate pools: a worker
   // never takes a task's slot, and the worker's own limit is its "parallel reviews" setting.
   private startQueuedRuns(): void {
-    if (this.isPaused()) return;
+    if (this.isPaused() || this.isShuttingDown) return;
     const isWorkerRun = (runId: string) => this.runs.get(runId)?.role === "pr-review";
     let taskRuns = [...this.activeRuns.keys()].filter((runId) => !isWorkerRun(runId)).length;
     let workerRuns = this.activeRuns.size - taskRuns;
     const workerLimit = this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1;
     for (const run of this.runs.values()) {
       if (run.status !== "queued") continue;
+      if (this.workHold.isHeld() && !run.resolvesRunId) continue;
       if (run.role === "pr-review") {
         if (workerRuns >= workerLimit) continue;
         workerRuns += 1;
@@ -2138,7 +2449,8 @@ export class RunOrchestrator {
   private launchRun(runId: string): void {
     this.activeRuns.set(runId, { handle: null, isStopRequested: false, reportedResult: null, isGoalArmed: false, goalVerdict: null, lastEventAt: this.deps.now().getTime(), quietUntil: 0, stopReason: null, usageLimitResetAt: null });
     this.updateRun(runId, { status: "running", startedAt: this.deps.now().toISOString() });
-    this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
+    const execution = this.executeRun(runId).catch((error: unknown) => this.failRunAfterError(runId, error));
+    void this.background.track(execution, this.requireRun(runId).taskId);
   }
 
   private async executeRun(runId: string): Promise<void> {
@@ -2181,6 +2493,7 @@ export class RunOrchestrator {
     }
     await this.refreshSecrets();
     const contextFile = await this.deps.contextFiles.prepareRunContext(runId, workspace, project, run.instructions);
+    if (this.isShuttingDown) return;
     const args = buildClaudeArgs({
       worktreeName: run.worktreeName,
       allowedTools: [...(ROLE_TOOLS[run.role] ?? agent.allowedTools), ...bashRules.allowed],
@@ -2211,11 +2524,15 @@ export class RunOrchestrator {
   }
 
   private async refreshSecrets(): Promise<void> {
+    this.secrets.replace(await this.readSecretsOf((linkPaths) => linkPaths));
+  }
+
+  private async readSecretsOf(envFilesOf: (linkPaths: readonly string[]) => readonly string[]): Promise<string[]> {
     const values: string[] = [];
     for (const project of this.projects) {
-      values.push(...(await readLinkedEnvValues(project.repoPath, this.repositorySettings.get(project.id)?.linkPaths ?? [])));
+      values.push(...(await readLinkedEnvValues(project.repoPath, envFilesOf(this.repositorySettings.get(project.id)?.linkPaths ?? []))));
     }
-    this.secrets.replace(values);
+    return values;
   }
 
   private recordEvent(runId: string, rawEvent: RunEvent): void {
@@ -2279,10 +2596,16 @@ export class RunOrchestrator {
     active.handle.stop().catch((error: unknown) => this.deps.reportError(`Stopping run ${runId} after a repeated goal check failed`, error));
   }
 
+  private wasCutOffByShutdown(active: ActiveRun, exit: ClaudeRunExit): boolean {
+    const hasOwnReasonToEnd = active.isStopRequested || active.usageLimitResetAt !== null;
+    return this.isShuttingDown && !hasOwnReasonToEnd && classifyRunOutcome(exit, false, active.reportedResult).status === "failed";
+  }
+
   private async finishRun(runId: string, exit: ClaudeRunExit): Promise<void> {
     const active = this.requireActiveRun(runId);
     this.activeRuns.delete(runId);
     await this.deps.runLog.close(runId);
+    if (this.wasCutOffByShutdown(active, exit)) return;
 
     const limitResetAt = active.usageLimitResetAt;
     if (limitResetAt) this.pauseForUsageLimit(limitResetAt);
@@ -2325,24 +2648,28 @@ export class RunOrchestrator {
 
   private continueGathering(runId: string): void {
     const run = this.requireRun(runId);
+    void this.background.track(this.followUpRun(run), run.taskId);
+  }
+
+  private async followUpRun(run: Run): Promise<void> {
     if (run.role === "pr-review") {
-      this.pullRequestReviewer?.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Finishing pull request review run ${runId} failed`, error));
+      await this.pullRequestReviewer?.onRunFinished(run).catch((error: unknown) => this.deps.reportError(`Finishing pull request review run ${run.id} failed`, error));
       return;
     }
     if (run.taskId) {
-      this.taskCoordinator
+      await this.taskCoordinator
         .onRunFinished(run)
-        .catch((error: unknown) => this.deps.reportError(`Task step after run ${runId} failed`, error))
+        .catch((error: unknown) => this.deps.reportError(`Task step after run ${run.id} failed`, error))
         .finally(() => this.pumpTasks());
       return;
     }
     if (run.resolvesRunId) {
-      this.completeResolutionRun(runId).catch((error: unknown) => this.reportGatherFailure(run.resolvesRunId ?? runId, error));
+      await this.completeResolutionRun(run.id).catch((error: unknown) => this.reportGatherFailure(run.resolvesRunId ?? run.id, error));
       return;
     }
     const isReadyToGather = run.status === "succeeded" && run.worktreePath !== null && this.deps.autoGather;
     if (!isReadyToGather) return;
-    this.gatherRun(runId).catch((error: unknown) => this.reportGatherFailure(runId, error));
+    await this.gatherRun(run.id).catch((error: unknown) => this.reportGatherFailure(run.id, error));
   }
 
   private reportGatherFailure(runId: string, error: unknown): void {
@@ -2353,9 +2680,10 @@ export class RunOrchestrator {
   private failRunAfterError(runId: string, error: unknown): void {
     this.deps.reportError(`Run ${runId} failed unexpectedly`, error);
     this.activeRuns.delete(runId);
+    if (this.isShuttingDown) return;
     const message = error instanceof Error ? error.message : String(error);
     this.updateRun(runId, { status: "failed", failureReason: message, finishedAt: this.deps.now().toISOString() });
-    this.deps.runLog
+    const recording = this.deps.runLog
       .close(runId)
       .then(() => this.persist())
       .catch((closeError: unknown) => this.deps.reportError(`Failed to record failure of run ${runId}`, closeError))
@@ -2363,6 +2691,7 @@ export class RunOrchestrator {
         this.startQueuedRuns();
         this.continueGathering(runId);
       });
+    void this.background.track(recording, this.requireRun(runId).taskId);
   }
 
   private updateRun(runId: string, patch: Partial<Run>): Run {
@@ -2386,6 +2715,7 @@ export class RunOrchestrator {
       maxConcurrentRuns: this.maxConcurrentRunsOverride,
       pausedUntil: this.pausedUntil?.toISOString() ?? null,
       workerSettings: [...this.workerSettings.values()],
+      setupConfirmations: [...this.setupConfirmations],
     });
   }
 

@@ -1,14 +1,25 @@
+import { useEffect, useRef } from "react";
 import type { Project, PullRequestDecision, PullRequestReview, Task, TaskLanding, WorkerInfo } from "@agent-fleet/shared";
+import { describePullRequest, reasonTextOf, setupTargetsOf, type OpenPullRequest, type PullRequestData, type SetupTarget } from "../board-pull-requests";
+import { SetupTodos } from "./SetupTodos";
+
+export interface FocusedPullRequest {
+  url: string;
+}
 
 interface PullRequestsViewProps {
   tasks: readonly Task[];
   projects: readonly Project[];
   reviews: readonly PullRequestReview[];
   worker: WorkerInfo | null;
+  data: PullRequestData | undefined;
+  rescuerActs: boolean;
+  focus: FocusedPullRequest | null;
   now: Date;
   onOpenTask: (taskId: string) => void;
   onReviewAgain: (id: string) => void;
   onCheckNow: () => void;
+  onConfirmSetup: (targets: readonly SetupTarget[]) => void;
 }
 
 interface DeliveryRow {
@@ -20,6 +31,7 @@ interface DeliveryRow {
   task: Task | null;
   landing: TaskLanding | null;
   review: PullRequestReview | null;
+  pullRequest: OpenPullRequest | null;
   state: "open" | "merged" | "closed";
   openedAt: string | null;
   settledAt: string | null;
@@ -50,7 +62,18 @@ function formatWhen(iso: string | null, now: Date): string {
   return isSameDay(iso, now) ? `today ${time}` : `${date.toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${time}`;
 }
 
-function buildRows(tasks: readonly Task[], projects: readonly Project[], reviews: readonly PullRequestReview[]): DeliveryRow[] {
+const STANDING_LABELS: Record<OpenPullRequest["standing"]["kind"], string> = { setup: "Waiting for setup", "needs-person": "Needs you", waiting: "Not merged yet" };
+
+interface RowSources {
+  tasks: readonly Task[];
+  projects: readonly Project[];
+  reviews: readonly PullRequestReview[];
+  data: PullRequestData | undefined;
+  rescuerActs: boolean;
+}
+
+function buildRows({ tasks, projects, reviews, data, rescuerActs }: RowSources): DeliveryRow[] {
+  const describeOpen = (url: string, projectId: string, landing: TaskLanding | null) => (data ? describePullRequest({ url, projectId, landing }, data, rescuerActs) : null);
   const reviewByUrl = new Map(reviews.map((review) => [review.url, review]));
   const repositoryOf = (projectId: string) => projects.find((project) => project.id === projectId)?.repoPath.split(/[\\/]/).pop() ?? "unknown";
   const rows: DeliveryRow[] = [];
@@ -68,6 +91,7 @@ function buildRows(tasks: readonly Task[], projects: readonly Project[], reviews
         task,
         landing,
         review: reviewByUrl.get(landing.prUrl) ?? null,
+        pullRequest: landing.state === "open" ? describeOpen(landing.prUrl, landing.projectId, landing) : null,
         state: landing.state,
         openedAt: landing.openedAt ?? null,
         settledAt: landing.settledAt ?? null,
@@ -77,16 +101,42 @@ function buildRows(tasks: readonly Task[], projects: readonly Project[], reviews
   for (const review of reviews) {
     if (seen.has(review.url)) continue;
     const isMerged = review.decision === "merged";
-    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, state: isMerged ? "merged" : "open", openedAt: null, settledAt: isMerged ? (review.mergedAt ?? null) : null });
+    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, pullRequest: isMerged ? null : describeOpen(review.url, review.projectId, null), state: isMerged ? "merged" : "open", openedAt: null, settledAt: isMerged ? (review.mergedAt ?? null) : null });
   }
   return rows;
 }
 
-function DeliveryItem({ row, now, onOpenTask, onReviewAgain }: { row: DeliveryRow; now: Date; onOpenTask: (taskId: string) => void; onReviewAgain: (id: string) => void }) {
+function OpenReason({ pullRequest, onConfirmSetup }: { pullRequest: OpenPullRequest; onConfirmSetup: (targets: readonly SetupTarget[]) => void }) {
+  const { standing } = pullRequest;
+  const setupTargets = setupTargetsOf([pullRequest]);
+  const otherProblems = standing.reasons.slice(1);
+  return (
+    <div className={`delivery-reason standing-${standing.kind}`} data-testid="delivery-reason">
+      <strong>{STANDING_LABELS[standing.kind]}</strong>
+      {setupTargets.length === 0 && <span> · {reasonTextOf(standing)}</span>}
+      {setupTargets.length > 0 && otherProblems.length > 0 && <span> · {otherProblems.join(" · ")}</span>}
+      {setupTargets.map((target) => (
+        <SetupTodos key={target.url} target={target} onConfirm={onConfirmSetup} />
+      ))}
+    </div>
+  );
+}
+
+interface DeliveryItemProps {
+  row: DeliveryRow;
+  isFocused: boolean;
+  now: Date;
+  onOpenTask: (taskId: string) => void;
+  onReviewAgain: (id: string) => void;
+  onConfirmSetup: (targets: readonly SetupTarget[]) => void;
+}
+
+function DeliveryItem({ row, isFocused, now, onOpenTask, onReviewAgain, onConfirmSetup }: DeliveryItemProps) {
+  const canReviewAgain = row.review && (row.review.decision === "blocked" || row.review.decision === "would-merge" || row.review.decision === "needs-human");
   const kind = row.task ? (row.task.integrationBranch ? "Feature" : "Task") : "Your PR";
   const when = row.state === "open" ? formatWhen(row.openedAt, now) : formatWhen(row.settledAt, now);
   return (
-    <li className={`delivery-row state-${row.state}`} data-testid="delivery-row">
+    <li className={`delivery-row state-${row.state}`} data-testid="delivery-row" data-pull-request-url={row.url} aria-current={isFocused ? "true" : undefined}>
       <div className="delivery-main">
         <span className={`delivery-kind kind-${kind.toLowerCase().replace(" ", "-")}`}>{kind}</span>
         {row.task ? (
@@ -115,10 +165,11 @@ function DeliveryItem({ row, now, onOpenTask, onReviewAgain }: { row: DeliveryRo
           PR #{row.number} ↗
         </a>
       </div>
-      {row.review && row.state === "open" && (row.review.reviewSummary || row.review.reasons.length > 0) && (
+      {row.pullRequest && <OpenReason pullRequest={row.pullRequest} onConfirmSetup={onConfirmSetup} />}
+      {row.review && row.state === "open" && (row.review.reviewSummary || canReviewAgain) && (
         <p className="delivery-note">
-          {row.review.reviewSummary ?? row.review.reasons.join(" · ")}
-          {(row.review.decision === "blocked" || row.review.decision === "would-merge" || row.review.decision === "needs-human") && (
+          {row.review.reviewSummary && <span>Review: {row.review.reviewSummary}</span>}
+          {canReviewAgain && (
             <button type="button" className="ghost" onClick={() => row.review && onReviewAgain(row.review.id)}>
               Review again
             </button>
@@ -129,8 +180,13 @@ function DeliveryItem({ row, now, onOpenTask, onReviewAgain }: { row: DeliveryRo
   );
 }
 
-export function PullRequestsView({ tasks, projects, reviews, worker, now, onOpenTask, onReviewAgain, onCheckNow }: PullRequestsViewProps) {
-  const rows = buildRows(tasks, projects, reviews);
+export function PullRequestsView({ tasks, projects, reviews, worker, data, rescuerActs, focus, now, onOpenTask, onReviewAgain, onCheckNow, onConfirmSetup }: PullRequestsViewProps) {
+  const view = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    view.current?.querySelector(`[data-pull-request-url="${CSS.escape(focus.url)}"]`)?.scrollIntoView({ block: "center" });
+  }, [focus]);
+  const rows = buildRows({ tasks, projects, reviews, data, rescuerActs });
   const recentCutoff = now.getTime() - RECENT_DAYS * MS_PER_DAY;
   const waiting = rows.filter((row) => row.state === "open").sort((left, right) => (right.openedAt ?? "").localeCompare(left.openedAt ?? ""));
   const settled = rows
@@ -151,14 +207,14 @@ export function PullRequestsView({ tasks, projects, reviews, worker, now, onOpen
       ) : (
         <ul className="delivery-list">
           {items.map((row) => (
-            <DeliveryItem key={row.key} row={row} now={now} onOpenTask={onOpenTask} onReviewAgain={onReviewAgain} />
+            <DeliveryItem key={row.key} row={row} isFocused={row.url === focus?.url} now={now} onOpenTask={onOpenTask} onReviewAgain={onReviewAgain} onConfirmSetup={onConfirmSetup} />
           ))}
         </ul>
       )}
     </section>
   );
   return (
-    <div className="delivery" data-testid="pull-requests-view">
+    <div ref={view} className="delivery" data-testid="pull-requests-view">
       <div className="delivery-today">
         <strong>Today</strong>
         <span>{doneToday} task(s) finished</span>
@@ -176,7 +232,7 @@ export function PullRequestsView({ tasks, projects, reviews, worker, now, onOpen
           Check PRs now
         </button>
       </div>
-      {section("Waiting for your merge", "open pull requests, newest first", waiting, "delivery-waiting")}
+      {section("Open pull requests", "newest first, each with why it is not merged yet", waiting, "delivery-waiting")}
       {section(`Merged or closed in the last ${RECENT_DAYS} days`, "", settled, "delivery-settled")}
     </div>
   );

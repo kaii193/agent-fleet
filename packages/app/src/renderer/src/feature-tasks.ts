@@ -1,4 +1,5 @@
 import type { Task } from "@agent-fleet/shared";
+import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
 
 export interface FeatureProgress {
   merged: number;
@@ -34,7 +35,7 @@ export function subTasksOf(parent: Task, tasks: readonly Task[]): Task[] {
 
 export function featureProgress(parent: Task, tasks: readonly Task[]): FeatureProgress {
   const children = subTasksOf(parent, tasks);
-  return { merged: children.filter((child) => child.stage === "done").length, total: children.length };
+  return { merged: children.filter((child) => child.stage === "done" || isDoneElsewhere(child)).length, total: children.length };
 }
 
 export function featureParts(parent: Task, tasks: readonly Task[]): FeatureParts {
@@ -59,6 +60,7 @@ export function describeFeatureStatus(parent: Task, tasks: readonly Task[]): Fea
   const openPullRequest = parent.landings.find((landing) => landing.state === "open");
   if (parent.stage === "done" && openPullRequest) return { ...base, text: "Pull request open, waiting for your merge", tone: "done" };
   if (parent.stage === "done") return { ...base, text: "Merged", tone: "done" };
+  if (parent.stage === "not-needed") return { ...base, text: parent.closure ? describeClosure(parent.closure) : "No longer needed", tone: "done" };
   if (STOPPED_STAGES.has(parent.stage)) return { ...base, text: parent.failureReason ?? "The final check stopped", tone: "attention", startLabel: "Restart feature" };
   if (ACTIVE_STAGES.has(parent.stage)) return { ...base, text: "Checking the whole branch before the pull request", tone: "active" };
   const needsPerson = subTasksOf(parent, tasks).some((part) => STOPPED_STAGES.has(part.stage) && !part.isRetryable);

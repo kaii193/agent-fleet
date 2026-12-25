@@ -6,6 +6,14 @@ export function formatCost(totalCostUsd: number | null): string {
   return totalCostUsd === null ? "no cost yet" : `$${totalCostUsd.toFixed(COST_DECIMALS)}`;
 }
 
+export function formatClock(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function describeRunEvent(event: RunEvent): string {
   switch (event.kind) {
     case "session-started":

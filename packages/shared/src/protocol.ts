@@ -34,6 +34,7 @@ export interface TaskDraftParams {
   priority: TaskPriority;
   risk: TaskRisk | null;
   dependsOn: string[];
+  waitForMerge?: boolean | undefined;
   targetBranch: string | null;
   parentId: string | null;
   integrationBranch: string | null;
@@ -101,12 +102,15 @@ export interface DaemonMethods {
   listPullRequestReviews: { params: Record<string, never>; result: PullRequestReview[] };
   saveWorkerSettings: { params: WorkerSettings; result: WorkerInfo };
   listWorkerActivity: { params: { id: string }; result: WorkerActivity[] };
+  confirmPullRequestSetup: { params: { url: string; items: string[] }; result: PullRequestReview[] };
   reviewPullRequestsNow: { params: { id?: string }; result: PullRequestReview[] };
   runWorkerNow: { params: { id: string }; result: WorkerInfo[] };
   unarchiveTasks: { params: { taskIds: string[] }; result: Task[] };
   rejectTask: { params: { taskId: string }; result: Task };
+  closeTaskDoneElsewhere: { params: { taskId: string; commit?: string | null; pullRequest?: string | null; closedBy: "app-user" | "mcp-user" }; result: Task };
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
   getTaskDocuments: { params: { taskId: string }; result: TaskDocuments };
+  summarizeTaskOnOpen: { params: { taskId: string }; result: { accepted: true } };
   listWorkspaces: { params: Record<string, never>; result: Workspace[] };
   createWorkspace: { params: { name: string; rootPath: string }; result: Workspace };
   addWorkspaceRepo: { params: { workspaceId: string; projectId: string; role: string; hint: string }; result: Workspace };
@@ -123,6 +127,8 @@ export interface DaemonMethods {
   deleteRunWorktree: { params: { runId: string; isUnmergedBranchConfirmed: boolean }; result: WorktreeDeletionResult };
   shutdown: { params: Record<string, never>; result: { acknowledged: true } };
   getDaemonInfo: { params: Record<string, never>; result: DaemonInfo };
+  getUpdateReadiness: { params: Record<string, never>; result: UpdateReadiness };
+  holdNewWork: { params: { isHeld: boolean }; result: UpdateReadiness };
   resumeAfterUsageLimit: { params: Record<string, never>; result: DaemonInfo };
   mergeRun: { params: { runId: string }; result: Run };
   getSweepReport: { params: Record<string, never>; result: SweepReport | null };
@@ -154,6 +160,14 @@ export interface DaemonInfo {
   stuckMinutes: number;
   agent: AgentSetup;
   workers: WorkerInfo[];
+}
+
+export interface UpdateReadiness {
+  daemonPid: number;
+  isHoldingNewWork: boolean;
+  runningTasks: number;
+  otherRuns: number;
+  isIdle: boolean;
 }
 
 export type WorkerMode = "shadow" | "merge";
@@ -227,14 +241,17 @@ export const DAEMON_METHOD_NAMES = [
   "listPullRequestReviews",
   "saveWorkerSettings",
   "listWorkerActivity",
+  "confirmPullRequestSetup",
   "reviewPullRequestsNow",
   "runWorkerNow",
   "unarchiveTasks",
   "rejectTask",
+  "closeTaskDoneElsewhere",
   "requestTaskChanges",
   "reopenTask",
   "answerTask",
   "getTaskDocuments",
+  "summarizeTaskOnOpen",
   "listWorkspaces",
   "createWorkspace",
   "addWorkspaceRepo",
@@ -251,6 +268,8 @@ export const DAEMON_METHOD_NAMES = [
   "deleteRunWorktree",
   "shutdown",
   "getDaemonInfo",
+  "getUpdateReadiness",
+  "holdNewWork",
   "resumeAfterUsageLimit",
   "mergeRun",
   "getSweepReport",

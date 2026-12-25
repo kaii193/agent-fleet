@@ -27,21 +27,53 @@ export function SkillsFailureNotice({ report }: SkillsNoticeProps) {
   );
 }
 
+interface KeptSkillsProps {
+  names: readonly string[];
+  directory: string;
+}
+
+function EditedSkills({ names, directory }: KeptSkillsProps) {
+  if (names.length === 0) return null;
+  if (names.length === 1) {
+    return (
+      <span>
+        You changed <strong>{names[0]}</strong>, so Agent Fleet kept your version. A new version is available: delete <code>{`${directory}\\${names[0]}`}</code> and restart Agent Fleet to take it.
+      </span>
+    );
+  }
+  return (
+    <span>
+      You changed <strong>{names.join(", ")}</strong>, so Agent Fleet kept your versions. New versions are available: to take one, delete the folder with its name in <code>{directory}</code> and restart Agent Fleet.
+    </span>
+  );
+}
+
+function UnknownSkills({ names, directory }: KeptSkillsProps) {
+  if (names.length === 0) return null;
+  if (names.length === 1) {
+    return (
+      <span>
+        Agent Fleet cannot tell whether <strong>{names[0]}</strong> was changed, so it kept the existing copy. A new version is available: delete <code>{`${directory}\\${names[0]}`}</code> and restart Agent Fleet to take it.
+      </span>
+    );
+  }
+  return (
+    <span>
+      Agent Fleet cannot tell whether <strong>{names.join(", ")}</strong> were changed, so it kept the existing copies. New versions are available: to take one, delete the folder with its name in <code>{directory}</code> and restart Agent Fleet.
+    </span>
+  );
+}
+
 export function SkillUpdatesNotice({ report }: SkillsNoticeProps) {
-  const names = report?.skills.filter((skill) => skill.state === "edited" && skill.hasNewVersion).map((skill) => skill.name) ?? [];
-  if (!report || names.length === 0) return null;
+  const kept = report?.skills.filter((skill) => skill.state === "edited" && skill.hasNewVersion) ?? [];
+  if (!report || kept.length === 0) return null;
+  const editedNames = kept.filter((skill) => !skill.isOriginUnknown).map((skill) => skill.name);
+  const unknownNames = kept.filter((skill) => skill.isOriginUnknown).map((skill) => skill.name);
   return (
     <div className="notice-banner" role="status" data-testid="skill-updates">
       <div className="skills-notice">
-        {names.length === 1 ? (
-          <span>
-            You changed <strong>{names[0]}</strong>, so Agent Fleet kept your version. A new version is available: delete <code>{`${report.directory}\\${names[0]}`}</code> and restart Agent Fleet to take it.
-          </span>
-        ) : (
-          <span>
-            You changed <strong>{names.join(", ")}</strong>, so Agent Fleet kept your versions. New versions are available: to take one, delete the folder with its name in <code>{report.directory}</code> and restart Agent Fleet.
-          </span>
-        )}
+        <EditedSkills names={editedNames} directory={report.directory} />
+        <UnknownSkills names={unknownNames} directory={report.directory} />
       </div>
     </div>
   );

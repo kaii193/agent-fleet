@@ -1,6 +1,6 @@
 // What a new user gets on a machine with no data: the default team, its workflows and skills, and a
 // first task that runs to its end. Real daemon processes in a temporary home, a stand-in for Claude,
-// no model. Run: node scripts/e2e/default-team-check.ts [--packaged <win-unpacked folder>]
+// no model. Run: node scripts/e2e/default-team-check.ts [--packaged <win-unpacked folder>] [--shots <folder>]
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -11,6 +11,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { AgentProfile, DaemonInfo, SkillsReport, SkillSummary, Task, Workflow } from "@agent-fleet/shared";
 import { loadDaemonConfig } from "../../packages/daemon/src/config.ts";
 import { DEFAULT_SKILL_NAMES, hashSkill, SKILL_MARKER_FILE, SKILL_STAGING_DIR } from "../../packages/daemon/src/skill-installer.ts";
+import { buildAppWhenOutdated, withIsolatedApp } from "../lib/app-harness.mjs";
 import { isDaemonListening, requestDaemon } from "../lib/daemon-client.mjs";
 import { deleteTemporaryFolder } from "../lib/temporary-folder.mjs";
 
@@ -33,6 +34,14 @@ const SOURCE_DAEMON = join(ROOT, "packages", "daemon", "src", "main.ts");
 const INSTALL_SCRIPT = join(ROOT, "scripts", "install.mjs");
 const FAKE_AGENT = join(import.meta.dirname, "default-team-agent.mjs");
 const EARLIER_RELEASE = "871eecb";
+const OLDER_COPIES = [
+  { name: "af-fleet-task", commit: "7032988" },
+  { name: "af-setup", commit: "4bc8d76" },
+];
+const YOU_CHANGED_IT = "you changed it";
+const CANNOT_TELL = "Agent Fleet cannot tell whether";
+const APP_WINDOW = { width: 1280, height: 860 };
+const PAINT_MS = 400;
 const REPOSITORY_NAME = "sample-shop";
 const RISKS = ["low", "medium", "high"] as const;
 const WORKFLOW_ID_OF = { low: "quick", medium: "standard", high: "high-risk" };
@@ -63,8 +72,9 @@ const NOT_NEUTRAL_PATTERNS: readonly [string, RegExp][] = [
   ["another repository", /github\.com\/(?!kaii193\/agent-fleet)[\w-]+\/[\w-]+/i],
 ];
 
-const { values: options } = parseArgs({ options: { packaged: { type: "string" } } });
+const { values: options } = parseArgs({ options: { packaged: { type: "string" }, shots: { type: "string" } } });
 const work = mkdtempSync(join(tmpdir(), "agent-fleet-default-team-"));
+const shotsDir = resolve(options.shots ?? mkdtempSync(join(tmpdir(), "agent-fleet-default-team-shots-")));
 const children = new Set<ChildProcess>();
 const results: boolean[] = [];
 let homeCount = 0;
@@ -332,12 +342,12 @@ async function checkExistingTeams(): Promise<void> {
   check("5", "the bytes and the date of team.json did not change", readFileSync(teamPath, "utf8") === before && statSync(teamPath).mtimeMs === writtenAt, `${before.length} bytes`);
 }
 
-function writeEarlierRelease(name: string, target: string): void {
+function writeEarlierRelease(name: string, target: string, commit = EARLIER_RELEASE): void {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: ROOT });
-  for (const path of git("ls-tree", "-r", "--name-only", EARLIER_RELEASE, `skills/${name}/`).toString().trim().split("\n")) {
+  for (const path of git("ls-tree", "-r", "--name-only", commit, `skills/${name}/`).toString().trim().split("\n")) {
     const file = join(target, path.slice(`skills/${name}/`.length));
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, git("show", `${EARLIER_RELEASE}:${path}`));
+    writeFileSync(file, git("show", `${commit}:${path}`));
   }
 }
 
@@ -392,6 +402,30 @@ async function checkSkillUpdates(): Promise<void> {
   });
 }
 
+async function putEditedAndUnknownCopies(skillsDir: string, editedName: string, unknownName: string): Promise<void> {
+  await writeMarkedSkill(join(skillsDir, editedName), { "SKILL.md": "an older version\n" });
+  writeFiles(join(skillsDir, editedName), { "SKILL.md": "changed by me\n" });
+  writeFiles(join(skillsDir, unknownName), { "SKILL.md": "from an unknown place\n" });
+}
+
+async function checkCopiesWithoutMarker(): Promise<void> {
+  const home = createHome("older-skills");
+  for (const { name, commit } of OLDER_COPIES) writeEarlierRelease(name, join(home.skillsDir, name), commit);
+  await putEditedAndUnknownCopies(home.skillsDir, "af-debugging", "af-planning");
+  const keptFiles = () => ["af-debugging", "af-planning"].map((name) => filesOf(join(home.skillsDir, name)));
+  const keptBefore = keptFiles();
+  await withDaemon(home, async (pipe) => {
+    const { report } = await readTeam(pipe);
+    for (const { name, commit } of OLDER_COPIES) {
+      check("7", `an unedited copy of ${name} from ${commit}, without a marker, is updated on start`, stateOf(report, name)?.state === "updated" && (await sameAsBundle(home, name)), stateOf(report, name));
+    }
+    const [edited, unknown] = [stateOf(report, "af-debugging"), stateOf(report, "af-planning")];
+    check("6", "a copy without a marker that matches no version is reported as unknown origin", unknown?.isOriginUnknown === true && unknown.hasNewVersion, unknown);
+    check("6", "a marked copy its owner changed is reported as edited, not as unknown", edited?.state === "edited" && edited.isOriginUnknown === undefined, edited);
+    check("6", "the files of both are unchanged", isDeepStrictEqual(keptFiles(), keptBefore));
+  });
+}
+
 async function checkBlockedFolder(): Promise<void> {
   const blocked = createHome("blocked-by-a-file");
   writeFiles(join(blocked.path, ".claude"), { skills: "a file where the folder should be" });
@@ -439,6 +473,15 @@ async function checkInstallScript(): Promise<void> {
   const missing = everySkill.filter((name) => !existsSync(join(home.skillsDir, name, "SKILL.md")));
   check("9", "it installs every other skill, the optional ones too", missing.length === 0 && (await sameAsBundle(home, "af-review-diff")), `${everySkill.length} skills`);
 
+  const mixed = createHome("install-script-unknown");
+  await putEditedAndUnknownCopies(mixed.skillsDir, "af-debugging", "af-planning");
+  const keptLines = runInstallScript(mixed).split("\n").filter((line) => line.includes("   kept "));
+  const [editedLine = "", unknownLine = ""] = ["af-debugging", "af-planning"].map((name) => keptLines.find((line) => line.includes(`kept ${name}:`)) ?? "");
+  console.log(`   edited copy:  ${editedLine.trim()}\n   unknown copy: ${unknownLine.trim()}`);
+  check("9", "install.mjs says it cannot tell whether an unknown copy was changed, and that it kept it", unknownLine.includes(CANNOT_TELL) && unknownLine.includes("kept the existing copy") && !unknownLine.includes(YOU_CHANGED_IT));
+  check("9", "install.mjs says you changed it only for the copy whose marker proves it", editedLine.includes(YOU_CHANGED_IT) && !editedLine.includes(CANNOT_TELL) && keptLines.length === 2);
+  check("9", "install.mjs leaves the unknown copy as it was", isDeepStrictEqual(filesOf(join(mixed.skillsDir, "af-planning")), { "SKILL.md": "from an unknown place\n" }));
+
   const readOnly = createHome("install-script-no-permission");
   mkdirSync(readOnly.skillsDir, { recursive: true });
   execFileSync("icacls", [readOnly.skillsDir, "/deny", `${EVERYONE}:(WD,AD)`], { stdio: "ignore" });
@@ -448,6 +491,27 @@ async function checkInstallScript(): Promise<void> {
   } finally {
     execFileSync("icacls", [readOnly.skillsDir, "/remove:d", EVERYONE], { stdio: "ignore" });
   }
+}
+
+async function checkAppNotice(): Promise<void> {
+  const home = createHome("app-notice");
+  await putEditedAndUnknownCopies(home.skillsDir, "af-debugging", "af-planning");
+  await buildAppWhenOutdated();
+  const environment = { AGENT_FLEET_SKILLS_DIR: home.skillsDir };
+  await withIsolatedApp({ name: "default-team-notice", projects: [], createState: () => ({ runs: [] }), shotsDir, viewport: APP_WINDOW, environment }, async ({ page }) => {
+    await page.click("tab-agents");
+    await waitUntil("the skill notice", () => page.exists("skill-updates"));
+    await sleep(PAINT_MS);
+    const sentences = (await page.evaluate(`[...document.querySelectorAll('[data-testid="skill-updates"] .skills-notice > span')].map((sentence) => sentence.textContent)`)) as string[];
+    const [editedText = "", unknownText = ""] = ["af-debugging", "af-planning"].map((name) => sentences.find((sentence) => sentence.includes(name)) ?? "");
+    console.log(`   edited copy:  ${editedText}\n   unknown copy: ${unknownText}`);
+    check("9", "the app says it cannot tell whether an unknown copy was changed, and that it kept it", unknownText.startsWith(`${CANNOT_TELL} af-planning was changed, so it kept the existing copy.`) && !unknownText.includes("You changed"));
+    check("9", "the app says you changed it only for the copy whose marker proves it", editedText.startsWith("You changed af-debugging,") && !editedText.includes(CANNOT_TELL) && sentences.length === 2);
+    const teamFileButton = await page.evaluate(`document.querySelector('[data-testid="team-file-bar"] button')?.textContent.trim() ?? null`);
+    check("9", "the Agents tab has the button Store in a file that af-setup names", teamFileButton === "Store in a file", teamFileButton);
+    await page.shoot("agents-tab-skill-notice");
+    console.log(`   screenshot: ${join(shotsDir, "agents-tab-skill-notice.png")}`);
+  });
 }
 
 const wordsIn = (text: string) => text.split(/\s+/).filter(Boolean).length;
@@ -531,10 +595,13 @@ try {
   await checkExistingTeams();
   section("Skills that were already there");
   await checkSkillUpdates();
+  await checkCopiesWithoutMarker();
   section("A skills folder that cannot be written");
   await checkBlockedFolder();
   section("scripts/install.mjs");
   await checkInstallScript();
+  section("The notice in the app");
+  await checkAppNotice();
   section("The text of the skills");
   checkSkillTexts();
   checkSkillsReadme();

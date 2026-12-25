@@ -118,7 +118,7 @@ Cấu hình trong `team.json`, mục `repositories`:
 
 ### Agent được chạy lệnh gì
 
-Agent dev chạy được các lệnh trong `allowedCommands` của nó; Developer mặc định có `*`, nghĩa là mọi lệnh. Các lệnh git và `gh` mà Agent Fleet tự làm luôn bị cấm, và không agent nào đọc được `.env`. **Goal của task phải kiểm được bằng những lệnh này**, nếu không agent sẽ lặp mãi mà không chứng minh được.
+Agent dev chạy được các lệnh trong `allowedCommands` của nó; Developer mặc định có `*`, nghĩa là mọi lệnh. Các lệnh git và `gh` mà Agent Fleet tự làm luôn bị cấm; công cụ đọc và sửa file của agent bị chặn với `.env`, và prompt cấm agent đọc file này. Lệnh shell thì không bị chặn với `.env`. **Goal của task phải kiểm được bằng những lệnh này**, nếu không agent sẽ lặp mãi mà không chứng minh được.
 
 | Repo | Agent dev | Lệnh được chạy |
 |---|---|---|
@@ -189,7 +189,7 @@ Cần Node 24+ trên PATH (daemon và MCP server chạy bằng `node`), Claude C
    - **Từ bản release (khuyên dùng):** tải `Agent-Fleet-Setup-<version>.exe` ở trang [Releases](https://github.com/kaii193/agent-fleet/releases) rồi chạy. App cài vào `%LOCALAPPDATA%\Programs\Agent Fleet` và có shortcut ở Start Menu. Bản cài chưa ký số nên SmartScreen hỏi ở lần đầu: **More info → Run anyway**. Daemon và MCP server nằm sẵn trong bản cài, ở `resources\services\daemon.mjs` và `resources\services\mcp.mjs`.
    - **Từ source:** chạy `pnpm install` trong thư mục repo, rồi mở app bằng `pnpm dev`.
 2. **Nối Claude và cài skill tuỳ chọn:** app tự cài skill mặc định khi mở. Trong thư mục repo này chạy `node scripts/install.mjs` (thêm `--dry-run` để xem trước, không ghi gì). Lệnh này:
-   - cài thêm các skill tuỳ chọn và cập nhật mọi skill `af-*` trong `~/.claude/skills`; skill bạn đã sửa được giữ nguyên;
+   - cài thêm các skill tuỳ chọn và cập nhật mọi skill `af-*` trong `~/.claude/skills`; skill bạn đã sửa hoặc không rõ nguồn gốc được giữ nguyên;
    - đăng ký MCP server `agent-fleet` cho Claude Code (phạm vi user) và ghi vào mọi `claude_desktop_config.json` tìm thấy (giữ bản cũ ở `.bak`);
    - dùng MCP server của bản cài nếu có, không thì bản source (`--source` để ép dùng source).
    Chạy lại mỗi khi skill trong repo đổi; chạy nhiều lần không sao. Muốn làm tay thì xem [Kết nối Claude Desktop](#kết-nối-claude-desktop).
@@ -382,6 +382,7 @@ Sửa trong tab **Agents** và **Workflows** của app. Nếu đội được gi
 | Tool `agent-fleet` không có trong Desktop | Desktop chưa nạp lại MCP | Settings → Desktop app → restart `agent-fleet`, hoặc mở lại Desktop |
 | `get_task_writing_guide` báo chưa cài | Chưa có skill `af-*` | Mở app (app tự cài skill mặc định), hoặc chạy `node scripts/install.mjs` |
 | App báo bạn đã sửa một skill và có bản mới | App không ghi đè skill bạn đã sửa | Muốn lấy bản mới thì xoá thư mục của skill đó trong `~/.claude/skills` rồi mở lại Agent Fleet. Muốn giữ bản của bạn thì không cần làm gì |
+| App báo không biết một skill có bị sửa hay không ("cannot tell whether … was changed") | Bản đang có không có file đánh dấu đọc được và không khớp phiên bản nào của Agent Fleet, hoặc là liên kết hay file, nên app giữ nguyên | Muốn lấy bản mới thì xoá thư mục của skill đó trong `~/.claude/skills` rồi mở lại Agent Fleet. Muốn giữ bản đang có thì không cần làm gì |
 | App báo không cài được skill | Thư mục skill không ghi được, hoặc có file cùng tên chặn đường | Sửa quyền của thư mục trong thông báo rồi mở lại Agent Fleet. Daemon vẫn chạy trong lúc đó |
 | Task vào **Needs input** | Thiếu goal kiểm được, thiếu số issue, yêu cầu mơ hồ | Đọc lý do, bổ sung, Resubmit |
 | Goal "not met" | Goal dùng lệnh agent không được chạy, hoặc goal không đạt được | Viết lại goal bằng lệnh trong bảng ở trên |

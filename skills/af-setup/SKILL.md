@@ -32,7 +32,7 @@ That section is also what decides acceptance criteria. `af-fleet-task` gets it f
 
 ## 2. Register the workspace and its repositories
 
-1. Choose the team folder: a folder under version control that holds `team.json` and `workspaces/`, so changes to the team go through pull requests. In the app, **Team → Store in a file** points the daemon at it.
+1. Choose the team folder: a folder under version control that holds `team.json` and `workspaces/`, so changes to the team go through pull requests. In the app, **Agents → Store in a file** (the button reads **Change** once a file is set) points the daemon at it.
 2. List the repositories that make up the product, with the user. For each: its local path (the main checkout), its GitHub name, and its **role** in one word (core, web, assistant, method, docs).
 3. Register each repository and add them to one workspace (in the app, or check with the MCP tools `list_repositories` and `list_agents`).
 4. Decide which repositories agents may change. A repository people update by hand (business documents, for example) stays out of tasks; say so in `AGENTS.md`.
@@ -113,7 +113,7 @@ Skill names in `team.json` must be installed `af-` skills, or the daemon refuses
 
 Setup is done when an agent in a fresh worktree can do what a task will ask of it. Check, in this order, and fix before moving on:
 
-1. **Daemon sees the team.** `list_agents`, `list_workflows` and `list_repositories` return what `team.json` says, with no error at the top of the Team tab.
+1. **Daemon sees the team.** `list_agents`, `list_workflows` and `list_repositories` return what `team.json` says, with no error at the top of the Agents tab.
 2. **Checks run as an agent sees them.** `node scripts\preflight.ts` from the agent-fleet repository creates a worktree per repository from its target branch, exactly as an agent gets it, and runs the developer's check commands. Every repository must pass or say "no tests".
 3. **Shared services are up.** Run each "Ready when" command from step 4.
 4. **Each service starts from a worktree.** For each repository, start it from a fresh worktree on a free port and hit its "Ready when" check.

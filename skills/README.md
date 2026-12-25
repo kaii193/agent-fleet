@@ -45,12 +45,13 @@ Mỗi lần khởi động, daemon so từng skill trong bộ cài với bản t
 | Bản trong `~/.claude/skills` | Việc app làm |
 |---|---|
 | Chưa có | Cài, nếu là skill mặc định (`install.mjs` cài cả skill tuỳ chọn) |
-| Do app cài và chưa ai sửa | Thay bằng bản mới |
+| Do app hoặc `install.mjs` cài và chưa ai sửa | Thay bằng bản mới |
 | Bạn đã sửa | Giữ nguyên; app báo khi có bản mới. Muốn lấy bản mới thì xoá thư mục của skill đó rồi mở lại Agent Fleet |
-| Là liên kết tới thư mục khác | Giữ nguyên, như skill đã sửa |
+| Không rõ nguồn gốc: không có file đánh dấu đọc được và không khớp phiên bản nào của Agent Fleet | Giữ nguyên; app báo là không biết skill có bị sửa hay không, và cách lấy bản mới như trên |
+| Là liên kết tới thư mục khác, hoặc là một file | Giữ nguyên, như skill không rõ nguồn gốc |
 | Không phải skill của Agent Fleet | Không đụng tới |
 
-App nhận ra skill của mình nhờ file `.agent-fleet.json` trong thư mục skill, ghi mã băm của nội dung đã cài. Bản do `install.mjs` đời trước chép chưa có file này thì được so với mã băm của bản phát hành đó (`EARLIER_RELEASE_HASHES`). Không ghi được vào thư mục thì daemon vẫn chạy và app hiện lý do.
+App nhận ra skill của mình nhờ file `.agent-fleet.json` trong thư mục skill, ghi mã băm của nội dung đã cài. Bản do `install.mjs` đời trước chép chưa có file này thì được so với mã băm của mọi phiên bản trước đây trong lịch sử repository (`EARLIER_RELEASE_HASHES`; `node scripts/e2e/skill-history-check.ts` kiểm bảng này có đủ không). Không ghi được vào thư mục thì daemon vẫn chạy và app hiện lý do.
 
 Daemon có `AGENT_FLEET_DATA_DIR` riêng mà không đặt `AGENT_FLEET_SKILLS_DIR` thì không cài gì, để các script kiểm thử không ghi vào thư mục skill thật.
 

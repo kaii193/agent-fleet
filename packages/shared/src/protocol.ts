@@ -158,6 +158,8 @@ export interface SkillStatus {
   state: SkillState;
   hasNewVersion: boolean;
   detail: string | null;
+  // Only on a kept ("edited") copy that no marker proves its owner changed.
+  isOriginUnknown?: boolean;
 }
 
 export interface SkillsReport {

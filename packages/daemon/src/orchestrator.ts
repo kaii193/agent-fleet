@@ -272,6 +272,10 @@ function shortId(id: string): string {
   return id.slice(0, SHORT_ID_LENGTH);
 }
 
+function worktreeKeyOf({ projectId, worktreeName }: Run): string {
+  return `${projectId}/${worktreeName}`;
+}
+
 function branchStampFrom(moment: Date): string {
   return moment.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
 }
@@ -2206,12 +2210,14 @@ export class RunOrchestrator {
     const tasks = new Map(this.taskCoordinator.listTasks().map((task) => [task.id, task]));
     const isCurrentRunOf = (task: Task, runId: string) =>
       [...task.planRunIds, ...task.devRunIds, ...task.fixRunIds, task.reviewRunId, task.codeReviewRunId, task.recovery?.runId, task.checkRunId].includes(runId);
-    return this.listRuns().filter((run) => {
-      if (!run.taskId || run.status === "queued" || run.status === "running") return false;
-      if (!existsSync(this.worktreePathOf(run))) return false;
-      const task = tasks.get(run.taskId);
-      return !task || FINISHED_TASK_STAGES.has(task.stage) || !isCurrentRunOf(task, run.id);
-    });
+    const needsItsWorktree = (run: Run) => {
+      if (run.status === "queued" || run.status === "running") return true;
+      const task = tasks.get(run.taskId ?? "");
+      return task !== undefined && !FINISHED_TASK_STAGES.has(task.stage) && isCurrentRunOf(task, run.id);
+    };
+    const runs = this.listRuns();
+    const neededWorktrees = new Set(runs.filter(needsItsWorktree).map(worktreeKeyOf));
+    return runs.filter((run) => run.taskId && !neededWorktrees.has(worktreeKeyOf(run)) && existsSync(this.worktreePathOf(run)));
   }
 
   private worktreePathOf(run: Run): string {

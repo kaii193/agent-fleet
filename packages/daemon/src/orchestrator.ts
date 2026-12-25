@@ -576,6 +576,7 @@ export class RunOrchestrator {
       startReviewRun: (spec) => this.startPullRequestReviewRun(spec),
       findRun: (runId) => this.runs.get(runId),
       removeRunWorktree: (runId) => this.removeRunWorktree(runId),
+      isEnabled: () => this.pullRequestReviewerSettings()?.isEnabled ?? false,
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
       testAccountsOf: (projectId) => this.repositorySettings.get(projectId)?.testAccounts ?? [],
       fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),

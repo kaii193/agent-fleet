@@ -406,6 +406,7 @@ Settings to review after the shadow week, and drop if nobody needs to change the
 - **A long review report is condensed, not cut** (`review-findings.ts`): every Important finding keeps its file and line.
 - **The proof commands of a fix task are tried on the pull request's branch** (`ProbeStart`), with the base branch merged in when it fixes a conflict: that is the code its developer gets. On the target branch the problem does not exist yet. The rules of the gate are the same.
 - **Reasons are data** (`HandoverGap`, `MergeReason` in `shared`), and the app builds one short text from them. A task refused for a missing proof or no criteria offers the edit form instead of Resume, because the same text would be refused again. A pull request that needs a person names every reason that applies: the card counts the changed files, the task page lists them with what the review agent said of each.
+- **A pull request description always fits GitHub's limit** (`pull-request-body.ts`): when it is too long, the oldest commands the developer ran are left out first, then the output of the checks. Criteria, decisions and to-do boxes are never cut, and `proof.md` stays complete.
 
 ## 6. Data and settings changes
 

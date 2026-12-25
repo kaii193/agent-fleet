@@ -21,6 +21,7 @@ import { noteForOpenSetup, personWaitingNote } from "./landing-note.ts";
 import { closedBaseReason, doneInAnotherRepositoryReason, pullRequestInAnotherRepository, workNotOnTargetReason, type ClosedStanding, type MissingWork, type StackStanding } from "./stack-keeper.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
 import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
+import { fitPullRequestBody } from "./pull-request-body.ts";
 import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
@@ -2479,7 +2480,6 @@ export class TaskCoordinator {
     const subTasks = children.length > 0 ? `## Sub-tasks merged into \`${task.integrationBranch}\`\n\n${childLines.join("\n")}\n\n` : "";
     const passed = task.passedSteps.length > 0 ? `## Opened before every step finished\n\n${task.passedSteps.map((line) => `- ${line}`).join("\n")}\n\n` : "";
     const verification = task.verification ? ((await readOptional(task.verification.path)) ?? "").replace(/^# Checks Agent Fleet ran itself\s*/, "") : "";
-    const checks = verification ? `<details><summary>Checks Agent Fleet ran itself (full output)</summary>\n\n${verification.trim()}\n\n</details>\n\n` : "";
     const reviewProof = task.reviewPath ? acceptanceProofOf((await readOptional(task.reviewPath)) ?? "") : null;
     const acceptanceProof = reviewProof ? withoutLocalImages(reviewProof, `ảnh chụp xem trong Agent Fleet, task ${task.id.slice(0, 8)} → Tiêu chí hoàn thành`) : null;
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
@@ -2491,7 +2491,6 @@ export class TaskCoordinator {
     const proofChecks = task.proofChecks ?? [];
     const strengthWords: Record<ProofCheck["strength"], string> = { rerun: "Agent Fleet chạy lại, pass", weak: "cần bạn kiểm", failed: "chạy lại fail" };
     const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}${check.files && check.files.length > 0 ? ` · bằng chứng: ${check.files.map((file) => `\`${basename(file)}\``).join(", ")} (xem trong Agent Fleet, task ${task.id.slice(0, 8)})` : ""}`).join("\n")}\n\n` : "";
-    const developerEvidence = proof.trim() ? `<details><summary>What the developer ran</summary>\n\n${proof.trim()}\n\n</details>\n\n` : "";
     const manual = mergePersonTodos(task.personTodos, manualChecksOf(task.description));
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
     const userTestSection = userTest ? `${USER_TEST_HEADING}\n\nCho người kiểm trên app sau khi deploy; không chặn merge.\n\n${userTest}\n\n` : "";
@@ -2504,7 +2503,12 @@ export class TaskCoordinator {
     const assumed = assumptions.length > 0 ? `## Assumptions to confirm\n\nChoices the developers made where the task said nothing. Check them before merging.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet before every step finished, as listed above; check it before merging." : "Opened by Agent Fleet after QC tested every criterion and passed it.";
-    return this.host.maskSecrets(`${header}${criteriaSection}${recheckSection}${userTestSection}${subTasks}${passed}${decided}${assumed}${manualSection}${checks}${developerEvidence}---\n${ending}\n`);
+    return fitPullRequestBody({
+      required: this.host.maskSecrets(`${header}${criteriaSection}${recheckSection}${userTestSection}${subTasks}${passed}${decided}${assumed}${manualSection}`),
+      checks: this.host.maskSecrets(verification.trim()),
+      developer: this.host.maskSecrets(proof.trim()),
+      ending: `---\n${ending}\n`,
+    });
   }
 
   private async finishLanding(taskId: string): Promise<void> {

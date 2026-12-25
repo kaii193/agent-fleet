@@ -34,6 +34,9 @@ export type {
   LedgerRound,
   ReadyCheck,
   StopKind,
+  HandoverGap,
+  HandoverGapCode,
+  ManualCheckNote,
   TaskBudget,
   TaskQuestion,
   TaskSpent,
@@ -98,11 +101,14 @@ export type {
 } from "./protocol.ts";
 export { buildDaemonPipePath, DAEMON_METHOD_NAMES, isDaemonMethodName } from "./protocol.ts";
 export type { RunEvent } from "./run-event.ts";
-export { acceptanceProofOf, criteriaOf, criterionKey, criterionProofsOf, criterionSectionsOf, localImagesOf, sectionOf, splitCriterion, PERSON_TODO_HEADING, proofGapOf, PROOF_SECTION_HEADING, USER_TEST_HEADING, userTestOf, withoutLocalImages, type CriterionProof, type CriterionResult, type CriterionSection, type CriterionText } from "./acceptance-proof.ts";
+export { acceptanceProofOf, criteriaOf, criteriaWithoutProof, criterionKey, criterionProofsOf, criterionSectionsOf, localImagesOf, sectionOf, splitCriterion, PERSON_TODO_HEADING, proofGapOf, PROOF_SECTION_HEADING, USER_TEST_HEADING, userTestOf, withoutLocalImages, type CriterionProof, type CriterionResult, type CriterionSection, type CriterionText } from "./acceptance-proof.ts";
 export { firstSentences, HIDDEN_FILE_TEXT, labelLineOf, namesFile, quotedLinesOf, withoutFileNames, withShortFileNames, writtenSummaryOf, type LabelLine } from "./task-summary.ts";
 export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents } from "./task-closure.ts";
 export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
+export { fixTaskStandingOf, isTaskMoving, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
 export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
+export { gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
+export { isSuspectTodo, mergeReasonLinesOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";
 export { skillFailuresOf, type SkillFailure } from "./skill-failures.ts";
 export { skillUpdatesOf, type SkillUpdate } from "./skill-updates.ts";

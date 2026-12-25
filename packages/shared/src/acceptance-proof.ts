@@ -134,6 +134,12 @@ export function criterionSectionsOf(section: string): CriterionSection[] {
   return sections.map(({ criterion, result, lines }) => ({ criterion, result, body: lines.join("\n").trim() })).filter(({ criterion, body }) => criterion !== null || body);
 }
 
+const PROOF_TEXT_PATTERN = /\b(?:proof|bằng chứng)\s*:|\(kiểm tay\)/iu;
+
+export function criteriaWithoutProof(criteria: readonly string[]): string[] {
+  return criteria.filter((criterion) => !PROOF_TEXT_PATTERN.test(criterion));
+}
+
 export interface CriterionText {
   outcome: string;
   proof: string | null;

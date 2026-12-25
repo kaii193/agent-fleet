@@ -341,7 +341,7 @@ check(
   JSON.stringify(execBit?.reasons),
 );
 const lastCheck = orchestrator.listWorkerActivity("pr-reviewer").find((entry) => entry.kind === "check")?.detail ?? "";
-check("the check line names each pull request that needs attention and why", lastCheck.includes("#14 blocked: Review:") && lastCheck.includes("#15 needs-human: Agent Fleet cannot fix this"), lastCheck);
+check("the check line names each pull request that needs attention and why", lastCheck.includes("#14 blocked: Review:") && lastCheck.includes("#15 needs-human: Agent Fleet không tự sửa được"), lastCheck);
 const failed = results.filter((result) => !result.passed);
 log(`${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length > 0 ? 1 : 0);

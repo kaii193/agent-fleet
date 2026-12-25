@@ -1,5 +1,8 @@
 import { useState } from "react";
 import type { Task } from "@agent-fleet/shared";
+import { handoverGapsShownOf, mustEditBeforeResume } from "@agent-fleet/shared";
+import type { TaskEdit } from "../../task-edit";
+import { EditTaskForm } from "./EditTaskForm";
 
 export type RunAction = (action: () => Promise<void>) => Promise<void>;
 
@@ -14,6 +17,7 @@ export interface StageControlsProps {
   onStart: (taskId: string) => Promise<void>;
   onAnswer: (taskId: string, note: string) => Promise<void>;
   onPass: (taskId: string) => Promise<void>;
+  onEdit: (taskId: string, draft: TaskEdit) => Promise<void>;
 }
 
 function StartControls({ task, isBusy, act, onStart }: StageControlsProps) {
@@ -38,7 +42,16 @@ function ResubmitControls({ task, isBusy, act, onResubmit }: StageControlsProps)
   );
 }
 
-function StoppedControls({ task, isBusy, act, onStart, onAnswer, onPass }: StageControlsProps) {
+function EditFirstControls({ task, isBusy, act, onEdit }: StageControlsProps) {
+  return (
+    <div className="task-control" data-testid="edit-before-resume">
+      <p>Phải sửa task trước: chạy lại với nội dung cũ sẽ bị từ chối tiếp.</p>
+      <EditTaskForm task={task} isBusy={isBusy} act={act} onEdit={onEdit} />
+    </div>
+  );
+}
+
+function StoppedControls({ task, isBusy, act, onStart, onAnswer, onPass, onEdit }: StageControlsProps) {
   const [answer, setAnswer] = useState("");
   const hasSteps = task.steps.length > 0;
   const resume = async () => {
@@ -71,6 +84,12 @@ function StoppedControls({ task, isBusy, act, onStart, onAnswer, onPass }: Stage
           </button>
         )}
       </div>
+      {handoverGapsShownOf(task).length > 0 && (
+        <details>
+          <summary>Sửa task</summary>
+          <EditTaskForm task={task} isBusy={isBusy} act={act} onEdit={onEdit} />
+        </details>
+      )}
     </div>
   );
 }
@@ -114,7 +133,7 @@ export function StageControls(props: StageControlsProps) {
     case "needs-input":
       return <ResubmitControls {...props} />;
     case "failed":
-      return <StoppedControls {...props} />;
+      return mustEditBeforeResume(props.task) ? <EditFirstControls {...props} /> : <StoppedControls {...props} />;
     case "awaiting-approval":
       return <ApprovalControls {...props} />;
     default:

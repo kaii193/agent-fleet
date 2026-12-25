@@ -9,9 +9,11 @@ export interface GitClient {
   readHeadCommit(repoPath: string): Promise<string>;
 }
 
+const PLAIN_FILE_NAMES = ["-c", "core.quotepath=off"];
+
 export function runGit(args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("git", args, { cwd, env: env ?? process.env, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile("git", [...PLAIN_FILE_NAMES, ...args], { cwd, env: env ?? process.env, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         reject(new GitCommandError(`git ${args.join(" ")} failed in ${cwd}: ${stderr.trim() || error.message}`, { cause: error }));
         return;

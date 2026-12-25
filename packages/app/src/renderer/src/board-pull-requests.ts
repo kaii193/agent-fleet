@@ -12,6 +12,7 @@ export interface OpenPullRequest {
   number: string;
   setupTodos: string[];
   standing: PullRequestStanding;
+  review: PullRequestReview | null;
 }
 
 export interface SetupTarget {
@@ -45,13 +46,22 @@ export function numberOfPullRequest(url: string): string {
 export function describePullRequest({ url, projectId, landing }: PullRequestSubject, data: PullRequestData, rescuerActs: boolean): OpenPullRequest {
   const review = data.reviewsByUrl.get(url) ?? null;
   const standing = standingOf({ url, projectId, review, landing, worker: data.worker, fixTasks: data.fixTasksByUrl.get(url) ?? [], rescuerActs, waitsFor: data.earlierByUrl.get(url) ?? null });
-  return { url, number: numberOfPullRequest(url), setupTodos: setupTodosOf({ review, landing }), standing };
+  return { url, number: numberOfPullRequest(url), setupTodos: setupTodosOf({ review, landing }), standing, review };
 }
 
 export function openPullRequestsOf(task: Task, data: PullRequestData, rescuerActs: boolean): OpenPullRequest[] {
   return task.landings
     .flatMap((landing) => (landing.state === "open" && landing.prUrl ? [describePullRequest({ url: landing.prUrl, projectId: landing.projectId, landing }, data, rescuerActs)] : []))
     .sort((left, right) => URGENCY[left.standing.kind] - URGENCY[right.standing.kind]);
+}
+
+const VERDICT_WORDS = { clear: "không thấy lỗi", blocking: "có lỗi phải sửa" };
+
+export function reviewResultOf(task: Task, pullRequest: OpenPullRequest | undefined): string | null {
+  if (!pullRequest) return null;
+  const { reviewVerdict, reviewSummary } = pullRequest.review?.reviewVerdict ? pullRequest.review : task;
+  if (!reviewVerdict) return "Review: chưa có kết luận";
+  return `Review: ${[VERDICT_WORDS[reviewVerdict], reviewSummary].filter(Boolean).join(" · ")}`;
 }
 
 export function setupTargetsOf(pullRequests: readonly OpenPullRequest[]): SetupTarget[] {

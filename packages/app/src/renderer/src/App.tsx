@@ -37,6 +37,7 @@ import { WorkspaceRail } from "./components/WorkspaceRail";
 import { applyBoardFilter, groupProjectsByWorkspace, selectAttentionRuns, type WorkspaceGroup } from "./console-model";
 import { callDaemon } from "./daemon-api";
 import { filterByFeature, listFeatures, type FeatureFilter } from "./feature-tasks";
+import type { TaskEdit } from "./task-edit";
 import { splitArchived } from "./task-archive";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { useConfirm } from "./components/ConfirmDialog";
@@ -460,6 +461,8 @@ export function App() {
     });
   const answerTask = (taskId: string, note: string) =>
     runSafely(() => applyTask(() => callDaemon("answerTask", { taskId, note })));
+  const editTask = (taskId: string, draft: TaskEdit) =>
+    runSafely(() => applyTask(() => callDaemon("updateTask", { taskId, draft })));
   const reopenTask = (taskId: string, note: string) =>
     runSafely(() => applyTask(() => callDaemon("reopenTask", { taskId, note })));
   const requestTaskChanges = (taskId: string, note: string) =>
@@ -873,6 +876,7 @@ export function App() {
               onOpenFile={openTaskFile}
               onArchive={archiveTask}
               onUnarchive={unarchiveTask}
+              onEdit={editTask}
               onConfirmSetup={confirmSetup}
               onClose={doneElsewhereTask ? keepOpen : () => dispatch({ type: "task-deselected" })}
             />

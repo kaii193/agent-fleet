@@ -1,7 +1,11 @@
+import { Fragment } from "react";
 import { setupTargetsOf, type OpenPullRequest, type SetupTarget } from "../../board-pull-requests";
+import { handoverGapsShownOf } from "@agent-fleet/shared";
+import { changedFilesOf } from "../../changed-files";
 import { SetupTodos } from "../SetupTodos";
 import { OpenQuestions } from "./OpenQuestions";
-import { FullTextWhenShortened, PlainText } from "./PlainText";
+import { ChangedFiles } from "./ChangedFiles";
+import { FullTextWhenShortened, TextWithShortFileNames } from "./PlainText";
 import { StageControls, type StageControlsProps } from "./StageControls";
 
 interface NeedsYouProps extends StageControlsProps {
@@ -10,7 +14,20 @@ interface NeedsYouProps extends StageControlsProps {
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
 }
 
+function NoFixReason({ reason }: { reason: string | undefined }) {
+  if (!reason) return null;
+  return (
+    <>
+      <p className="needs-you-action" data-testid="no-fix-reason">
+        <TextWithShortFileNames text={reason} />
+      </p>
+      <FullTextWhenShortened text={reason} />
+    </>
+  );
+}
+
 export function NeedsYou({ action, pullRequests, onConfirmSetup, ...controls }: NeedsYouProps) {
+  const gapItems = [...new Set(handoverGapsShownOf(controls.task).flatMap((gap) => gap.items))];
   const setupTargets = setupTargetsOf(pullRequests);
   const isListedAsSetup = setupTargets.length > 0 && pullRequests.some(({ standing }) => standing.kind === "setup" && standing.action === action);
   return (
@@ -19,14 +36,27 @@ export function NeedsYou({ action, pullRequests, onConfirmSetup, ...controls }: 
       {!isListedAsSetup && (
         <>
           <p className="needs-you-action" data-testid="needs-person">
-            <PlainText text={action} />
+            <TextWithShortFileNames text={action} />
           </p>
           <FullTextWhenShortened text={action} />
         </>
       )}
+      {gapItems.length > 0 && (
+        <ul className="gap-items" data-testid="handover-gap-items">
+          {gapItems.map((item) => (
+            <li key={item}>
+              <TextWithShortFileNames text={item} />
+            </li>
+          ))}
+        </ul>
+      )}
       {setupTargets.map((target) => (
-        <SetupTodos key={target.url} target={target} onConfirm={onConfirmSetup} />
+        <Fragment key={target.url}>
+          {isListedAsSetup && <NoFixReason reason={pullRequests.find(({ url }) => url === target.url)?.standing.noFixReason} />}
+          <SetupTodos target={target} onConfirm={onConfirmSetup} />
+        </Fragment>
       ))}
+      <ChangedFiles files={changedFilesOf(controls.task, pullRequests)} />
       {pullRequests.map(({ url, number }) => (
         <p key={url}>
           <a href={url} target="_blank" rel="noreferrer" data-testid="needs-you-pull-request">

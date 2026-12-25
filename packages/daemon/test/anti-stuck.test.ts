@@ -113,6 +113,11 @@ describe("classifyCheckFailure", () => {
     expect(classifyCheckFailure(result("Error: environment variable DATABASE_URL is not set"))).toBe("environment");
     expect(classifyCheckFailure(result("all good", 0))).toBe("code");
   });
+  it("does not take a line number or a duration for a server that is down", () => {
+    expect(classifyCheckFailure(result("SyntaxError: Unexpected token '<<'\n    at afterLoad (node:internal/modules/esm/loader:502:29)"))).toBe("code");
+    expect(classifyCheckFailure(result("duration_ms 12.502"))).toBe("code");
+    expect(classifyCheckFailure(result("GET /health returned 502"))).toBe("transient");
+  });
 });
 
 describe("the developer's way out", () => {

@@ -4058,3 +4058,21 @@ tbody.is-expanded {
   gap: 8px;
   margin-top: 14px;
 }
+
+.changed-files,
+.gap-items {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.changed-files ul,
+.gap-items {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.task-detail .changed-files li {
+  max-width: none;
+}

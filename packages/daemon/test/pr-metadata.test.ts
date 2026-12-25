@@ -43,18 +43,17 @@ describe("requireVerification", () => {
   const wouldMerge = { decision: "would-merge" as const, reasons: ["Would squash-merge into dev", "note"] };
 
   it("holds an Agent Fleet pull request whose task is not proven", () => {
-    const decided = requireVerification(wouldMerge, false);
-    expect(decided.decision).toBe("needs-human");
-    expect(decided.reasons).toHaveLength(2);
+    const decided = requireVerification(wouldMerge, [{ code: "suspect-changes", text: "PR sửa 11 file test cũ" }]);
+    expect(decided).toEqual({ decision: "needs-human", reasons: ["PR sửa 11 file test cũ", "Cần bạn xem rồi merge"] });
   });
 
   it("merges a proven Agent Fleet pull request and a pull request a person opened", () => {
-    expect(requireVerification(wouldMerge, true)).toBe(wouldMerge);
+    expect(requireVerification(wouldMerge, [])).toBe(wouldMerge);
     expect(requireVerification(wouldMerge, null)).toBe(wouldMerge);
   });
 
   it("leaves every other decision alone", () => {
     const blocked = { decision: "blocked" as const, reasons: ["CI failing"] };
-    expect(requireVerification(blocked, false)).toBe(blocked);
+    expect(requireVerification(blocked, [{ code: "no-criteria", text: "Task không có tiêu chí hoàn thành" }])).toBe(blocked);
   });
 });

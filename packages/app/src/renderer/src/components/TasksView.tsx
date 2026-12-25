@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type M
 import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
 import { BOARD_COLUMNS, groupKeyOf, isNeedsYouGroup, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
-import { setupTargetsOf, type SetupTarget } from "../board-pull-requests";
+import { reviewResultOf, setupTargetsOf, type SetupTarget } from "../board-pull-requests";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { summarizeFailure } from "../failure-text";
 import { pullRequestActionOf } from "../task-detail-model";
@@ -32,6 +32,7 @@ const DROP_TARGETS: Partial<Record<TaskStage, DropTarget>> = {
 };
 const SETUP_DROP_TARGET: DropTarget = { move: "confirm-setup", column: "finished" };
 const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "waiting-merge"]);
+const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request"]);
 const PRIORITIES_SHOWN: ReadonlySet<TaskPriority> = new Set(["P0", "P1"]);
 
 export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
@@ -76,6 +77,7 @@ interface TaskCardProps {
   group: GroupKey;
   repositoryName: string;
   pullRequestAction: string | null;
+  reviewResult: string | null;
   setupTargets: readonly SetupTarget[];
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   waitsFor: readonly string[];
@@ -88,7 +90,7 @@ interface TaskCardProps {
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
-function TaskCard({ task, group, repositoryName, pullRequestAction, setupTargets, onConfirmSetup, waitsFor, waitText, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
+function TaskCard({ task, group, repositoryName, pullRequestAction, reviewResult, setupTargets, onConfirmSetup, waitsFor, waitText, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
   const statusLine = statusLineOf(task, { group, waitsFor, waitText, pullRequestAction });
   const needsPerson = isNeedsYouGroup(group);
   const featureId = featureIdOf(task);
@@ -123,6 +125,11 @@ function TaskCard({ task, group, repositoryName, pullRequestAction, setupTargets
       <span className={needsPerson ? "task-card-note attention" : "task-card-note clamp-2"} data-testid="task-status-line" title={needsPerson ? undefined : statusLine}>
         {statusLine}
       </span>
+      {reviewResult && (
+        <span className="task-card-note clamp-1" data-testid="task-review-result" title={reviewResult}>
+          {reviewResult}
+        </span>
+      )}
       {setupTargets.length > 0 && (
         <span
           role="button"
@@ -253,6 +260,7 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
       group={group}
       repositoryName={projects.find((project) => project.id === task.homeProjectId)?.name ?? "unknown"}
       pullRequestAction={pullRequestActionOf(task, board)}
+      reviewResult={PULL_REQUEST_GROUPS.has(group) ? reviewResultOf(task, pullRequestsOf(task, board)[0]) : null}
       setupTargets={setupTargetsFor(task)}
       onConfirmSetup={onConfirmSetup}
       waitsFor={dependencyNamesOf(task, board.tasksById)}

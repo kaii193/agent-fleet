@@ -1,4 +1,6 @@
 import type { LandingPullRequest, PullRequestChecks, PullRequestReview, Task, TaskLanding } from "./domain.ts";
+import { fixTaskStandingOf, isTaskMoving } from "./fix-task-standing.ts";
+import { shortSetupTextsOf } from "./merge-reasons.ts";
 import { openSetupTodos, personTodoText } from "./person-todo.ts";
 import type { WorkerInfo } from "./protocol.ts";
 
@@ -8,6 +10,7 @@ export interface PullRequestStanding {
   kind: PullRequestStandingKind;
   action: string;
   reasons: string[];
+  noFixReason?: string;
 }
 
 export interface PullRequestStandingInput {
@@ -28,10 +31,11 @@ interface KnownState {
   failingChecks: readonly string[];
 }
 
-const MOVING_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "checking", "planning", "developing", "reviewing", "landing"]);
 const SETTLED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected", "not-needed"]);
 const UNLISTED_AFTER_CHECKS = 2;
 const MS_PER_MINUTE = 60_000;
+const SAYS_WHAT_TO_DO = /bạn cần|cần bạn/iu;
+const FIX_IT_YOURSELF = "Bạn cần tự sửa pull request này, hoặc xử lý lý do trên để Agent Fleet sửa tiếp.";
 
 function isReviewNewer(review: PullRequestReview | null, facts: LandingPullRequest | null | undefined): review is PullRequestReview {
   if (!review) return false;
@@ -45,13 +49,6 @@ export function setupTodosOf({ review, landing }: Pick<PullRequestStandingInput,
 
 function knownStateOf({ review, landing }: Pick<PullRequestStandingInput, "review" | "landing">): KnownState | null {
   return isReviewNewer(review, landing?.pullRequest) ? review : (landing?.pullRequest ?? null);
-}
-
-function isMoving(task: Task, rescuerActs: boolean): boolean {
-  if (MOVING_STAGES.has(task.stage)) return true;
-  if (task.stage === "on-hold") return task.checkRunId !== null;
-  if (task.stage !== "failed" || task.isStoppedByPerson || task.needsPerson !== null || task.rescueGaveUp) return false;
-  return task.isRetryable || (rescuerActs && task.steps.length > 0);
 }
 
 function whyWorkerDoesNotAct(worker: WorkerInfo | null, projectId: string): string | null {
@@ -98,9 +95,44 @@ function isLongUnlisted(worker: WorkerInfo, openedAt: string | null): boolean {
   return Date.parse(worker.lastCheckedAt) - Date.parse(openedAt) > UNLISTED_AFTER_CHECKS * worker.intervalMinutes * MS_PER_MINUTE;
 }
 
+function conflictsOrFailsCi(state: Pick<KnownState, "mergeable" | "checks"> | null): boolean {
+  return state?.mergeable === "CONFLICTING" || state?.checks === "failing";
+}
+
+function isBlockedByReview(review: PullRequestReview | null): boolean {
+  return review !== null && review.reviewedSha === review.headSha && review.reviewVerdict === "blocking";
+}
+
+function hasFixableProblem(review: PullRequestReview): boolean {
+  return conflictsOrFailsCi(review) || isBlockedByReview(review);
+}
+
 function isFixStillToBeRequested(review: PullRequestReview): boolean {
-  const isFixable = review.mergeable === "CONFLICTING" || review.checks === "failing" || (review.reviewedSha === review.headSha && review.reviewVerdict === "blocking");
-  return isFixable && !review.fixError && review.fixRequestedSha !== review.headSha;
+  return hasFixableProblem(review) && !review.fixError && review.fixRequestedSha !== review.headSha;
+}
+
+function fixNotCreatedText(fixError: string): string {
+  return `The fix task could not be created: ${fixError}`;
+}
+
+function stopOfNewestFixTask({ fixTasks, rescuerActs }: PullRequestStandingInput): string | null {
+  const newest = fixTasks.toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+  return newest ? fixTaskStandingOf({ taskId: newest.id, task: newest, rescuerActs }).stop : null;
+}
+
+function whyNoAgentFixesIt(input: PullRequestStandingInput): string | null {
+  const { review, worker, projectId, fixTasks, rescuerActs } = input;
+  if (fixTasks.some((task) => isTaskMoving(task, rescuerActs))) return null;
+  if (!conflictsOrFailsCi(knownStateOf(input)) && !isBlockedByReview(review)) return null;
+  if (review?.decision === "needs-human" && hasFixableProblem(review)) return review.reasons[0] ?? null;
+  if (review?.fixError) return fixNotCreatedText(review.fixError);
+  const isTaskComing = review !== null && isFixStillToBeRequested(review) && whyWorkerDoesNotAct(worker, projectId) === null;
+  return isTaskComing ? null : stopOfNewestFixTask(input);
+}
+
+function withWhatToDo(reason: string): string {
+  if (SAYS_WHAT_TO_DO.test(reason.normalize("NFC"))) return reason;
+  return `${reason}${/[.!?…]$/.test(reason) ? "" : "."} ${FIX_IT_YOURSELF}`;
 }
 
 function didFixSettleSinceCheck(review: PullRequestReview, fixTasks: readonly Task[]): boolean {
@@ -110,7 +142,7 @@ function didFixSettleSinceCheck(review: PullRequestReview, fixTasks: readonly Ta
 function blockedStanding(review: PullRequestReview, fixTasks: readonly Task[]): PullRequestStanding {
   if (isFixStillToBeRequested(review)) return { kind: "waiting", action: "Agent Fleet creates a task to fix it at its next check", reasons: review.reasons };
   if (didFixSettleSinceCheck(review, fixTasks)) return { kind: "waiting", action: "A fix just ended; the PR Reviewer Worker looks at it again at its next check", reasons: review.reasons };
-  const failure = review.fixError ? [`The fix task could not be created: ${review.fixError}`] : [];
+  const failure = review.fixError ? [fixNotCreatedText(review.fixError)] : [];
   const reasons = [...failure, ...review.reasons];
   return { kind: "needs-person", action: `Fix it yourself, no agent is working on it. ${reasons.join(" · ")}`, reasons };
 }
@@ -135,15 +167,27 @@ function reviewedStanding(review: PullRequestReview, fixTasks: readonly Task[]):
   }
 }
 
+function setupWordsOf(setup: readonly string[], problems: readonly string[]): Pick<PullRequestStanding, "action" | "reasons"> {
+  const text = shortSetupTextsOf(setup).join(" · ");
+  if (text !== setup.join(" · ")) return { action: `Cần bạn xem rồi xác nhận: ${text}`, reasons: [text, ...problems] };
+  return { action: `Do this, then confirm it: ${text}`, reasons: [`Waiting for setup only a person can do: ${text}`, ...problems] };
+}
+
+function setupStanding(input: PullRequestStandingInput, setup: readonly string[]): PullRequestStanding {
+  const problems = problemsOf(knownStateOf(input));
+  const why = whyNoAgentFixesIt(input);
+  if (why === null) return { kind: "setup", ...setupWordsOf(setup, problems) };
+  const noFixReason = withWhatToDo(why);
+  const { action, reasons } = setupWordsOf(setup, [noFixReason, ...problems]);
+  return { kind: "setup", action: `${action} · ${noFixReason}`, reasons, noFixReason };
+}
+
 export function standingOf(input: PullRequestStandingInput): PullRequestStanding {
   const { review, worker, fixTasks } = input;
   if (review?.decision === "merged") return reviewedStanding(review, fixTasks);
   const setup = setupTodosOf(input).map(personTodoText);
-  if (setup.length > 0) {
-    const problems = problemsOf(knownStateOf(input));
-    return { kind: "setup", action: `Do this, then confirm it: ${setup.join(" · ")}`, reasons: [`Waiting for setup only a person can do: ${setup.join(" · ")}`, ...problems] };
-  }
-  const moving = fixTasks.find((task) => isMoving(task, input.rescuerActs));
+  if (setup.length > 0) return setupStanding(input, setup);
+  const moving = fixTasks.find((task) => isTaskMoving(task, input.rescuerActs));
   if (moving) return { kind: "waiting", action: `A task is fixing it: ${moving.title}`, reasons: review?.reasons ?? [`A task is fixing it: ${moving.title}`] };
   const behindEarlier = input.waitsFor ? standingBehindEarlier(input, input.waitsFor) : null;
   if (behindEarlier) return behindEarlier;

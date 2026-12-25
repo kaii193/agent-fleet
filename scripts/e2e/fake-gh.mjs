@@ -36,7 +36,7 @@ function commitOf(ref) {
 
 function changedFilesOf(pr) {
   if (!commitOf(`refs/heads/${pr.base}`) || !commitOf(`refs/heads/${pr.head}`)) return [];
-  return git(origin, "diff", "--name-only", `refs/heads/${pr.base}...refs/heads/${pr.head}`).split("\n").filter(Boolean);
+  return git(origin, "-c", "core.quotepath=off", "diff", "--name-only", `refs/heads/${pr.base}...refs/heads/${pr.head}`).split("\n").filter(Boolean);
 }
 
 function filesOf(pr) {

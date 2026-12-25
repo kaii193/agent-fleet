@@ -53,12 +53,12 @@ function lastRounds(ledger: readonly LedgerRound[]): string[] {
   });
 }
 
-export function renderStopReport(task: Task, kind: StopKind, reason: string, budget: TaskBudget, criteria: readonly string[]): string {
+export function renderStopReport(task: Task, kind: StopKind, reason: string, budget: TaskBudget, criteria: readonly string[], why: string = PLAIN_WHY[kind]): string {
   const open = task.questions.filter((question) => question.status === "open");
   return [
     `# Đã dừng: ${task.title}`,
     "",
-    PLAIN_WHY[kind],
+    why,
     "",
     `Đã tiêu: ${budgetLine(task, budget)}`,
     "",

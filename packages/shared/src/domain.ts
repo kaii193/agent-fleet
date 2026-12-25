@@ -560,6 +560,8 @@ export interface PullRequestReview {
   fixTaskIds?: string[];
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
+  fixTaskStop?: string | null;
+  isFixTaskRunning?: boolean;
   fixError?: string | null;
   statusComment?: string | null;
 }

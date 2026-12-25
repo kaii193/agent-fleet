@@ -8,7 +8,7 @@ import { rejectionTextOf, suspectTodoOf } from "../../packages/shared/src/index.
 import { makeTask } from "../../packages/app/src/renderer/src/sample-task.ts";
 import { deleteTemporaryFolder } from "../lib/temporary-folder.mjs";
 import { bodyWithBoxes, FAILING_CI, FAKE_GH, ghCallsOf, git, urlOf, type Check, type FakeRepository } from "./setup-gate-samples.ts";
-import { cardOf, CART_FILE, changePullRequest, commitFiles, fixTasksOf, openPullRequestWith, poll, pullRequestStateOf, settledFixTaskOf, SHOP, startFleet, TEST_COMMAND, waitFor, workerSettingsOf, type Fleet, type FleetScript } from "./fix-task-ready-fleet.ts";
+import { ACCENTED_LEGACY, ACCENTED_LEGACY_TEXT, ACCENTED_NOTES, cardOf, CART_FILE, changePullRequest, CHECK_COMMAND, commitFiles, fixTasksOf, LEGACY_FILE, openPullRequestWith, poll, pullRequestStateOf, refuseMerges, settledFixTaskOf, SHOP, startFleet, TEST_COMMAND, waitFor, workerSettingsOf, type Fleet, type FleetScript } from "./fix-task-ready-fleet.ts";
 
 process.env.AGENT_FLEET_GH = FAKE_GH;
 
@@ -57,9 +57,18 @@ function writtenTask({ number }: FixTaskContext, hasProof: boolean): WrittenFixT
   return { canFix: true, blocker: null, title: `Fix the cart of #${number}`, description: `The cart is right.\n\nDone when:\n${lines.map((line) => `- ${line}${proof}`).join("\n")}\n\nNothing else changes.`, goal: null };
 }
 
+const SCRIPT_GOAL = "`node scripts/check.mjs` prints that the cart is right";
+
+function withEveryProof(written: WrittenFixTask, command: string): WrittenFixTask {
+  return { ...written, description: written.description.replace(/Proof: `[^`]+`/g, `Proof: \`${command}\``) };
+}
+
 const write: FleetScript["write"] = (context, attempt) => {
   if (context.title.includes("writer fails")) throw new Error("The model is not reachable");
   if (context.title.includes("never proven")) return writtenTask(context, false);
+  if (context.title.includes("proof passes already")) return withEveryProof(writtenTask(context, true), TEST_COMMAND);
+  if (context.title.includes("goal always measures a script")) return { ...writtenTask(context, true), goal: SCRIPT_GOAL };
+  if (context.title.includes("goal first measures a script")) return { ...writtenTask(context, true), goal: attempt > 1 ? null : SCRIPT_GOAL };
   if (context.title.includes("proven second")) return writtenTask(context, attempt > 1);
   return writtenTask(context, true);
 };
@@ -72,9 +81,34 @@ async function checkReachesDeveloper(fleet: Fleet, number: number, name: string)
   return task;
 }
 
-function openConflict(shop: FakeRepository, number: number, title: string, path: string, theirs: string, ours: string): void {
+function openConflict(shop: FakeRepository, number: number, title: string, path: string, theirs: string, ours: string | null): void {
   openPullRequestWith(shop, number, title, { [path]: theirs }, { mergeable: "CONFLICTING" });
   commitFiles(shop, "main", { [path]: ours }, `main changes ${path}`);
+}
+
+function openAccentedConflicts(shop: FakeRepository): void {
+  openConflict(shop, 23, "Out of date, accented name", ACCENTED_NOTES, "notes of the pull request\n", "notes of main\n");
+  openConflict(shop, 24, "Out of date, accented name deleted in main", ACCENTED_LEGACY, `${ACCENTED_LEGACY_TEXT}thêm\n`, null);
+}
+
+async function checkAccentedConflicts(fleet: Fleet, developer: string): Promise<void> {
+  await checkReachesDeveloper(fleet, 23, `4. a conflict in "${ACCENTED_NOTES}", ${developer}: the standard text passes both gates`);
+  await checkReachesDeveloper(fleet, 24, `4. "${ACCENTED_LEGACY}" changed on one side and deleted on the other, ${developer}: the standard text passes both gates`);
+}
+
+const reviewOf = ({ orchestrator }: Fleet, number: number) => orchestrator.listPullRequestReviews().find((review) => review.number === number);
+const PASSES_ALREADY = "tiêu chí có lệnh đã pass sẵn";
+const BLAMES_THE_COMMAND = "Lệnh nghiệm thu của task không chạy được";
+const MAX_FIX_TASKS = 3;
+const CLAIMS_AN_AGENT = /is resolving|đang sửa bằng|fix task \w+ created/;
+
+async function checkGoesToPerson(fleet: Fleet, number: number, name: string, reason: string): Promise<void> {
+  await waitFor(`the comment on #${number}`, () => (reviewOf(fleet, number)?.statusComment ?? "").includes(reason)).catch(() => undefined);
+  const review = reviewOf(fleet, number);
+  const text = review?.reasons.join(" · ") ?? "";
+  const comment = review?.statusComment ?? "";
+  const isRunning = fixTasksOf(fleet, number).some((task) => task.devRunIds.length > 0);
+  check(name, review?.decision === "needs-human" && text.includes(reason) && !CLAIMS_AN_AGENT.test(text + comment) && comment.includes(reason) && !isRunning, `decision=${review?.decision} reason="${text}" comment names it=${comment.includes(reason)}`);
 }
 
 async function checkWrittenTasks(work: string): Promise<void> {
@@ -87,6 +121,12 @@ async function checkWrittenTasks(work: string): Promise<void> {
   openPullRequestWith(shop, 6, "Blocked by a long report", { "src/six.mjs": "export const six = 6;\n" });
   openPullRequestWith(shop, 7, "Blocked, writer fails", { "src/seven.mjs": "export const seven = 7;\n" });
   openConflict(shop, 5, "Out of date notes", "notes.txt", "notes of the pull request\n", "notes of main\n");
+  openConflict(shop, 8, "Out of date legacy", LEGACY_FILE, "export const legacy = 2;\n", null);
+  openPullRequestWith(shop, 9, "Docs only, writer fails", { "docs/guide.md": "# Guide\n" }, { checks: FAILING_CI });
+  openPullRequestWith(shop, 18, "Blocked, goal first measures a script", { "src/eighteen.mjs": "export {};\n" });
+  openPullRequestWith(shop, 22, "Blocked, proof passes already", { "src/twentytwo.mjs": "export {};\n" });
+  openPullRequestWith(shop, 19, "Blocked, goal always measures a script", { "src/nineteen.mjs": "export {};\n" });
+  openAccentedConflicts(shop);
   await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
   await poll(fleet);
 
@@ -106,6 +146,18 @@ async function checkWrittenTasks(work: string): Promise<void> {
   await checkReachesDeveloper(fleet, 4, "4. failing CI: the standard text passes both gates");
   await checkReachesDeveloper(fleet, 7, "4. a blocking review: the standard text passes both gates");
   await checkReachesDeveloper(fleet, 5, "4. a conflict in a text file: the standard text passes both gates");
+
+  await checkReachesDeveloper(fleet, 8, "4. a file changed on one side and deleted on the other, any command: the standard text passes both gates");
+  await checkAccentedConflicts(fleet, "any command");
+  await checkReachesDeveloper(fleet, 9, "4. failing CI on a pull request that changes only docs: the standard text passes both gates");
+  await checkReachesDeveloper(fleet, 18, "4. a goal that measures a script no acceptance command runs is written again and reaches the developer");
+  check("4. that goal was written twice, the second time with the script it may not name", callsOf(18).length === 2 && (callsOf(18)[1]?.previous?.gaps ?? []).join(" ").includes("scripts/check.mjs"), `writes=${callsOf(18).length} missing=${JSON.stringify(callsOf(18)[1]?.previous?.gaps)}`);
+  await checkGoesToPerson(fleet, 19, "4. when the goal still measures that script, the pull request needs a person and names the script", "scripts/check.mjs");
+  check("4. no task is left behind for it, and it is not written again", fixTasksOf(fleet, 19).length === 0 && callsOf(19).length === 2, `tasks=${fixTasksOf(fleet, 19).length} writes=${callsOf(19).length}`);
+
+  const provesNothing = await settledFixTaskOf(fleet, 22);
+  check("4. a task the model wrote with proofs that pass already is refused by the gate", provesNothing?.stopKind === "not-ready" && provesNothing.devRunIds.length === 0, `stop=${provesNothing?.stopKind} developer runs=${provesNothing?.devRunIds.length}`);
+  await checkGoesToPerson(fleet, 22, "4. its pull request needs a person, with that reason", PASSES_ALREADY);
 
   const longCall = callsOf(6)[0];
   const input = longCall ? fixTaskInputOf(longCall) : "";
@@ -146,6 +198,9 @@ async function checkNarrowDeveloper(work: string): Promise<void> {
   openPullRequestWith(shop, 1, "Blocked by three findings", { "src/one.mjs": "export const one = 1;\n" });
   openPullRequestWith(shop, 4, "Red CI, writer fails", { "src/four.mjs": "export const four = 4;\n" }, { checks: FAILING_CI });
   openConflict(shop, 5, "Out of date cart", CART_FILE, "export const total = (items) => items.length + 0;\n", "export const total = (items) => [...items].length;\n");
+  openConflict(shop, 8, "Out of date notes", "notes.txt", "notes of the pull request\n", "notes of main\n");
+  openPullRequestWith(shop, 9, "Docs only, writer fails", { "docs/guide.md": "# Guide\n" }, { checks: FAILING_CI });
+  openAccentedConflicts(shop);
   await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
   await poll(fleet);
   const waiting = orchestrator.listPullRequestReviews().find((review) => review.number === 1)?.fixError ?? "";
@@ -155,6 +210,71 @@ async function checkNarrowDeveloper(work: string): Promise<void> {
   await checkReachesDeveloper(fleet, 1, "1. once it is on, the next check creates the task by itself, for a developer with one allowed command");
   await checkReachesDeveloper(fleet, 4, "4. failing CI, developer with one allowed command: the standard text passes both gates");
   await checkReachesDeveloper(fleet, 5, "4. a conflict in a code file, developer with one allowed command: the standard text passes both gates");
+  await checkReachesDeveloper(fleet, 8, "4. a conflict in a text file, developer with one allowed command: the standard text passes both gates");
+  await checkReachesDeveloper(fleet, 9, "4. failing CI on docs only, developer with one allowed command: the standard text passes both gates");
+  await checkAccentedConflicts(fleet, "developer with one allowed command");
+}
+
+async function checkRenamedOnBothSides(work: string): Promise<void> {
+  const fleet = await startFleet(work, { developerCommands: [TEST_COMMAND], reportOf, write });
+  const { shop, orchestrator } = fleet;
+  openPullRequestWith(shop, 1, "Out of date, renamed on both sides", { [ACCENTED_LEGACY]: null, "tài liệu/bản của tôi.txt": ACCENTED_LEGACY_TEXT }, { mergeable: "CONFLICTING" });
+  commitFiles(shop, "main", { [ACCENTED_LEGACY]: null, "tài liệu/bản của main.txt": ACCENTED_LEGACY_TEXT }, "main renames it too");
+  await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
+  await poll(fleet);
+  await checkReachesDeveloper(fleet, 1, "4. an accented file renamed on both sides: the standard text passes both gates");
+}
+
+async function checkUnpreparedWorktree(work: string): Promise<void> {
+  const fleet = await startFleet(work, { developerCommands: [TEST_COMMAND], reportOf, write });
+  const { shop, orchestrator } = fleet;
+  openPullRequestWith(shop, 1, "Out of date, main cannot be merged in", { "src/one.mjs": "export const one = 1;\n" }, { mergeable: "CONFLICTING" });
+  commitFiles(shop, "main", { "src/other.mjs": "export {};\n" }, "main moves on");
+  const allowMerges = refuseMerges(shop);
+  await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
+  await poll(fleet);
+  const stopped = await settledFixTaskOf(fleet, 1);
+  const shown = stopped?.needsPerson ?? "";
+  check("4. when main cannot be merged in, the task names that cause and what to do, not a command that never ran", stopped?.stage === "failed" && shown.includes("không gộp được nhánh main") && shown.includes("Resume") && !shown.includes(BLAMES_THE_COMMAND) && (stopped.failureReason ?? "").includes("merges are refused here"), `needs="${shown}" detail="${stopped?.failureReason?.split("\n")[0]}"`);
+  await checkGoesToPerson(fleet, 1, "4. its pull request names the same cause", "không gộp được nhánh main");
+  allowMerges();
+  if (stopped) await orchestrator.startTasks([stopped.id]);
+  await checkReachesDeveloper(fleet, 1, "4. once the cause is gone, Resume brings the same task to the developer");
+}
+
+async function checkRefusedAtIntake(work: string): Promise<void> {
+  const fleet = await startFleet(work, { developerCommands: [CHECK_COMMAND], reportOf, write });
+  const { shop, orchestrator } = fleet;
+  openConflict(shop, 1, "Out of date notes", "notes.txt", "notes of the pull request\n", "notes of main\n");
+  openPullRequestWith(shop, 2, "Docs only, writer fails", { "docs/guide.md": "# Guide\n" }, { checks: FAILING_CI });
+  await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
+  await poll(fleet);
+  for (const [number, what] of [[1, "a conflict"], [2, "failing CI"]] as const) {
+    const refused = await settledFixTaskOf(fleet, number);
+    check(`4. no command can fail today for ${what}: the gate still refuses the task`, refused?.stopKind === "not-ready" && refused.devRunIds.length === 0, `stop=${refused?.stopKind} developer runs=${refused?.devRunIds.length}`);
+    await checkGoesToPerson(fleet, number, `4. ${what}: the pull request then needs a person, with the reason of the refusal, before the next check`, PASSES_ALREADY);
+  }
+  await poll(fleet);
+  await checkGoesToPerson(fleet, 1, "4. it still says so after the next check", PASSES_ALREADY);
+  check("4. the refused task is not made again for the same commit", fixTasksOf(fleet, 1).length === 1 && fixTasksOf(fleet, 2).length === 1, `tasks=${fixTasksOf(fleet, 1).length}, ${fixTasksOf(fleet, 2).length}`);
+
+  const task = fixTasksOf(fleet, 1)[0];
+  if (!task) return;
+  await orchestrator.updateTask(task.id, { ...task, description: `The notes are right.\n\nDone when:\n- the notes hold both sides — Proof: \`${CHECK_COMMAND} notes.test.mjs\` passes` });
+  await waitFor("the edited task to reach the developer", () => (fixTasksOf(fleet, 1)[0]?.devRunIds.length ?? 0) > 0);
+  const running = reviewOf(fleet, 1);
+  check("4. once a person edits that task and it runs, the pull request says an agent is on it again", running?.decision === "blocked" && CLAIMS_AN_AGENT.test(running.reasons.join(" ")), `decision=${running?.decision} reason="${running?.reasons.join(" · ")}"`);
+  await orchestrator.deleteTask(fixTasksOf(fleet, 2)[0]?.id ?? "");
+  await checkGoesToPerson(fleet, 2, "4. a deleted fix task is not said to be running either", "đã bị xoá");
+
+  openConflict(shop, 3, "Out of date list", "list.txt", "list 0\n", "list of main\n");
+  for (let attempt = 1; attempt <= MAX_FIX_TASKS + 1; attempt += 1) {
+    commitFiles(shop, "feat/pr-3", { "list.txt": `list ${attempt}\n` }, `try ${attempt}`);
+    await poll(fleet);
+    await settledFixTaskOf(fleet, 3);
+  }
+  check("4. a conflict that stays gets three fix tasks at most", fixTasksOf(fleet, 3).length === MAX_FIX_TASKS, `tasks=${fixTasksOf(fleet, 3).length}`);
+  await checkGoesToPerson(fleet, 3, "4. after them the pull request needs a person and names no agent", `đã thử ${MAX_FIX_TASKS} task sửa`);
 }
 
 const checksOf = (criteria: readonly string[], strength: ProofCheck["strength"]): ProofCheck[] => criteria.map((criterion) => ({ criterion, strength, command: TEST_COMMAND, detail: "" }));
@@ -233,6 +353,9 @@ const work = mkdtempSync(join(tmpdir(), "agent-fleet-fix-task-ready-"));
 try {
   await checkWrittenTasks(join(work, "written"));
   await checkNarrowDeveloper(join(work, "narrow"));
+  await checkRenamedOnBothSides(join(work, "renamed"));
+  await checkUnpreparedWorktree(join(work, "unprepared"));
+  await checkRefusedAtIntake(join(work, "refused"));
   await checkMergeReasons(join(work, "reasons"));
 } catch (error) {
   check("the check ran to its end", false, error instanceof Error ? (error.stack ?? error.message) : String(error));

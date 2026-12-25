@@ -104,7 +104,7 @@ function openHomeLandingOf(task: Task): OpenLanding | null {
 
 async function assertConflictsResolved(worktreePath: string): Promise<void> {
   if (!(await isMerging(worktreePath))) return;
-  const files = (await runGit(["-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=d", "HEAD"], worktreePath)).split("\n").map((line) => line.trim()).filter(Boolean);
+  const files = (await runGit(["diff", "--name-only", "--diff-filter=d", "HEAD"], worktreePath)).split("\n").map((line) => line.trim()).filter(Boolean);
   if (files.length === 0) return;
   const unresolved = await runGit(["grep", "-lE", "^(<<<<<<<|>>>>>>>) ", "--", ...files], worktreePath).then((output) => output.trim().split("\n").filter(Boolean), () => []);
   if (unresolved.length > 0) throw new LandingError(`Conflict markers are still in: ${unresolved.join(", ")}`);

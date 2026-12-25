@@ -64,6 +64,7 @@ import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktr
 import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
 import { checkName, fingerprintFailure, matchingPaths } from "./progress.ts";
 import { isCommandAllowed, probeOutcomeOf } from "./handover-gate.ts";
+import { runProbeStep } from "./intake-stop.ts";
 import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
 import { killProcessTree, processStartedAt } from "./process-tree.ts";
@@ -89,6 +90,7 @@ import { parseClosureReference, verifyClosureReference, type ClosureReferenceInp
 import { conflictFixText } from "./fix-task-text.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
+import { fixTaskStandingOf } from "./fix-task-standing.ts";
 import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
 import { metadataProblems } from "./pr-metadata.ts";
@@ -577,6 +579,7 @@ export class RunOrchestrator {
       isMergeEnabled: () => this.pullRequestReviewerSettings()?.mode === "merge",
       testAccountsOf: (projectId) => this.repositorySettings.get(projectId)?.testAccounts ?? [],
       fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),
+      fixTaskStandingOf: (projectId, taskId) => fixTaskStandingOf({ taskId, task: this.findTask(taskId), rescuerActs: this.rescuerActsOn(projectId) }),
       verificationOfPullRequest: (url) => {
         const tasks = this.taskCoordinator.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url));
         const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
@@ -590,6 +593,7 @@ export class RunOrchestrator {
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
       developerCommandsOf: (projectId) => this.developerCommandsOf(projectId),
       checkCommandsOf: (projectId) => this.checkCommandsOf(projectId),
+      filesOnBranch: (projectId, branch) => this.filesOnBranch(projectId, branch),
       fixTaskGaps: (spec) => this.taskCoordinator.gapsOfDraft(this.fixTaskDraftOf(spec), fixedPullRequestOf(spec)),
       maxParallelReviews: () => this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1,
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
@@ -613,6 +617,22 @@ export class RunOrchestrator {
     const allowed = this.developerCommandsOf(projectId);
     const gates = this.gatesOf(projectId).filter((command) => isCommandAllowed(command, allowed));
     return [...new Set([...gates, ...allowed.filter((command) => isCheckCommand(command) && !command.endsWith("/"))])];
+  }
+
+  private async filesOnBranch(projectId: string, branch: string): Promise<string[]> {
+    const { repoPath } = this.requireProject(projectId);
+    try {
+      const listed = await runGit(["ls-tree", "-r", "--name-only", "-z", await this.deps.landingGit.fetchTarget(repoPath, branch)], repoPath);
+      return listed.split("\0").filter(Boolean);
+    } catch (error) {
+      this.deps.reportError(`Could not list the files of ${branch}`, error);
+      return [];
+    }
+  }
+
+  private noteFixTaskChange(fixed: Task["fixesPullRequest"]): void {
+    if (!fixed || !this.pullRequestReviewer) return;
+    this.background.track(this.pullRequestReviewer.fixTaskChanged(fixed.url)).catch((error: unknown) => this.deps.reportError(`Could not update the pull request ${fixed.url} after its fix task changed`, error));
   }
 
   private async mergeBaseForConflictTask(run: Run, repoPath: string): Promise<void> {
@@ -705,7 +725,7 @@ export class RunOrchestrator {
       goal: null,
       mergeBase: branch,
       previousHead,
-      description: conflictFixText(pullRequest, cause, { checkCommands: this.checkCommandsOf(task.homeProjectId), developerCommands: this.developerCommandsOf(task.homeProjectId), changedFiles: [] }),
+      description: conflictFixText(pullRequest, cause, { checkCommands: this.checkCommandsOf(task.homeProjectId), developerCommands: this.developerCommandsOf(task.homeProjectId), changedFiles: conflicted, repositoryFiles: await this.filesOnBranch(task.homeProjectId, landing.branch) }),
     });
   }
 
@@ -1295,7 +1315,7 @@ export class RunOrchestrator {
     const worktree = run.worktreePath;
     const base = run.baseCommit;
     if (policy !== "enforce" || !worktree || !base || protectedPaths.length === 0) return [];
-    const changed = (await runGit(["-c", "core.quotepath=off", "diff", "--name-only", "--no-renames", "--diff-filter=MD", base], worktree)).split("\n").map((line) => line.trim()).filter(Boolean);
+    const changed = (await runGit(["diff", "--name-only", "--no-renames", "--diff-filter=MD", base], worktree)).split("\n").map((line) => line.trim()).filter(Boolean);
     const restored = matchingPaths(changed, protectedPaths);
     if (restored.length > 0) await runGit(["checkout", base, "--", ...restored], worktree);
     return restored;
@@ -1573,7 +1593,10 @@ export class RunOrchestrator {
       removeRunWorktree: (runId) => this.removeRunWorktree(runId),
       computeRunDiff: (runId) => this.getRunDiff(runId),
       persist: () => this.persist(),
-      notifyTask: (task) => this.deps.notify({ notification: "task-updated", task }),
+      notifyTask: (task) => {
+        this.deps.notify({ notification: "task-updated", task });
+        this.noteFixTaskChange(task.fixesPullRequest);
+      },
       reportError: (message, error) => this.deps.reportError(message, error),
       summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
       summarizeDescription: (task) => this.summarizeMaskedDescription(task),
@@ -1657,8 +1680,8 @@ export class RunOrchestrator {
     if (!fixed) return this.probeOnTarget(task.homeProjectId, task.targetBranch, task.acceptance, extraCommands);
     const { repoPath } = this.requireProject(task.homeProjectId);
     const start: ProbeStart = {
-      findRef: async () => (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, fixed.branch)], repoPath)).trim(),
-      prepare: (worktreePath) => this.mergeBaseInto(worktreePath, repoPath, fixed),
+      findRef: () => runProbeStep({ step: "fetch-branch", branch: fixed.branch }, async () => (await runGit(["rev-parse", await this.deps.landingGit.fetchTarget(repoPath, fixed.branch)], repoPath)).trim()),
+      prepare: (worktreePath) => runProbeStep({ step: "merge-base", branch: fixed.mergeBase ?? "" }, () => this.mergeBaseInto(worktreePath, repoPath, fixed)),
     };
     return this.probeFrom(start, task.homeProjectId, task.acceptance, extraCommands);
   }
@@ -1685,7 +1708,7 @@ export class RunOrchestrator {
     const name = `probe-${this.deps.createId()}`;
     const path = runWorktreePath(project.repoPath, name);
     try {
-      await this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []);
+      await runProbeStep({ step: "make-worktree", branch: baseRef }, () => this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []));
       await start.prepare(path);
       const results = await this.rerunPassingFailures(await runChecks(commands, path), path);
       const outcomes = new Map(results.map((result) => [result.command, probeOutcomeOf(result, (file) => existsSync(join(path, file)))]));
@@ -2116,6 +2139,7 @@ export class RunOrchestrator {
     await this.deps.storage.removeTaskFiles(taskId);
     await this.persist();
     this.deps.notify({ notification: "task-deleted", taskId, runIds: taskRuns.map((run) => run.id) });
+    this.noteFixTaskChange(task.fixesPullRequest);
     return { deleted: true };
   }
 

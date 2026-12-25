@@ -16,7 +16,7 @@ const LINK_PATTERN = /\bhttps?:\/\//i;
 const MARKUP_PATTERN = /`|\*\*/;
 const SLASHED_PATTERN = /\\|(?:^|[^\p{L}\p{N}])\/[\p{L}\p{N}_.]|[\p{L}\p{N}_.@~-]+(?:\/[\p{L}\p{N}_.@~-]+)+/gu;
 const SLASHED_WORDS_PATTERN = /^(?:\d+|[A-Z]{2,5})(?:\/(?:\d+|[A-Z]{2,5}))+$/;
-const ID_SOURCE = String.raw`\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8,}|(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7})\b`;
+const ID_SOURCE = String.raw`\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=\d*[a-f])[0-9a-f]{8,}|(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7})\b`;
 const ID_PATTERN = new RegExp(ID_SOURCE, "i");
 const EVERY_ID_PATTERN = new RegExp(ID_SOURCE, "gi");
 const VIETNAMESE_LETTER_PATTERN = /[\u0300\u0301\u0302\u0303\u0306\u0309\u031b\u0323đĐ]/u;
@@ -84,7 +84,10 @@ const COMBINING_MARK_PATTERN = /\p{M}/gu;
 
 const TITLE_LINK_PATTERN = /\bhttps?:\/\/[^\s)>]+/gi;
 const TITLE_PATH_PATTERN = /(?<![\p{L}\p{N}_.@~:/\\-])(?:[A-Za-z]:|~|\.{1,2})?(?:[\\/][\w.@-]+)+[\\/]?|(?<![\p{L}\p{N}_.@~:/\\-])[\w.@-]+(?:[\\/][\w.@-]+)+[\\/]?(?![\p{L}\p{N}])/gu;
-const CODE_FOLDER_PATTERN = /^(?:src|packages|scripts|docs|tests?|apps?|lib|dist|public|config|deploy|feat|fix)[\\/]/;
+const CODE_FOLDER_PATTERN = /^(?:src|packages|scripts|docs|tests?|apps?|lib|dist|public|config|deploy|feat|fix)[\\/]|[\\/](?:src|packages)[\\/]/;
+const DEEP_CODE_FOLDER_PATTERN = /^(?:components|hooks|utils|node_modules)(?:[\\/][\w.@-]+){2,}/;
+const HIDDEN_FOLDER_PATTERN = /^\.(?:git|github|gitlab|husky|circleci|devcontainer|vscode|idea|claude|cursor|codex|agents|config|cache|local|ssh|aws|azure|docker|kube|npm|yarn|next|nuxt|expo|storybook|gradle|venv|terraform|vercel|netlify|turbo|changeset)[\\/]/;
+const ROOTED_PATH_PATTERN = /^(?:[A-Za-z]:|~|\.{1,2})?[\\/]/;
 const HIDDEN_LINK_TEXT = "(link)";
 const HIDDEN_PATH_TEXT = "(thư mục)";
 const EMPTY_BRACKETS_PATTERN = /\(\s*\)|\[\s*\]/g;
@@ -164,7 +167,7 @@ export function isCardText(sentences: CardSentences): boolean {
 }
 
 function isFolderPath(match: string): boolean {
-  return match.split(/[\\/]/).length > 2 || /^(?:[A-Za-z]:|~|\.{1,2})?[\\/]/.test(match) || match.includes("\\") || CODE_FOLDER_PATTERN.test(match);
+  return match.includes("\\") || [ROOTED_PATH_PATTERN, HIDDEN_FOLDER_PATTERN, CODE_FOLDER_PATTERN, DEEP_CODE_FOLDER_PATTERN].some((pattern) => pattern.test(match));
 }
 
 export function cardTitleOf(title: string): string {
@@ -220,10 +223,12 @@ export function groupSetupTodos(todos: readonly string[]): number[][] {
   const works = todos.map(workWordsOf);
   const groups: number[][] = [];
   works.forEach((work, index) => {
-    const group = groups.find(([first = 0]) => {
-      const known = works[first];
-      return known !== undefined && (todos[first] === todos[index] || isSameWork(known, work));
-    });
+    const group = groups.find((members) =>
+      members.every((member) => {
+        const known = works[member];
+        return known !== undefined && (todos[member] === todos[index] || isSameWork(known, work));
+      }),
+    );
     if (group) group.push(index);
     else groups.push([index]);
   });

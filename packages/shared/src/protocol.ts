@@ -1,4 +1,4 @@
-import type { PlannedProof, AgentProfile, IssueSource, Project, PullRequestReview, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
+import type { PlannedProof, AgentProfile, IssueSource, Project, PullRequestReview, Run, StorageClearResult, StorageTarget, StorageUsage, SweepReport, Task, TaskCardNote, TaskGoal, TaskMode, TaskPriority, TaskRisk, TeamFileStatus, Workflow, Workspace } from "./domain.ts";
 import type { RunEvent } from "./run-event.ts";
 
 export interface WorkspaceContext {
@@ -111,6 +111,7 @@ export interface DaemonMethods {
   requestTaskChanges: { params: { taskId: string; note: string }; result: Task };
   getTaskDocuments: { params: { taskId: string }; result: TaskDocuments };
   summarizeTaskOnOpen: { params: { taskId: string }; result: { accepted: true } };
+  summarizeTaskCard: { params: { taskId: string; note: TaskCardNote }; result: { accepted: true } };
   listWorkspaces: { params: Record<string, never>; result: Workspace[] };
   createWorkspace: { params: { name: string; rootPath: string }; result: Workspace };
   addWorkspaceRepo: { params: { workspaceId: string; projectId: string; role: string; hint: string }; result: Workspace };
@@ -252,6 +253,7 @@ export const DAEMON_METHOD_NAMES = [
   "answerTask",
   "getTaskDocuments",
   "summarizeTaskOnOpen",
+  "summarizeTaskCard",
   "listWorkspaces",
   "createWorkspace",
   "addWorkspaceRepo",

@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
+import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskCardNote, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -23,7 +23,7 @@ import { closedBaseReason, doneInAnotherRepositoryReason, pullRequestInAnotherRe
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
 import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
 import { fitPullRequestBody } from "./pull-request-body.ts";
-import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
+import type { CardSummary, CardToSummarize, DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
@@ -242,6 +242,7 @@ export interface TaskHost {
   reportError(message: string, error: unknown): void;
   summarizePlainly(failure: FailureToSummarize): Promise<string | null>;
   summarizeDescription(task: DescriptionToSummarize): Promise<string | null>;
+  summarizeCard(card: CardToSummarize): Promise<CardSummary | null>;
   antiStuckOf(projectId: string): AntiStuckSettings;
   checkEnvironment(projectId: string): Promise<EnvironmentCheck>;
   snapshotRun(runId: string, ref: string, message: string): Promise<string | null>;
@@ -611,6 +612,8 @@ export class TaskCoordinator {
   private readonly describing = new Set<string>();
   private readonly triedDescriptions = new Map<string, string>();
   private isFillingDescriptions = false;
+  private readonly triedCardNotes = new Map<string, TaskCardNote>();
+  private cardSummaries: Promise<void> = Promise.resolve();
   private readonly spentRuns = new Set<string>();
   private readonly probing = new Set<string>();
 
@@ -741,6 +744,7 @@ export class TaskCoordinator {
     if (this.listTasks().some((candidate) => candidate.parentId === taskId)) throw new TaskError(`Task ${taskId} still has sub-tasks; delete or move them first`);
     this.linkToParent(taskId, task.parentId, null);
     this.tasks.delete(taskId);
+    this.triedCardNotes.delete(taskId);
     this.triedDescriptions.delete(taskId);
   }
 
@@ -981,6 +985,31 @@ export class TaskCoordinator {
       this.host.reportError(`Could not summarize what task ${taskId} does`, error);
     } finally {
       this.describing.delete(taskId);
+    }
+  }
+
+  summarizeCardOf(taskId: string, note: TaskCardNote): Promise<void> {
+    const task = this.tasks.get(taskId);
+    const tried = this.triedCardNotes.get(taskId);
+    const isKnown = (task?.cardSummary && isSameCardNote(task.cardSummary.note, note)) || (tried && isSameCardNote(tried, note));
+    if (!task || isKnown) return Promise.resolve();
+    this.triedCardNotes.set(taskId, note);
+    this.cardSummaries = this.cardSummaries.then(() => this.writeCardSummary(taskId, note));
+    return this.cardSummaries;
+  }
+
+  private async writeCardSummary(taskId: string, note: TaskCardNote): Promise<void> {
+    const isStillWanted = () => this.tasks.has(taskId) && this.triedCardNotes.get(taskId) === note;
+    const task = this.tasks.get(taskId);
+    if (!task || !isStillWanted()) return;
+    try {
+      const summary = await this.host.summarizeCard({ title: task.title, note });
+      const current = this.tasks.get(taskId);
+      if (!summary || !current || !isStillWanted()) return;
+      this.saveWithoutActivity({ ...current, cardSummary: { note, ...summary } });
+      await this.host.persist();
+    } catch (error) {
+      this.host.reportError(`Could not summarize the card of task ${taskId}`, error);
     }
   }
 

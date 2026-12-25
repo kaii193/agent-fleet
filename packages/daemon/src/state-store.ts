@@ -164,6 +164,12 @@ const landingPullRequestSchema = z.object({
 const taskRescueAttemptSchema = z.object({ at: z.string(), verdict: z.enum(["rewrite-proof", "fix-command", "decide", "retry", "person-part"]), stoppedBecause: z.string(), reason: z.string() });
 
 const taskRescueGiveUpSchema = z.object({ code: z.enum(["out-of-rescues", "left", "worker-error"]), rootCause: z.string(), why: z.string(), needed: z.string(), rescues: z.number().int().min(0), at: z.string() });
+const taskCardSummarySchema = z.object({
+  note: z.object({ kind: z.enum(["setup", "pull-request", "stopped", "needs-input", "rescue"]), items: z.array(z.string()) }),
+  what: z.string(),
+  todo: z.string(),
+  groups: z.array(z.array(z.number().int().min(0))),
+});
 
 const taskSchema = z.object({
   id: z.string(),
@@ -289,6 +295,7 @@ const taskSchema = z.object({
   rescueAttempts: z.array(taskRescueAttemptSchema).default([]),
   rescueFailures: z.number().int().min(0).default(0),
   rescueGaveUp: taskRescueGiveUpSchema.nullable().default(null),
+  cardSummary: taskCardSummarySchema.nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

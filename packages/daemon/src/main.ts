@@ -21,7 +21,7 @@ import { prepareRunWorktree } from "./worktree-prep.ts";
 import { systemLandingGit } from "./task-landing.ts";
 import { deleteRunWorktree } from "./worktree-cleanup.ts";
 import { computeWorktreeDiff } from "./worktree-diff.ts";
-import { createDescriptionSummarizer, createPlainSummarizer } from "./plain-summary.ts";
+import { createCardSummarizer, createDescriptionSummarizer, createPlainSummarizer } from "./plain-summary.ts";
 import { createFixTaskWriter } from "./fix-task-writer.ts";
 import { createRescueWriter } from "./rescue-writer.ts";
 import { ghPullRequestSource } from "./pr-source.ts";
@@ -139,6 +139,7 @@ async function startDaemon(): Promise<void> {
     createId: randomUUID,
     summarizePlainly: createPlainSummarizer(config.agent.executable),
     summarizeDescription: createDescriptionSummarizer(config.agent.executable),
+    summarizeCard: createCardSummarizer(config.agent.executable),
     writeFixTask: createFixTaskWriter(config.agent.executable),
     rescueTask: createRescueWriter(config.agent.executable),
     pullRequests: { source: ghPullRequestSource, intervalMinutes: config.pullRequestReviewMinutes, dataDir: config.dataDir },

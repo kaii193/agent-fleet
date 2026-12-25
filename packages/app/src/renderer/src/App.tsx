@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState, type CSSProperties, type MouseEvent } from "react";
-import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type Task, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
+import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type Task, type TaskCardNote, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
@@ -474,6 +474,8 @@ export function App() {
 
   const requestTaskSummary = useCallback((taskId: string) => void callDaemon("summarizeTaskOnOpen", { taskId }).catch(reportError), [reportError]);
 
+  const requestCardSummary = useCallback((taskId: string, note: TaskCardNote) => void callDaemon("summarizeTaskCard", { taskId, note }).catch(reportError), [reportError]);
+
   const loadDiff = async (runId: string): Promise<string> => {
     try {
       return (await callDaemon("getRunDiff", { runId })).diff;
@@ -758,6 +760,7 @@ export function App() {
                   onHoldTask={holdTask}
                   onConfirmSetup={confirmSetup}
                   onTaskContextMenu={openTaskMenu}
+                  onSummarizeCard={requestCardSummary}
                 />
                 )}
               </>

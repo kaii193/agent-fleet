@@ -70,6 +70,10 @@ export function mergeReasonLinesOf(reasons: readonly MergeReason[]): string[] {
   return [...reasons.map((reason) => reason.text), PERSON_MERGES];
 }
 
+export function mergeReasonsShownOf(reasons: readonly string[]): string[] | null {
+  return reasons.length > 1 && reasons.at(-1) === PERSON_MERGES ? reasons.slice(0, -1) : null;
+}
+
 export function mergeReasonsText(reasons: readonly MergeReason[]): string {
   return mergeReasonLinesOf(reasons).join(" · ");
 }
@@ -78,7 +82,7 @@ export function isSuspectTodo(todo: string): boolean {
   return todo.startsWith(SUSPECT_TODO_START) && readSuspectChange(todo) !== null;
 }
 
-function isManualCriterionTodo(todo: string): boolean {
+export function isManualCriterionTodo(todo: string): boolean {
   return todo.normalize("NFC").startsWith(MANUAL_TODO_START);
 }
 

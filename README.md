@@ -297,13 +297,15 @@ Luôn có ít nhất một điều kiện "không làm hỏng cái cũ", ví d�
 
 Task đã xong mà PR còn chờ bạn thì vẫn nằm ở **Needs you**: nhóm **Waiting for setup** khi còn việc setup, nhóm **Pull request needs you** khi PR không tự đi tiếp được (repo ngoài phạm vi worker, worker tắt hoặc ở chế độ *shadow*, CI, review hay conflict đang chặn mà không có task sửa). PR mà agent còn lo thì ở **Waiting for merge**. Làm xong setup, bấm **Confirm setup is done** trên thẻ, hoặc kéo thẻ sang **Finished**, hoặc xác nhận ở tab **PRs**: Agent Fleet tick đúng các ô đó trên GitHub và ghi lại ai xác nhận, lúc nào. PR được merge ở lượt kiểm tra sau nếu CI, review và conflict đều ổn. Tick thẳng trên GitHub cũng được.
 
-Task mà Task Rescue Worker không cứu tiếp (đã cứu 3 lần mà không có code để mở PR, worker để nguyên, hoặc worker lỗi 3 lần) nằm ở nhóm **Rescue gave up** của **Needs you**. Thẻ ghi lý do gốc và việc cần quyết, trang chi tiết ghi từng lần đã cứu. Trả lời hoặc bấm **Resume** thì task chạy tiếp; sửa task thì worker xem lại từ đầu. Task còn chờ cứu hoặc chờ tự chạy lại nằm ở **Agents working**.
+Task mà Task Rescue Worker không cứu tiếp (đã cứu 3 lần mà không có code để mở PR, worker để nguyên, hoặc worker lỗi 3 lần) nằm ở nhóm **Rescue gave up** của **Needs you**. Trang chi tiết ghi lý do gốc, việc cần quyết và từng lần đã cứu. Trả lời hoặc bấm **Resume** thì task chạy tiếp; sửa task thì worker xem lại từ đầu. Task còn chờ cứu hoặc chờ tự chạy lại nằm ở **Agents working**.
+
+Mỗi thẻ trong **Needs you** chỉ có hai câu tiếng Việt, tối đa 3 dòng ở cỡ cửa sổ mặc định: chuyện gì, và sau dấu "→" là việc bạn cần làm. Rê chuột vào để xem tên của hai câu. Các việc setup trùng nhau được đếm là một, nhưng hộp thoại xác nhận vẫn liệt kê và tick đủ từng ô. Nguyên văn từng việc, từng lý do, kèm đường dẫn, nằm ở trang chi tiết.
 
 Số việc cần bạn hiện ở đầu trang và trên biểu tượng khay. Mỗi việc mới báo một lần, chậm nhất 10 giây sau khi nó cần bạn; từ ba việc trở lên trong khoảng đó thì gộp thành một thông báo, bấm vào để mở board; nếu bộ lọc repository, tính năng hoặc thời gian đang giấu một task được báo thì các bộ lọc đó trở về "tất cả" và không tự đổi lại. Bấm vào thông báo của một task để mở đúng task đó, của một pull request không thuộc task nào để mở tab **PRs** ở đúng dòng của nó. Nút **Notifications on/off** ở đầu trang tắt hoặc bật thông báo; tắt rồi thì số việc cần bạn vẫn hiện.
 
 Bấm vào thẻ để mở trang chi tiết. Phần đầu trang trả lời ba câu hỏi: task làm gì (**What this does**), có cần bạn không (**Needs you**, chỉ hiện khi bạn phải quyết hoặc bấm nút) và đang ở bước nào (**Progress**). Bấm vào một tiêu chí để xem cách chứng minh và bằng chứng. Mô tả đầy đủ và phần kỹ thuật được gập bên dưới.
 
-Tóm tắt lấy từ dòng `Tóm tắt:` ở đầu mô tả. Mô tả không bắt đầu bằng dòng này thì daemon nhờ model `haiku` viết một lần rồi lưu lại, và viết lại khi mô tả đổi; task đã kết thúc chỉ được viết khi bạn mở nó. Giá trị trong các file env được che trước khi gửi.
+Tóm tắt lấy từ dòng `Tóm tắt:` ở đầu mô tả. Mô tả không bắt đầu bằng dòng này thì daemon nhờ model `haiku` viết một lần rồi lưu lại, và viết lại khi mô tả đổi; task đã kết thúc chỉ được viết khi bạn mở nó. Giá trị trong các file env được che trước khi gửi. Ghi chú của thẻ trong **Needs you** cũng được gửi cho `haiku` theo cách đó, một lần cho mỗi ghi chú; chưa có câu tóm tắt, hoặc câu đó dài quá hay còn đường dẫn, thì thẻ hiện câu mẫu.
 
 ### Task không cần làm nữa
 

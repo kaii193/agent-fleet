@@ -59,13 +59,18 @@ const VERDICT_WORDS = { clear: "không thấy lỗi", blocking: "có lỗi phả
 
 export function reviewResultOf(task: Task, pullRequest: OpenPullRequest | undefined): string | null {
   if (!pullRequest) return null;
-  const { reviewVerdict, reviewSummary } = pullRequest.review?.reviewVerdict ? pullRequest.review : task;
-  if (!reviewVerdict) return "Review: chưa có kết luận";
-  return `Review: ${[VERDICT_WORDS[reviewVerdict], reviewSummary].filter(Boolean).join(" · ")}`;
+  const reviewVerdict = pullRequest.review?.reviewVerdict ?? task.reviewVerdict;
+  return `Review: ${reviewVerdict ? VERDICT_WORDS[reviewVerdict] : "chưa có kết luận"}`;
 }
 
 export function setupTargetsOf(pullRequests: readonly OpenPullRequest[]): SetupTarget[] {
   return pullRequests.filter(({ standing, setupTodos }) => standing.kind === "setup" && setupTodos.length > 0).map(({ url, number, setupTodos }) => ({ url, number, items: setupTodos }));
+}
+
+export function actionLinesOf({ action, reasons }: PullRequestStanding): string[] {
+  const joined = reasons.join(" · ");
+  if (reasons.length < 2 || !action.endsWith(joined)) return [action];
+  return [action.slice(0, -joined.length).trim(), ...reasons].filter(Boolean);
 }
 
 export function reasonTextOf({ action, reasons }: PullRequestStanding): string {

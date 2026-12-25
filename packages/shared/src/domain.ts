@@ -180,6 +180,7 @@ export interface Task {
   rescueAttempts?: TaskRescueAttempt[] | undefined;
   rescueFailures?: number | undefined;
   rescueGaveUp?: TaskRescueGiveUp | null | undefined;
+  cardSummary?: TaskCardSummary | null | undefined;
   isChecking?: boolean;
   isStoppedByPerson: boolean;
   decisions: TaskDecision[];
@@ -436,6 +437,20 @@ export interface TaskRescueGiveUp {
   needed: string;
   rescues: number;
   at: string;
+}
+
+export type TaskCardKind = "setup" | "pull-request" | "stopped" | "needs-input" | "rescue";
+
+export interface TaskCardNote {
+  kind: TaskCardKind;
+  items: string[];
+}
+
+export interface TaskCardSummary {
+  note: TaskCardNote;
+  what: string;
+  todo: string;
+  groups: number[][];
 }
 
 export interface TaskDecision {

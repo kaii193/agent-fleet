@@ -26,6 +26,18 @@ const GAP_WORDS: Record<HandoverGapFacts["code"], GapWords> = {
   "refused-command": { reason: (count) => `developer không được chạy ${count} lệnh nghiệm thu`, todo: "thêm lệnh đó vào danh sách lệnh developer được chạy" },
 };
 
+const CARD_TODOS: Record<HandoverGapCode, string> = {
+  "no-proof": "Sửa task: thêm “— Proof: …”.",
+  "no-criteria": "Sửa task: thêm “Done when:”.",
+  spec: "Sửa task cho rõ các điểm đó.",
+  uncovered: "Thêm tiêu chí cho phần đó.",
+  "lands-locally": "Đổi landing sang pull request.",
+  "rescuer-off": "Bật nó ở tab Workers.",
+  "no-developer": "Gán một developer cho nó.",
+  "refused-command": "Cho phép developer chạy lệnh đó.",
+  "proof-plan": "Sửa cách kiểm đó.",
+};
+
 const SAVED_DETAIL_STARTS: ReadonlyArray<readonly [string, HandoverGapFacts["code"]]> = [
   ["Each criterion must say how it is proven", "no-proof"],
   ["No criterion to prove", "no-criteria"],
@@ -77,6 +89,10 @@ function gapsOfSavedTask(task: Task): HandoverGap[] {
 export function handoverGapsShownOf(task: Task): HandoverGap[] {
   if (task.stage !== "failed" || task.stopKind !== "not-ready") return [];
   return task.handoverGaps && task.handoverGaps.length > 0 ? task.handoverGaps : gapsOfSavedTask(task);
+}
+
+export function gapCardTodoOf(code: HandoverGapCode): string {
+  return CARD_TODOS[code];
 }
 
 export function gapReasonsText(gaps: readonly HandoverGap[]): string {

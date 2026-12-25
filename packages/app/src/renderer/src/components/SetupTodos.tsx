@@ -14,8 +14,10 @@ export function SetupTodos({ target, onConfirm }: SetupTodosProps) {
     <div className="setup-todos" data-testid="setup-todos">
       <strong>Do this before PR #{target.number} can merge:</strong>
       <ul>
-        {shown.map((todo) => (
-          <li key={todo}>{todo}</li>
+        {shown.map((todo, index) => (
+          <li key={index} data-testid="setup-todo">
+            {todo}
+          </li>
         ))}
       </ul>
       <button type="button" className="primary" data-testid="confirm-setup" data-url={target.url} onClick={() => onConfirm([target])}>

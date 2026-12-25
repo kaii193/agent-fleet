@@ -135,7 +135,7 @@ async function checkBoard(page: Page, check: Check): Promise<void> {
   const expected = { map: "setup", refused: "setup", failing: "pull-request", outside: "pull-request", feature: "pull-request", pending: "waiting-merge", question: "decide" };
   check("1, 2, 3. the board of the real app puts each task in its group, a feature's own task included", JSON.stringify(groups) === JSON.stringify(expected), cards);
   const mapCard = String(await page.evaluate(`document.querySelector('[data-task-id="map"]').textContent`));
-  check("1. the setup card names the work without labels and links the pull request", mapCard.includes("MAP_API_KEY") && mapCard.includes("cổng 8443") && !mapCard.includes("[before-merge]") && mapCard.includes("PR #1"), mapCard);
+  check("1. the setup card says how many things to do, without labels, and links the pull request", mapCard.includes("Có 2 việc cần bạn làm trước khi merge.") && !mapCard.includes("[before-merge]") && mapCard.includes("PR #1"), mapCard);
   await shootTall(page, "1-2-board");
 }
 
@@ -221,6 +221,8 @@ async function checkPullRequestsTab(page: Page, check: Check): Promise<void> {
 async function checkConfirmFromCard(page: Page, check: Check): Promise<void> {
   await clickIn(page, '[data-task-id="map"]');
   await waitUntil("the task detail", () => page.exists("needs-you-pull-request"));
+  const works = (await page.text("setup-todos")) ?? "";
+  check("1. the task page names each work without labels", works.includes("MAP_API_KEY") && works.includes("cổng 8443") && !works.includes("[before-merge]"), works);
   await page.shoot("8-task-detail-setup");
   await clickIn(page, '[data-testid="task-detail"] [data-testid="confirm-setup"]');
   await waitUntil("the confirm dialog", () => page.exists("confirm-dialog"));

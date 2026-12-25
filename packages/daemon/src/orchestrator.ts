@@ -18,6 +18,7 @@ import type {
   SweepPullRequest,
   SweepReport,
   SweepTaskNote,
+  TaskCardNote,
   TaskClosure,
   TaskLanding,
   TaskStack,
@@ -90,7 +91,7 @@ import type { ClaudeRunExit, ClaudeRunHandle, StartClaudeRunInput } from "./run-
 import type { DaemonState, StateStore } from "./state-store.ts";
 import type { GatherGit } from "./run-merge.ts";
 import type { WorktreeLocation } from "./worktree-cleanup.ts";
-import type { DescriptionSummarizer, DescriptionToSummarize, PlainSummarizer } from "./plain-summary.ts";
+import type { CardSummarizer, CardSummary, CardToSummarize, DescriptionSummarizer, DescriptionToSummarize, PlainSummarizer } from "./plain-summary.ts";
 import { parseClosureReference, verifyClosureReference, type ClosureReferenceInput } from "./closure-reference.ts";
 import { conflictFixText } from "./fix-task-text.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
@@ -144,6 +145,7 @@ export interface OrchestratorDependencies {
   createId: () => string;
   summarizePlainly?: PlainSummarizer;
   summarizeDescription?: DescriptionSummarizer;
+  summarizeCard?: CardSummarizer;
   // How long to wait before re-running a check that failed for a passing reason, and how often to
   // poll a service a "Ready when" start command is bringing up (phase 3).
   checkRetryDelaysMs?: readonly number[];
@@ -1199,10 +1201,26 @@ export class RunOrchestrator {
     return { accepted: true };
   }
 
-  private async summarizeMaskedDescription({ title, description }: DescriptionToSummarize): Promise<string | null> {
-    if (!this.deps.summarizeDescription) return null;
+  summarizeTaskCard(taskId: string, note: TaskCardNote): { accepted: true } {
+    this.taskCoordinator.summarizeCardOf(taskId, note).catch((error: unknown) => this.deps.reportError(`Summarizing the card of task ${taskId} failed`, error));
+    return { accepted: true };
+  }
+
+  private async summaryMask(): Promise<SecretMask> {
     const mask = new SecretMask();
     mask.replace(await this.readSecretsOf((linkPaths) => [...linkPaths, ENV_FILE]));
+    return mask;
+  }
+
+  private async summarizeMaskedCard({ title, note }: CardToSummarize): Promise<CardSummary | null> {
+    if (!this.deps.summarizeCard) return null;
+    const mask = await this.summaryMask();
+    return this.deps.summarizeCard({ title: mask.mask(title), note: { ...note, items: note.items.map((item) => mask.mask(item)) } });
+  }
+
+  private async summarizeMaskedDescription({ title, description }: DescriptionToSummarize): Promise<string | null> {
+    if (!this.deps.summarizeDescription) return null;
+    const mask = await this.summaryMask();
     return this.deps.summarizeDescription({ title: mask.mask(title), description: mask.mask(description) });
   }
 
@@ -1637,6 +1655,7 @@ export class RunOrchestrator {
       reportError: (message, error) => this.deps.reportError(message, error),
       summarizePlainly: async (failure) => (this.deps.summarizePlainly ? this.deps.summarizePlainly(failure) : null),
       summarizeDescription: (task) => this.summarizeMaskedDescription(task),
+      summarizeCard: (card) => this.summarizeMaskedCard(card),
       antiStuckOf: (projectId) => this.antiStuckOf(projectId),
       checkEnvironment: (projectId) => this.checkEnvironment(projectId),
       snapshotRun: async (runId, ref, message) => {

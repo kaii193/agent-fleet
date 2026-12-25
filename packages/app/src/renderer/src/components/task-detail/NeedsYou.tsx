@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { setupTargetsOf, type OpenPullRequest, type SetupTarget } from "../../board-pull-requests";
+import { actionLinesOf, setupTargetsOf, type OpenPullRequest, type SetupTarget } from "../../board-pull-requests";
 import { handoverGapsShownOf } from "@agent-fleet/shared";
 import { changedFilesOf } from "../../changed-files";
 import { SetupTodos } from "../SetupTodos";
@@ -29,17 +29,23 @@ function NoFixReason({ reason }: { reason: string | undefined }) {
 export function NeedsYou({ action, pullRequests, onConfirmSetup, ...controls }: NeedsYouProps) {
   const gapItems = [...new Set(handoverGapsShownOf(controls.task).flatMap((gap) => gap.items))];
   const setupTargets = setupTargetsOf(pullRequests);
-  const isListedAsSetup = setupTargets.length > 0 && pullRequests.some(({ standing }) => standing.kind === "setup" && standing.action === action);
+  const standing = pullRequests.find((pullRequest) => pullRequest.standing.action === action)?.standing;
+  const actionLines = standing ? actionLinesOf(standing) : [action];
+  const isListedAsSetup = setupTargets.length > 0 && standing?.kind === "setup";
   return (
     <section className="detail-block needs-you" data-testid="task-needs-you">
       <h3>Needs you</h3>
       {!isListedAsSetup && (
-        <>
-          <p className="needs-you-action" data-testid="needs-person">
-            <TextWithShortFileNames text={action} />
-          </p>
-          <FullTextWhenShortened text={action} />
-        </>
+        <div className="needs-you-lines" data-testid="needs-person">
+          {actionLines.map((line, index) => (
+            <Fragment key={index}>
+              <p className="needs-you-action" data-testid="needs-person-line">
+                <TextWithShortFileNames text={line} />
+              </p>
+              <FullTextWhenShortened text={line} />
+            </Fragment>
+          ))}
+        </div>
       )}
       {gapItems.length > 0 && (
         <ul className="gap-items" data-testid="handover-gap-items">

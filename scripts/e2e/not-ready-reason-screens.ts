@@ -15,6 +15,7 @@ const FAILURE_REASON = `The task was not queued, because it could not run to its
 const OLD_LINE = "Task chưa đủ điều kiện để giao cho agent chạy tới pull request mà không cần người. Đã dùng 0/8 vòng. Xem stop.md để quyết.";
 const REASON = "4 tiêu chí chưa ghi cách chứng minh";
 const TODO = "sửa task: thêm “— Proof: …”";
+const CARD_TODO = "Sửa task: thêm “— Proof: …”";
 const KEPT_FIELDS = ["title", "goal", "acceptance", "mode", "priority", "risk", "dependsOn", "waitForMerge", "targetBranch", "parentId", "integrationBranch"] as const;
 
 const gaps = [handoverGapOf({ code: "no-proof", detail: DETAIL, items: CRITERIA })];
@@ -37,7 +38,7 @@ async function checkCase({ page, requests }: any, { id, name, shots, task }: (ty
   const card = `[data-task-id="${id}"]`;
   await waitUntil(`the card of ${name}`, () => page.evaluate(`Boolean(document.querySelector(${JSON.stringify(card)}))`));
   const cardText: string = await page.evaluate(`document.querySelector(${JSON.stringify(`${card} [data-testid="task-status-line"]`)}).innerText`);
-  check(`${name}: the card says the real reason and what to do`, cardText.includes(REASON) && cardText.includes(TODO) && !cardText.includes("(tệp)") && !cardText.includes("stop.md"), cardText);
+  check(`${name}: the card says the real reason and what to do`, cardText.includes(REASON) && cardText.includes(CARD_TODO) && !cardText.includes("(tệp)") && !cardText.includes("stop.md"), cardText);
   await page.shoot(shots[0]);
   await page.evaluate(`document.querySelector(${JSON.stringify(card)}).click()`);
   await waitUntil("the task page", () => page.exists("task-needs-you"));

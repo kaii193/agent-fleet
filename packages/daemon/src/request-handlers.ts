@@ -1,4 +1,4 @@
-import type { DaemonMethodName, DaemonMethods } from "@agent-fleet/shared";
+import { MAX_CARD_NOTE_ITEM_LENGTH, MAX_CARD_NOTE_ITEMS, type DaemonMethodName, type DaemonMethods } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { RunOrchestrator } from "./orchestrator.ts";
 
@@ -56,6 +56,10 @@ const saveAgentSchema = z.object({
     projectIds: z.array(z.string()),
     commandAllowlist: z.array(z.string()).max(MAX_SKILLS_PER_AGENT),
   }),
+});
+const summarizeTaskCardSchema = z.object({
+  taskId: z.string(),
+  note: z.object({ kind: z.enum(["setup", "pull-request", "stopped", "needs-input", "rescue"]), items: z.array(z.string().min(1).max(MAX_CARD_NOTE_ITEM_LENGTH)).min(1).max(MAX_CARD_NOTE_ITEMS) }),
 });
 const saveWorkspaceSkillsSchema = z.object({ workspaceId: z.string(), skills: z.array(z.string()).max(MAX_SKILLS_PER_AGENT) });
 const agentIdSchema = z.object({ agentId: z.string() });
@@ -220,6 +224,10 @@ export function createRequestHandlers(orchestrator: RunOrchestrator, requestShut
     },
     async summarizeTaskOnOpen(params) {
       return orchestrator.summarizeTaskOnOpen(parseParams("summarizeTaskOnOpen", taskIdSchema, params).taskId);
+    },
+    async summarizeTaskCard(params) {
+      const { taskId, note } = parseParams("summarizeTaskCard", summarizeTaskCardSchema, params);
+      return orchestrator.summarizeTaskCard(taskId, note);
     },
     async getTaskDocuments(params) {
       return orchestrator.getTaskDocuments(parseParams("getTaskDocuments", taskIdSchema, params).taskId);

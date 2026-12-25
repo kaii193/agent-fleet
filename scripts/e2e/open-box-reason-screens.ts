@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { PullRequestReview, Task } from "../../packages/shared/src/index.ts";
+import { isCardText, MAX_CARD_LINES, type PullRequestReview, type Task } from "../../packages/shared/src/index.ts";
 import { makeTask } from "../../packages/app/src/renderer/src/sample-task.ts";
 import { buildAppWhenOutdated, waitUntil, withIsolatedApp } from "../lib/app-harness.mjs";
 import { bodyWithBoxes, createFakeRepository, FAILING_CI, FAKE_GH, openPullRequest, SETUP_KEY, urlOf } from "./setup-gate-samples.ts";
@@ -9,6 +9,8 @@ import { bodyWithBoxes, createFakeRepository, FAILING_CI, FAKE_GH, openPullReque
 const SHOP = "p-shop";
 const VIEWPORT = { width: 1500, height: 1000 };
 const BOX_TEXT = SETUP_KEY.replace("[before-merge] ", "");
+const CARD_WHAT = "PR chờ bạn làm một việc trước khi merge.";
+const CARD_TODO = "Mở task xem việc đó rồi xác nhận.";
 const FIX_TASK_ID = "f1c5ta5k-0000-0000-0000-000000000000";
 const STOP_CAUSE = "Task đã dùng hết 8 vòng mà test giỏ hàng vẫn hỏng. Bạn cần mở task sửa, xem vòng cuối rồi bấm Resume để cấp thêm vòng, hoặc tự sửa pull request.";
 const NOT_CREATED = "mô tả viết sẵn cho task sửa không qua được cửa kiểm tra (2 tiêu chí chưa ghi cách chứng minh). Bạn cần tự sửa pull request này, hoặc tạo một task sửa có “— Proof: …” ở mỗi tiêu chí.";
@@ -59,13 +61,32 @@ function createState({ work, dataDir }: { work: string; dataDir: string }): obje
 const textOf = (selector: string): string => `document.querySelector(${JSON.stringify(selector)})?.innerText ?? ""`;
 const cardSelectorOf = ({ id }: Sample): string => `[data-task-id="${id}"]`;
 
+interface CardOnScreen {
+  what: string;
+  todo: string;
+  lines: number;
+}
+
+const readSentences = (page: any, sample: Sample): Promise<CardOnScreen> =>
+  page.evaluate(`(() => {
+    const texts = ["card-what", "card-todo"].map((name) => document.querySelector(${JSON.stringify(cardSelectorOf(sample))} + ' [data-testid="' + name + '"]').lastChild);
+    const tops = texts.flatMap((text) => {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return [...range.getClientRects()].map((rect) => Math.round(rect.top));
+    });
+    return { what: texts[0].textContent, todo: texts[1].textContent, lines: new Set(tops).size };
+  })()`);
+
 async function checkCard(page: any, sample: Sample): Promise<void> {
   const line = `${cardSelectorOf(sample)} [data-testid="task-status-line"]`;
-  const text: string = await waitUntil(`the reason on the card of ${sample.id}`, async () => {
-    const shown: string = await page.evaluate(textOf(line));
-    return shown.includes(sample.expected[0] ?? "") && shown;
-  }).catch(() => page.evaluate(textOf(line)));
-  check(`${sample.id}: the card names the box, the reason and what to do`, [BOX_TEXT, ...sample.expected].every((part) => text.includes(part)), text);
+  await waitUntil(`the sentences on the card of ${sample.id}`, () => page.evaluate(`Boolean(document.querySelector(${JSON.stringify(`${cardSelectorOf(sample)} [data-testid="card-todo"]`)}))`));
+  const card = await readSentences(page, sample);
+  const whole: string = await page.evaluate(textOf(cardSelectorOf(sample)));
+  const leaked = [BOX_TEXT, FIX_TASK_ID.slice(0, 8), ...sample.expected].filter((part) => whole.includes(part));
+  check(`${sample.id}: the card shows only that one thing waits and what to do`, card.what === CARD_WHAT && card.todo === CARD_TODO, `${card.what} ${card.todo}`);
+  check(`${sample.id}: the two sentences take at most ${MAX_CARD_LINES} lines`, card.lines >= 1 && card.lines <= MAX_CARD_LINES, `${card.lines} lines`);
+  check(`${sample.id}: the card has no file name, task id or original note`, isCardText(card) && leaked.length === 0, leaked.join(" | ") || whole.replaceAll(/\s*\n\s*/g, " | "));
   check(`${sample.id}: the card hides no part of that text`, await page.evaluate(`(() => { const line = document.querySelector(${JSON.stringify(line)}); return line.scrollHeight <= line.clientHeight + 1 || getComputedStyle(line).overflow === "visible"; })()`));
   check(`${sample.id}: the card still asks to confirm the setup`, (await page.evaluate(textOf(cardSelectorOf(sample)))).includes("Confirm"));
 }
@@ -73,6 +94,8 @@ async function checkCard(page: any, sample: Sample): Promise<void> {
 async function checkDetail(page: any, sample: Sample): Promise<void> {
   await page.evaluate(`document.querySelector(${JSON.stringify(cardSelectorOf(sample))}).click()`);
   await waitUntil("the task page", () => page.exists("task-needs-you"));
+  const needsYou: string = await page.evaluate(textOf('[data-testid="task-needs-you"]'));
+  check(`${sample.id}: the task page names the box, the reason and what to do`, [BOX_TEXT, ...sample.expected].every((part) => needsYou.includes(part)), needsYou.replaceAll(/\s*\n\s*/g, " | "));
   const reason: string = await page.evaluate(textOf('[data-testid="task-needs-you"] [data-testid="no-fix-reason"]'));
   check(`${sample.id}: the task page gives the reason and what to do`, sample.expected.every((part) => reason.includes(part)), reason);
   const boxes: string = await page.evaluate(textOf('[data-testid="task-needs-you"] [data-testid="setup-todos"]'));

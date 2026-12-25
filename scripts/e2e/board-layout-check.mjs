@@ -29,6 +29,7 @@ const DEFAULT_PRIORITY = "P2";
 const COLUMN_TITLES = ["Needs you", "Waiting", "Agents working", "Finished"];
 const DONE_ELSEWHERE = "Đã xong ở nơi khác";
 const CORRECT_DONE_ELSEWHERE = "Sửa nơi đã xong";
+const SHORT_CARD = "Task đã dừng và chờ bạn quyết.";
 const LONG_ACTION = `Choose how the export stores customer addresses before the developer goes on. The current rule keeps every address for ten years, the new rule deletes it after thirty days, and both are written in packages/sample-shop/src/exports/customer-addresses/retention-policy/retention-policy-for-exported-customer-addresses.config.ts. Say which rule wins, whether addresses already exported must be deleted too, and who tells the customers whose data is removed.`;
 
 const now = Date.now();
@@ -441,7 +442,13 @@ async function checkCards(page) {
     const line = document.querySelector('[data-task-id="failed-needs-person"] [data-testid="task-status-line"]');
     return { text: line.textContent, scroll: line.scrollHeight, client: line.clientHeight || line.scrollHeight, clamp: getComputedStyle(line).webkitLineClamp, overflow: getComputedStyle(line).overflow };
   })()`);
-  check("3 a long action on a Needs you card shows in full", action.text === LONG_ACTION && action.scroll <= action.client && action.clamp === "none" && action.overflow === "visible", `${action.text.length} characters, height ${action.scroll}/${action.client}, line clamp ${action.clamp}`);
+  check("3 a Needs you card with a long action stays short and is not cut", action.text.includes(SHORT_CARD) && !action.text.includes(LONG_ACTION) && action.scroll <= action.client && action.clamp === "none" && action.overflow === "visible", `${action.text}, height ${action.scroll}/${action.client}, line clamp ${action.clamp}`);
+  await page.evaluate(`document.querySelector('[data-task-id="failed-needs-person"]').click()`);
+  await waitUntil("the task detail", () => page.exists("needs-person"));
+  const inFull = await page.text("needs-person");
+  check("3 the task page shows the long action in full", inFull.includes(LONG_ACTION), `${inFull.length} characters`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitUntil("the detail to close", async () => !(await page.exists("task-detail")));
   for (const priority of ["P0", "P1", "P2", "P3"]) {
     const own = cards.filter((card) => (SAMPLES.find(({ task }) => task.id === card.id).task.priority ?? DEFAULT_PRIORITY) === priority);
     const shouldShow = priority === "P0" || priority === "P1";

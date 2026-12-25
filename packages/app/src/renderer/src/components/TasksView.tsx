@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
-import type { Project, Task, TaskPriority, TaskStage } from "@agent-fleet/shared";
+import { cardTitleOf, type Project, type Task, type TaskPriority, type TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { BOARD_COLUMNS, groupKeyOf, isNeedsYouGroup, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
+import { BOARD_COLUMNS, groupKeyOf, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
 import { reviewResultOf, setupTargetsOf, type SetupTarget } from "../board-pull-requests";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { summarizeFailure } from "../failure-text";
+import { needsYouCardOf, type NeedsYouCard } from "../needs-you-card";
 import { pullRequestActionOf } from "../task-detail-model";
 import { dependencyNamesOf, dependencyWaitTextOf, statusLineOf } from "../task-status-line";
+import { useCardSummaries, type SummarizeCard } from "../use-card-summaries";
 import { AgentChip } from "./ActiveAgents";
+import { NeedsYouSentences } from "./NeedsYouSentences";
 
 interface TasksViewProps {
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
@@ -20,6 +23,7 @@ interface TasksViewProps {
   onHoldTask: (taskId: string) => void;
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   onTaskContextMenu: (task: Task, event: MouseEvent) => void;
+  onSummarizeCard: SummarizeCard;
 }
 
 type DropTarget = { move: "start" | "hold"; group: GroupKey } | { move: "confirm-setup"; column: ColumnKey };
@@ -75,6 +79,7 @@ export function FailureBox({ task }: { task: Task }) {
 interface TaskCardProps {
   task: Task;
   group: GroupKey;
+  needsYouCard: NeedsYouCard | null;
   repositoryName: string;
   pullRequestAction: string | null;
   reviewResult: string | null;
@@ -90,9 +95,8 @@ interface TaskCardProps {
   onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
-function TaskCard({ task, group, repositoryName, pullRequestAction, reviewResult, setupTargets, onConfirmSetup, waitsFor, waitText, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
+function TaskCard({ task, group, needsYouCard, repositoryName, pullRequestAction, reviewResult, setupTargets, onConfirmSetup, waitsFor, waitText, workingAgents, isSelected, onSelect, onDragStart, onDragEnd, onContextMenu }: TaskCardProps) {
   const statusLine = statusLineOf(task, { group, waitsFor, waitText, pullRequestAction });
-  const needsPerson = isNeedsYouGroup(group);
   const featureId = featureIdOf(task);
   const featureStyle = featureId ? ({ "--feature-hue": featureHue(featureId) } as CSSProperties) : undefined;
   return (
@@ -115,16 +119,15 @@ function TaskCard({ task, group, repositoryName, pullRequestAction, reviewResult
             {task.priority}
           </span>
         )}
-        <strong>{task.title}</strong>
+        <strong>{needsYouCard ? cardTitleOf(task.title) : task.title}</strong>
       </span>
-      {task.rescueGaveUp && (
-        <span className="task-card-cause" data-testid="task-root-cause">
-          <strong>Root cause:</strong> {task.rescueGaveUp.rootCause}
+      {needsYouCard ? (
+        <NeedsYouSentences what={needsYouCard.what} todo={needsYouCard.todo} />
+      ) : (
+        <span className="task-card-note clamp-2" data-testid="task-status-line" title={statusLine}>
+          {statusLine}
         </span>
       )}
-      <span className={needsPerson ? "task-card-note attention" : "task-card-note clamp-2"} data-testid="task-status-line" title={needsPerson ? undefined : statusLine}>
-        {statusLine}
-      </span>
       {reviewResult && (
         <span className="task-card-note clamp-1" data-testid="task-review-result" title={reviewResult}>
           {reviewResult}
@@ -197,7 +200,8 @@ function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<Gr
   return byGroup;
 }
 
-export function TasksView({ activeAgentsByTask, tasks, board, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu }: TasksViewProps) {
+export function TasksView({ activeAgentsByTask, tasks, board, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu, onSummarizeCard }: TasksViewProps) {
+  useCardSummaries(tasks, board, onSummarizeCard);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<GroupKey>>(new Set());
   const revealTimer = useRef<number | undefined>(undefined);
@@ -258,6 +262,7 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
       key={task.id}
       task={task}
       group={group}
+      needsYouCard={needsYouCardOf(task, board)}
       repositoryName={projects.find((project) => project.id === task.homeProjectId)?.name ?? "unknown"}
       pullRequestAction={pullRequestActionOf(task, board)}
       reviewResult={PULL_REQUEST_GROUPS.has(group) ? reviewResultOf(task, pullRequestsOf(task, board)[0]) : null}

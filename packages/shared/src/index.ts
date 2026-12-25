@@ -42,6 +42,9 @@ export type {
   TaskSpent,
   TaskStack,
   TaskDependencyWait,
+  TaskCardKind,
+  TaskCardNote,
+  TaskCardSummary,
   TaskClosure,
   TaskClosureReference,
   TaskDecision,
@@ -108,7 +111,8 @@ export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, re
 export { fixTaskStandingOf, isTaskMoving, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
 export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
-export { gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
-export { isSuspectTodo, mergeReasonLinesOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";
+export { gapCardTodoOf, gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
+export { isSuspectTodo, isManualCriterionTodo, mergeReasonLinesOf, mergeReasonsShownOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";
+export { cardLinesOf, cardNoteOf, cardTextProblemOf, cardTitleOf, groupSetupTodos, isCardText, isSameCardNote, MAX_CARD_NOTE_ITEM_LENGTH, MAX_CARD_NOTE_ITEMS, MAX_CARD_LINES, readCardGroups, setupCountText, type CardSentences } from "./needs-you-card.ts";
 export { skillFailuresOf, type SkillFailure } from "./skill-failures.ts";
 export { skillUpdatesOf, type SkillUpdate } from "./skill-updates.ts";

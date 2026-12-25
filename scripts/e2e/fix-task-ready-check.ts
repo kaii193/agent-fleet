@@ -65,6 +65,10 @@ function withEveryProof(written: WrittenFixTask, command: string): WrittenFixTas
 
 const write: FleetScript["write"] = (context, attempt) => {
   if (context.title.includes("writer fails")) throw new Error("The model is not reachable");
+  if (context.title.includes("second write fails")) {
+    if (attempt > 1) throw new Error("The model is not reachable");
+    return writtenTask(context, false);
+  }
   if (context.title.includes("never proven")) return writtenTask(context, false);
   if (context.title.includes("proof passes already")) return withEveryProof(writtenTask(context, true), TEST_COMMAND);
   if (context.title.includes("goal always measures a script")) return { ...writtenTask(context, true), goal: SCRIPT_GOAL };
@@ -126,6 +130,7 @@ async function checkWrittenTasks(work: string): Promise<void> {
   openPullRequestWith(shop, 18, "Blocked, goal first measures a script", { "src/eighteen.mjs": "export {};\n" });
   openPullRequestWith(shop, 22, "Blocked, proof passes already", { "src/twentytwo.mjs": "export {};\n" });
   openPullRequestWith(shop, 19, "Blocked, goal always measures a script", { "src/nineteen.mjs": "export {};\n" });
+  openPullRequestWith(shop, 25, "Blocked, second write fails", { "src/twentyfive.mjs": "export {};\n" });
   openAccentedConflicts(shop);
   await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
   await poll(fleet);
@@ -145,6 +150,8 @@ async function checkWrittenTasks(work: string): Promise<void> {
 
   await checkReachesDeveloper(fleet, 4, "4. failing CI: the standard text passes both gates");
   await checkReachesDeveloper(fleet, 7, "4. a blocking review: the standard text passes both gates");
+  const fromStandard = await checkReachesDeveloper(fleet, 25, "4. a first text without Proof and a second writer call that fails: the standard text passes both gates");
+  check("4. the writer was called twice for it, and the one fix task holds the standard text", callsOf(25).length === 2 && fromStandard?.title === "Fix the review findings on PR #25", `writes=${callsOf(25).length} title="${fromStandard?.title}"`);
   await checkReachesDeveloper(fleet, 5, "4. a conflict in a text file: the standard text passes both gates");
 
   await checkReachesDeveloper(fleet, 8, "4. a file changed on one side and deleted on the other, any command: the standard text passes both gates");

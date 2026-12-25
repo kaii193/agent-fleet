@@ -29,6 +29,13 @@ describe("dependencyGateOf", () => {
     expect(gate(dependent(["d"], { stack: stackOn("d") }), finished("d", { landings: [landing("d", "merged")] })).stack).toBeNull();
   });
 
+  it("starts from the target branch after a pull request of another repository did the earlier work, and still waits for an unmerged one of its own", () => {
+    const doneInAnotherRepository = makeTask({ id: "d", stage: "not-needed", closure: { kind: "done-elsewhere", closedBy: "app-user", reference: { kind: "pull-request", url: "https://example.invalid/billing/pull/7" }, at: "2026-12-24T09:00:00.000Z" } });
+
+    expect(gate(dependent(["d"]), doneInAnotherRepository)).toEqual({ ready: true, stack: null, wait: null });
+    expect(gate(dependent(["d"], { waitForMerge: true }), finished("d")).ready).toBe(false);
+  });
+
   it.each<[string, Partial<Task>, Partial<Task>, string]>([
     ["the task asks for it", { waitForMerge: true }, {}, "merged version"],
     ["it is a sub-task", { parentId: "parent" }, {}, "sub-task"],

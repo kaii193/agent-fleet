@@ -13,7 +13,7 @@ const ROOT = resolve(import.meta.dirname, "..", "..");
 export const APP_DIR = join(ROOT, "packages", "app");
 const BUILT_MAIN = join(APP_DIR, "out", "main", "index.js");
 const SOURCE_DIRS = [join(APP_DIR, "src"), join(ROOT, "packages", "shared", "src")];
-const DAEMON_ENTRY = join(ROOT, "packages", "daemon", "src", "main.ts");
+export const DAEMON_ENTRY = join(ROOT, "packages", "daemon", "src", "main.ts");
 const EXIT_TIMEOUT_MS = 10_000;
 const UNREACHABLE_RELEASES = "http://127.0.0.1:9/releases";
 

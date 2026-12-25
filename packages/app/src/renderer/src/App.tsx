@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState, type CSSProperties, type MouseEvent } from "react";
-import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type Task, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
+import { personTodoText, type AgentProfile, type DaemonInfo, type DaemonNotification, type PullRequestReview, type Run, type Task, type TaskDocuments, type WorkspaceContext } from "@agent-fleet/shared";
 import { appReducer, INITIAL_APP_STATE, type AppAction, type BoardFilter, type BoardView, type ContextStatus } from "./app-state";
 import { AgentsView } from "./components/AgentsView";
 import { AttentionList } from "./components/AttentionList";
@@ -18,6 +18,7 @@ import { holdGroupFor, startGroupFor } from "./task-groups";
 import { readSavedFilter, readSavedText, readSavedView, saveFilter, saveItem, saveView } from "./view-memory";
 import { readSavedRailWidth } from "./rail-width";
 import { RailResizer } from "./components/RailResizer";
+import { appendUnseen, LiveUpdates } from "./live-updates";
 import { TaskList } from "./components/TaskList";
 import { groupByTask, listActiveAgents } from "./active-agents";
 import { attentionItemsOf, settlingKeysOf, type AttentionItem } from "./attention";
@@ -72,6 +73,10 @@ function toAction(notification: DaemonNotification): AppAction {
   if (notification.notification === "task-deleted") return { type: "task-deleted", taskId: notification.taskId, runIds: notification.runIds };
   if (notification.notification === "pull-request-reviews-updated") return { type: "pull-request-reviews-loaded", reviews: notification.reviews };
   return { type: "run-event-received", runId: notification.runId, event: notification.event };
+}
+
+function isStateUpdate(action: AppAction): boolean {
+  return action.type !== "run-event-received";
 }
 
 type FormDialogState = "closed" | "open" | "set-aside";
@@ -179,36 +184,48 @@ export function App() {
     dispatch({ type: "error-raised", message: error instanceof Error ? error.message : String(error) });
   }, []);
 
+  const [liveUpdates] = useState(() => new LiveUpdates<AppAction>());
+  const applyAnswer = useCallback(
+    async <Answer,>(request: () => Promise<Answer>, toActions: (answer: Answer) => AppAction[]): Promise<Answer> => {
+      const { answer, updatesSinceRequest } = await liveUpdates.waitFor(request);
+      [...toActions(answer), ...updatesSinceRequest.filter(isStateUpdate)].forEach(dispatch);
+      return answer;
+    },
+    [liveUpdates],
+  );
+  const applyTask = (request: () => Promise<Task>) => applyAnswer(request, (task) => [{ type: "task-updated", task }]);
+  const applyTasks = (request: () => Promise<Task[]>) => applyAnswer(request, (tasks) => tasks.map((task) => ({ type: "task-updated", task })));
+  const applyRun = (request: () => Promise<Run>) => applyAnswer(request, (run) => [{ type: "run-updated", run }]);
+  const applyReviews = useCallback((request: () => Promise<PullRequestReview[]>) => applyAnswer(request, (reviews) => [{ type: "pull-request-reviews-loaded", reviews }]), [applyAnswer]);
+
   const showNotice = useCallback((message: string) => dispatch({ type: "notice-raised", message }), []);
   const update = useUpdate(showNotice, reportError);
 
   const refreshWorkspaces = useCallback(() => fetchWorkspaces().then(dispatch).catch(reportError), [reportError]);
 
   useEffect(() => {
-    const unsubscribeStatus = window.agentFleet.onStatus((status) => dispatch({ type: "connection-changed", status }));
-    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => dispatch(toAction(notification)));
-    window.agentFleet
-      .getStatus()
-      .then((status) => dispatch({ type: "connection-changed", status }))
-      .catch(reportError);
+    const applyLive = (action: AppAction) => {
+      liveUpdates.record(action);
+      dispatch(action);
+    };
+    const unsubscribeStatus = window.agentFleet.onStatus((status) => applyLive({ type: "connection-changed", status }));
+    const unsubscribeNotifications = window.agentFleet.onNotification((notification) => applyLive(toAction(notification)));
+    applyAnswer(() => window.agentFleet.getStatus(), (status) => [{ type: "connection-changed", status }]).catch(reportError);
     return () => {
       unsubscribeStatus();
       unsubscribeNotifications();
     };
-  }, [reportError]);
+  }, [liveUpdates, applyAnswer, reportError]);
 
   const reloadSnapshot = useCallback(() => {
-    Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {}), callDaemon("getDaemonInfo", {})])
-      .then(([projects, runs, daemonInfo]) => dispatch({ type: "snapshot-loaded", projects, runs, daemonInfo }))
-      .catch(reportError);
-    callDaemon("listTasks", {})
-      .then((tasks) => dispatch({ type: "tasks-loaded", tasks }))
-      .catch(reportError);
+    applyAnswer(
+      () => Promise.all([callDaemon("listProjects", {}), callDaemon("listRuns", {}), callDaemon("getDaemonInfo", {})]),
+      ([projects, runs, daemonInfo]) => [{ type: "snapshot-loaded", projects, runs, daemonInfo }],
+    ).catch(reportError);
+    applyAnswer(() => callDaemon("listTasks", {}), (tasks) => [{ type: "tasks-loaded", tasks }]).catch(reportError);
     callDaemon("listAgents", {}).then(setAgentProfiles, reportError);
-    callDaemon("listPullRequestReviews", {})
-      .then((reviews) => dispatch({ type: "pull-request-reviews-loaded", reviews }))
-      .catch(reportError);
-  }, [reportError]);
+    applyReviews(() => callDaemon("listPullRequestReviews", {})).catch(reportError);
+  }, [applyAnswer, applyReviews, reportError]);
 
   const setMaxConcurrentRuns = (count: number) =>
     runSafely(async () => {
@@ -241,7 +258,7 @@ export function App() {
   const { confirm, cancel: cancelConfirm, dialog: confirmDialog } = useConfirm();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const runSafely = async (action: () => Promise<void>) => {
+  const runSafely = async (action: () => Promise<unknown>) => {
     try {
       await action();
     } catch (error) {
@@ -290,10 +307,9 @@ export function App() {
 
   const createRun = async (projectId: string, prompt: string): Promise<boolean> => {
     try {
-      const run = await callDaemon("createRun", { projectId, prompt });
-      dispatch({ type: "run-updated", run });
-      dispatch({ type: "run-selected", runId: run.id, events: [] });
+      const run = await applyRun(() => callDaemon("createRun", { projectId, prompt }));
       closeNewRun();
+      await selectRun(run.id);
       return true;
     } catch (error) {
       reportError(error);
@@ -302,14 +318,17 @@ export function App() {
   };
 
   const selectRun = (runId: string) =>
-    runSafely(async () => dispatch({ type: "run-selected", runId, events: await callDaemon("getRunEvents", { runId }) }));
+    runSafely(async () => {
+      const { answer, updatesSinceRequest } = await liveUpdates.waitFor(() => callDaemon("getRunEvents", { runId }));
+      const liveEvents = updatesSinceRequest.flatMap((update) => (update.type === "run-event-received" && update.runId === runId ? [update.event] : []));
+      dispatch({ type: "run-selected", runId, events: appendUnseen(answer, liveEvents) });
+    });
 
-  const stopRun = (runId: string) => runSafely(async () => dispatch({ type: "run-updated", run: await callDaemon("stopRun", { runId }) }));
+  const stopRun = (runId: string) => runSafely(() => applyRun(() => callDaemon("stopRun", { runId })));
 
   const createTask = async (draft: TaskDraft): Promise<boolean> => {
     try {
-      const task = await callDaemon("createTask", draft);
-      dispatch({ type: "task-updated", task });
+      const task = await applyTask(() => callDaemon("createTask", draft));
       dispatch({ type: "view-changed", view: "tasks" });
       dispatch({ type: "task-selected", taskId: task.id });
       closeNewTask();
@@ -320,8 +339,8 @@ export function App() {
     }
   };
 
-  const approveTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("approveTask", { taskId }) }));
-  const rejectTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("rejectTask", { taskId }) }));
+  const approveTask = (taskId: string) => runSafely(() => applyTask(() => callDaemon("approveTask", { taskId })));
+  const rejectTask = (taskId: string) => runSafely(() => applyTask(() => callDaemon("rejectTask", { taskId })));
   const passTask = (taskId: string) =>
     runSafely(async () => {
       const isConfirmed = await confirm({
@@ -332,22 +351,17 @@ export function App() {
         tone: "default",
       });
       if (!isConfirmed) return;
-      dispatch({ type: "task-updated", task: await callDaemon("passTask", { taskId }) });
+      await applyTask(() => callDaemon("passTask", { taskId }));
     });
   const markDoneElsewhere = async (taskId: string, reference: DoneElsewhereReference) => {
-    const task = await callDaemon("closeTaskDoneElsewhere", { taskId, ...reference, closedBy: "app-user" });
-    dispatch({ type: "task-updated", task });
+    await applyTask(() => callDaemon("closeTaskDoneElsewhere", { taskId, ...reference, closedBy: "app-user" }));
     dispatch({ type: "task-selected", taskId });
     closeDoneElsewhere();
   };
   const archiveTask = (taskId: string) =>
-    runSafely(async () => {
-      for (const task of await callDaemon("archiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
-    });
+    runSafely(() => applyTasks(() => callDaemon("archiveTasks", { taskIds: [taskId] })));
   const unarchiveTask = (taskId: string) =>
-    runSafely(async () => {
-      for (const task of await callDaemon("unarchiveTasks", { taskIds: [taskId] })) dispatch({ type: "task-updated", task });
-    });
+    runSafely(() => applyTasks(() => callDaemon("unarchiveTasks", { taskIds: [taskId] })));
   const loadWorkerActivity = useCallback(async (id: string) => {
     try {
       return await callDaemon("listWorkerActivity", { id });
@@ -389,30 +403,23 @@ export function App() {
         tone: "default",
       });
       if (!isConfirmed) return;
-      for (const { url, items } of targets) dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("confirmPullRequestSetup", { url, items }) });
+      for (const { url, items } of targets) await applyReviews(() => callDaemon("confirmPullRequestSetup", { url, items }));
     });
-  const resubmitTask = (taskId: string) => runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("resubmitTask", { taskId }) }));
+  const resubmitTask = (taskId: string) => runSafely(() => applyTask(() => callDaemon("resubmitTask", { taskId })));
   const moveTaskGroup = (group: readonly Task[], method: "startTasks" | "holdTasks", question: string) =>
     runSafely(async () => {
       if (group.length === 0) return;
       if (group.length > 1 && !(await confirm({ title: method === "startTasks" ? "Start together?" : "Hold together?", message: question, items: group.map((task) => task.title), confirmLabel: method === "startTasks" ? `Start ${group.length} tasks` : `Hold ${group.length} tasks`, tone: "default" }))) return;
-      const moved = await callDaemon(method, { taskIds: group.map((task) => task.id) });
-      for (const task of moved) dispatch({ type: "task-updated", task });
+      await applyTasks(() => callDaemon(method, { taskIds: group.map((task) => task.id) }));
     });
   const startTask = (taskId: string) =>
     moveTaskGroup(startGroupFor(state.tasks, taskId), "startTasks", "These tasks depend on each other, so they start together:");
   const holdTask = (taskId: string) =>
     moveTaskGroup(holdGroupFor(state.tasks, taskId), "holdTasks", "These queued tasks depend on it, so they go back on hold together:");
   const startFeature = (taskIds: string[]) =>
-    runSafely(async () => {
-      const moved = await callDaemon("startTasks", { taskIds });
-      for (const task of moved) dispatch({ type: "task-updated", task });
-    });
+    runSafely(() => applyTasks(() => callDaemon("startTasks", { taskIds })));
   const holdFeature = (featureId: string) =>
-    runSafely(async () => {
-      const moved = await callDaemon("holdTasks", { taskIds: [featureId] });
-      for (const task of moved) dispatch({ type: "task-updated", task });
-    });
+    runSafely(() => applyTasks(() => callDaemon("holdTasks", { taskIds: [featureId] })));
   const deleteTask = (taskId: string) =>
     runSafely(async () => {
       const isConfirmed = await confirm({
@@ -452,11 +459,11 @@ export function App() {
       if (refused.size > 0) dispatch({ type: "notice-raised", message: `Deleted ${taskIds.length - refused.size}; kept ${refused.size}: ${[...refused.values()].join(" · ")}` });
     });
   const answerTask = (taskId: string, note: string) =>
-    runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("answerTask", { taskId, note }) }));
+    runSafely(() => applyTask(() => callDaemon("answerTask", { taskId, note })));
   const reopenTask = (taskId: string, note: string) =>
-    runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("reopenTask", { taskId, note }) }));
+    runSafely(() => applyTask(() => callDaemon("reopenTask", { taskId, note })));
   const requestTaskChanges = (taskId: string, note: string) =>
-    runSafely(async () => dispatch({ type: "task-updated", task: await callDaemon("requestTaskChanges", { taskId, note }) }));
+    runSafely(() => applyTask(() => callDaemon("requestTaskChanges", { taskId, note })));
 
   const loadTaskDocuments = useCallback(
     async (taskId: string): Promise<TaskDocuments | null> => {
@@ -483,7 +490,7 @@ export function App() {
 
   const mergeRun = (runId: string) =>
     runSafely(async () => {
-      dispatch({ type: "run-updated", run: await callDaemon("mergeRun", { runId }) });
+      await applyRun(() => callDaemon("mergeRun", { runId }));
       dispatch({ type: "notice-raised", message: "Gathering started. The run card shows when it is gathered, being resolved, or needs you." });
     });
 
@@ -772,8 +779,8 @@ export function App() {
                 onConfirmSetup={confirmSetup}
                 now={now}
                 onOpenTask={(taskId) => dispatch({ type: "task-selected", taskId })}
-                onReviewAgain={(id) => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", { id }) }))}
-                onCheckNow={() => runSafely(async () => dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) }))}
+                onReviewAgain={(id) => runSafely(() => applyReviews(() => callDaemon("reviewPullRequestsNow", { id })))}
+                onCheckNow={() => runSafely(() => applyReviews(() => callDaemon("reviewPullRequestsNow", {})))}
               />
             ) : state.view === "workers" ? (
               <WorkersView
@@ -806,7 +813,7 @@ export function App() {
                 }}
                 onRunNow={async (workerId) => {
                   try {
-                    if (workerId === PR_REVIEWER_ID) dispatch({ type: "pull-request-reviews-loaded", reviews: await callDaemon("reviewPullRequestsNow", {}) });
+                    if (workerId === PR_REVIEWER_ID) await applyReviews(() => callDaemon("reviewPullRequestsNow", {}));
                     else await callDaemon("runWorkerNow", { id: workerId });
                     dispatch({ type: "daemon-info-loaded", daemonInfo: await callDaemon("getDaemonInfo", {}) });
                   } catch (error) {

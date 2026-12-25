@@ -33,6 +33,7 @@ function ask(allowedCommands: string[], role: "dev" | "review", prompt: string, 
     model: "haiku",
   });
   args[args.indexOf("stream-json")] = "text";
+  args.splice(args.indexOf("--include-partial-messages"), 1);
   const result = spawnSync("claude", [...args, "--no-session-persistence", "--", prompt], { cwd: workDir, encoding: "utf8", timeout: 180_000 });
   return `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
 }

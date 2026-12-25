@@ -23,8 +23,8 @@ export function describeRunningWork({ runningTasks, otherRuns }: RunningWork): s
 
 export function describeRestartCost({ runningTasks }: RunningWork): string {
   if (runningTasks === 0) return "If you update now, that work stops.";
-  if (runningTasks === 1) return "If you update now, the step it is on starts again from the beginning.";
-  return "If you update now, the step each one is on starts again from the beginning.";
+  const continuing = runningTasks === 1 ? "its agent stops and continues from where it was after the update" : "their agents stop and continue from where they were after the update";
+  return `If you update now, ${continuing}. If an agent cannot be resumed, its step starts again with the code written so far.`;
 }
 
 export function describeWaiting(work: RunningWork | null): string {

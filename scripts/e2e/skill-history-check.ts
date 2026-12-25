@@ -1,6 +1,7 @@
 // Every version of an af- skill that install.mjs could have copied without a marker must be in
-// EARLIER_RELEASE_HASHES, and the table may hold nothing else. Reads the history of every branch,
-// changes nothing. Run: node scripts/e2e/skill-history-check.ts
+// EARLIER_RELEASE_HASHES, and the table may hold nothing else. The versions this branch released must
+// be there in the order of their release. Reads the history of every branch, changes nothing.
+// Run: node scripts/e2e/skill-history-check.ts
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,6 +73,27 @@ function describeVersion(version: SkillVersion): string {
   return `${version.name} ${version.hash} — first at ${shorten(version.commits.at(-1) ?? "")}, seen in ${version.commits.length} commits — ${version.installers.join(" / ")} — ${place}`;
 }
 
+function listReleasedHashes(name: string, known: readonly SkillVersion[]): string[] {
+  const released: string[] = [];
+  for (const commit of gitLines("log", "--first-parent", "--reverse", "--format=%H", "HEAD", "--", `skills/${name}`)) {
+    const hash = known.find((version) => version.name === name && version.commits.includes(commit))?.hash;
+    if (hash && hash !== released.at(-1)) released.push(hash);
+  }
+  return released;
+}
+
+function findMisplaced(name: string, released: readonly string[]): string[] {
+  const listed = EARLIER_RELEASE_HASHES[name] ?? [];
+  const misplaced: string[] = [];
+  let nextIndex = 0;
+  for (const hash of released) {
+    const index = listed.indexOf(hash, nextIndex);
+    if (index === -1) misplaced.push(`${name} ${hash}`);
+    else nextIndex = index + 1;
+  }
+  return misplaced;
+}
+
 const commits = gitLines("log", "--all", "--full-history", "--format=%H", "--", "skills");
 const installerKinds = new Map(commits.map((commit) => [commit, installerKindAt(commit)] as const));
 const versions: SkillVersion[] = [];
@@ -95,18 +117,23 @@ try {
 const missing = versions.filter((version) => version.isRequired && !version.isInTable);
 const tableEntries = Object.entries(EARLIER_RELEASE_HASHES).flatMap(([name, hashes]) => hashes.map((hash) => ({ name, hash })));
 const unmatched = tableEntries.filter(({ name, hash }) => !versions.some((version) => version.name === name && version.hash === hash));
+const skillNames = [...new Set(versions.map((version) => version.name))];
+const releases = skillNames.map((name) => ({ name, hashes: listReleasedHashes(name, versions) }));
+const misplaced = releases.flatMap(({ name, hashes }) => findMisplaced(name, hashes));
 const asked = versions.filter((version) => version.hash === ASKED_HASH);
 const isAskedInTable = tableEntries.some(({ hash }) => hash === ASKED_HASH);
 
 for (const version of versions) console.log(describeVersion(version));
-console.log(`\ncommits read: ${commits.length}, distinct versions: ${versions.length}, skills: ${new Set(versions.map((version) => version.name)).size}, hashes in the table: ${tableEntries.length}`);
+console.log(`\ncommits read: ${commits.length}, distinct versions: ${versions.length}, skills: ${skillNames.length}, hashes in the table: ${tableEntries.length}`);
 console.log(`missing hashes: ${missing.length}`);
 console.log(`unreadable versions: ${unreadable.length}`);
 for (const line of unreadable) console.log(`   ${line}`);
 console.log(`table hashes that match no version: ${unmatched.length}`);
 for (const { name, hash } of unmatched) console.log(`   ${name} ${hash}`);
+console.log(`versions released on this branch: ${releases.reduce((total, { hashes }) => total + hashes.length, 0)}, missing or out of order in the table: ${misplaced.length}`);
+for (const line of misplaced) console.log(`   ${line}`);
 console.log(`${ASKED_HASH}: ${asked.length > 0 ? asked.map((version) => `matches ${version.name} at ${version.commits.map(shorten).join(", ")}`).join("; ") : "no match"}; ${isAskedInTable ? "in the table" : "not in the table"}`);
 
-const hasPassed = versions.length > 0 && missing.length === 0 && unreadable.length === 0 && unmatched.length === 0;
+const hasPassed = versions.length > 0 && missing.length === 0 && unreadable.length === 0 && unmatched.length === 0 && misplaced.length === 0;
 console.log(hasPassed ? "PASS" : "FAIL");
 process.exit(hasPassed ? 0 : 1);

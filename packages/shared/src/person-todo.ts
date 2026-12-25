@@ -1,3 +1,5 @@
+import { withoutBoldMarkers } from "./bold-markers.ts";
+
 export type PersonTodoKind = "before-merge" | "after-merge" | "note";
 
 export interface PersonTodo {
@@ -7,7 +9,7 @@ export interface PersonTodo {
 }
 
 const CHECKBOX_PATTERN = /^\s*\[[ xX]\]\s+/;
-const LABEL_PATTERN = /^\s*(\*{0,2})\s*`?\[(before|after|note)(?:[-\s]?(merge))?\]`?\s*(\*{0,2})\s*:?\s*([\s\S]*)$/i;
+const LABEL_PATTERN = /^\s*(\*{0,2})\s*`?\[(before|after|note)(?:[-\s]?(merge))?\]`?\s*:?\s*(\*{0,2})\s*:?\s*([\s\S]*)$/i;
 const AFTER_MERGE_PATTERN = /\b(?:after (?:the )?merg(?:e|ing)|post-merge|once (?:it is )?merged|after (?:the )?deploy(?:ing|ment)?)\b|sau (?:khi )?(?:merge|deploy)|khi deploy/i;
 const PUNCTUATION_EXCEPT_MINUS_SIGN = /(?!-\d)[\p{P}`]/gu;
 
@@ -27,10 +29,13 @@ export function readPersonTodo(raw: string): PersonTodo {
   const match = LABEL_PATTERN.exec(item);
   const kind = match ? kindOfLabel(match[2] ?? "", Boolean(match[3])) : null;
   if (match && kind) {
-    const isBoldStillOpen = Boolean(match[1]) && !match[4];
-    return { kind, isLabelled: true, text: `${isBoldStillOpen ? match[1] : ""}${(match[5] ?? "").trim()}` };
+    const [, beforeLabel = "", , , afterLabel = "", content = ""] = match;
+    const isLabelBold = beforeLabel !== "" && afterLabel !== "";
+    const contentMarker = isLabelBold ? "" : beforeLabel || afterLabel;
+    return { kind, isLabelled: true, text: withoutBoldMarkers(`${contentMarker}${content.trim()}`) };
   }
-  return { kind: AFTER_MERGE_PATTERN.test(item) ? "after-merge" : "before-merge", isLabelled: false, text: item };
+  const text = withoutBoldMarkers(item);
+  return { kind: AFTER_MERGE_PATTERN.test(text) ? "after-merge" : "before-merge", isLabelled: false, text };
 }
 
 export function personTodoText(raw: string): string {

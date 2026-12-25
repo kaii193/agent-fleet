@@ -16,7 +16,8 @@ import { suspectChangesOf } from "./suspect-changes.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
 import { readReadinessVerdict, type ReadinessVerdict } from "./task-scheduler.ts";
 import { dependencyGateOf, WAITING_STAGES, type DependencyContext } from "./dependency-gate.ts";
-import { closedBaseReason, type StackStanding } from "./stack-keeper.ts";
+import { noteForOpenSetup, personWaitingNote } from "./landing-note.ts";
+import { closedBaseReason, doneInAnotherRepositoryReason, pullRequestInAnotherRepository, type StackStanding } from "./stack-keeper.ts";
 import { branchNameFor, childBranchName, fallbackCommitTitle, PullRequestRulesError, type PullRequestFacts, type PullRequestState } from "./task-landing.ts";
 import { AFTER_MERGE_HEADING, NOTES_HEADING, openBoxesOf } from "./person-todo-body.ts";
 import type { DescriptionToSummarize, FailureToSummarize } from "./plain-summary.ts";
@@ -748,7 +749,12 @@ export class TaskCoordinator {
   }
 
   private async landingsWithBaseBack(task: Task): Promise<TaskLanding[]> {
-    if ((await this.host.stackStandingOf(task)).kind === "closed") throw new TaskError(this.closedBaseReasonOf(task));
+    if ((await this.host.stackStandingOf(task)).kind === "closed") {
+      const reason = this.closedBaseReasonOf(task);
+      this.update(task.id, { needsPerson: reason, failureReason: reason, failureSummary: reason });
+      await this.host.persist();
+      throw new TaskError(reason);
+    }
     return Promise.all(
       task.landings.map(async (landing) => {
         if (landing.state !== "closed" || !landing.prUrl) return landing;
@@ -760,8 +766,12 @@ export class TaskCoordinator {
   }
 
   private closedBaseReasonOf(task: Task): string {
-    const closed = task.landings.find((landing) => landing.state === "closed" && landing.prUrl !== null);
-    return closedBaseReason(task.stack?.prUrl ?? "", this.tasks.get(task.stack?.taskId ?? "")?.title ?? null, closed?.prUrl ?? null);
+    const ownUrlIn = (state: TaskLanding["state"]) => task.landings.find((landing) => landing.state === state && landing.prUrl !== null)?.prUrl ?? null;
+    const closedUrl = task.stack?.prUrl ?? "";
+    const earlier = this.tasks.get(task.stack?.taskId ?? "");
+    const doneUrl = task.stack ? pullRequestInAnotherRepository(earlier, task.stack) : null;
+    if (earlier && doneUrl) return doneInAnotherRepositoryReason({ closedUrl, earlierTitle: earlier.title, doneUrl, ownOpenUrl: ownUrlIn("open"), ownClosedUrl: ownUrlIn("closed") });
+    return closedBaseReason(closedUrl, earlier?.title ?? null, ownUrlIn("closed"));
   }
 
   async stopForClosedBase(taskId: string): Promise<void> {
@@ -794,7 +804,7 @@ export class TaskCoordinator {
     const landings = this.requireTask(taskId).landings.map((landing): TaskLanding => {
       if (landing.prUrl !== url) return landing;
       const pullRequest: LandingPullRequest | null = landing.pullRequest ? { ...landing.pullRequest, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
-      return { ...landing, agentHead: pushedHead ?? landing.agentHead, note: stack ? `Waits for ${stack.prUrl} to merge first` : "Waiting for a person to merge", pullRequest };
+      return { ...landing, agentHead: pushedHead ?? landing.agentHead, note: stack ? `Waits for ${stack.prUrl} to merge first` : personWaitingNote(pullRequest?.setupTodos.length ?? 0), pullRequest };
     });
     this.update(taskId, { stack, landings });
     await this.host.persist();
@@ -2316,7 +2326,7 @@ export class TaskCoordinator {
         const after = before && checked.get(before);
         if (!before || !after || after === before) return landing;
         const isBodyWrittenMeanwhile = landing.pullRequest !== before.pullRequest;
-        return isBodyWrittenMeanwhile ? { ...after, pullRequest: landing.pullRequest ?? null } : after;
+        return isBodyWrittenMeanwhile ? { ...after, note: after.state === "open" ? landing.note : after.note, pullRequest: landing.pullRequest ?? null } : after;
       });
       if (landings.some((landing, index) => landing !== current.landings[index])) this.update(task.id, { landings });
       const closed = landings.find((landing) => landing.state === "closed");
@@ -2342,7 +2352,7 @@ export class TaskCoordinator {
     if (!isForced && age < PULL_REQUEST_FACTS_MAX_AGE_MS) return landing;
     try {
       const facts = await this.host.pullRequestFacts?.(landing.projectId, url);
-      return facts ? { ...landing, pullRequest: { ...facts, checkedAt: this.host.now().toISOString() } } : landing;
+      return facts ? { ...landing, note: noteForOpenSetup(landing.note, facts.setupTodos.length), pullRequest: { ...facts, checkedAt: this.host.now().toISOString() } } : landing;
     } catch (error) {
       this.host.reportError(`Reading the description and checks of ${url} failed`, error);
       return landing;
@@ -2352,7 +2362,7 @@ export class TaskCoordinator {
   applyPullRequestBody(url: string, body: string): void {
     const setupTodos = openSetupTodos(openBoxesOf(body), []);
     for (const task of this.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url))) {
-      const landings = task.landings.map((landing) => (landing.prUrl === url && landing.pullRequest ? { ...landing, pullRequest: { ...landing.pullRequest, setupTodos } } : landing));
+      const landings = task.landings.map((landing) => (landing.prUrl === url && landing.pullRequest ? { ...landing, note: noteForOpenSetup(landing.note, setupTodos.length), pullRequest: { ...landing.pullRequest, setupTodos } } : landing));
       this.update(task.id, { landings });
     }
   }

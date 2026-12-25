@@ -73,6 +73,7 @@ import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
 import { countActiveTasks, pickTasksToStart } from "./task-scheduler.ts";
 import type { DependencyContext } from "./dependency-gate.ts";
+import { personWaitingNote } from "./landing-note.ts";
 import { StackKeeper, type OpenLanding, type StackKeeperHost } from "./stack-keeper.ts";
 import { findBlockedTasks, findWaitingTasks, hoursBetween, renderSweepReport, taskOutcomesOf } from "./task-sweep.ts";
 import type { StorageFiles } from "./storage.ts";
@@ -1399,7 +1400,7 @@ export class RunOrchestrator {
     if (task?.stack) return { agentHead, prUrl, autoMerge: false, state: "open", note: `Waits for ${task.stack.prUrl} to merge first` };
     const wantsAutoMerge = settings?.landing === "pr-auto-merge" && request.isAutoMergeAllowed && request.isDraft !== true;
     if (!wantsAutoMerge) {
-      const note = request.openSetupCount ? `Waiting for a person to confirm ${request.openSetupCount} setup item(s)` : settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : "Waiting for a person to merge";
+      const note = !request.openSetupCount && settings?.landing === "pr-auto-merge" ? "High risk, or its completion criteria are not proven: waiting for a person to merge" : personWaitingNote(request.openSetupCount ?? 0);
       return { agentHead, prUrl, autoMerge: false, state: "open", note };
     }
     try {

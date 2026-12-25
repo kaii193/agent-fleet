@@ -41,6 +41,30 @@ export function closedBaseReason(prUrl: string, earlierTitle: string | null, own
   ].join("\n");
 }
 
+function repositoryLinkOf(pullRequestUrl: string): string {
+  return pullRequestUrl.replace(/\/\d+\/?$/, "").toLowerCase();
+}
+
+export function pullRequestInAnotherRepository(earlier: Task | undefined, stack: TaskStack): string | null {
+  if (!earlier || !isDoneElsewhere(earlier)) return null;
+  const reference = earlier.closure?.reference;
+  if (reference?.kind !== "pull-request") return null;
+  return repositoryLinkOf(reference.url) === repositoryLinkOf(stack.prUrl) ? null : reference.url;
+}
+
+export function doneInAnotherRepositoryReason({ closedUrl, earlierTitle, doneUrl, ownOpenUrl, ownClosedUrl }: { closedUrl: string; earlierTitle: string; doneUrl: string; ownOpenUrl: string | null; ownClosedUrl: string | null }): string {
+  const ownPullRequest = ownClosedUrl ? ` Pull request ${ownClosedUrl} của task này cũng đã đóng, nên hãy mở lại cả nó trước khi bấm Resume.` : "";
+  const withoutEarlier = ownOpenUrl
+    ? `2) Nếu pull request ${ownOpenUrl} của task này vẫn dùng được: trên GitHub, đổi nhánh đích của nó sang nhánh đích của repository này, xem lại vì nó chứa cả code của task trước, merge nó, rồi đánh dấu task này là "Đã xong ở nơi khác" bằng chính pull request đó.`
+    : "2) Nếu task này không cần code của task trước, bỏ task này và tạo lại; task mới bắt đầu từ nhánh đích.";
+  return [
+    `Pull request ${closedUrl} của task "${earlierTitle}" đã bị đóng mà không merge, trong khi task này làm tiếp trên code của pull request đó. Task trước được đánh dấu xong bằng ${doneUrl}, là pull request ở repository khác, nên phần việc đó không nằm trong nhánh đích của repository này. Task này đang dừng và không được merge. Chọn một cách:`,
+    `1) Mở lại pull request ${closedUrl} trên GitHub rồi bấm Resume ở task này.${ownPullRequest}`,
+    withoutEarlier,
+    "3) Nếu không cần task này nữa, bỏ task này và đóng pull request của nó.",
+  ].join("\n");
+}
+
 function mergedWorkKey(base: TaskStack, earlier: Task): string {
   return `${base.prUrl} ${earlier.id}`;
 }
@@ -108,8 +132,10 @@ export class StackKeeper {
     if (!stack) return { kind: "open" };
     const repoPath = this.host.repoPathOf(task.homeProjectId);
     const earlier = this.host.findTask(stack.taskId);
-    const landed = earlier && isDoneElsewhere(earlier) ? await this.commitDoneElsewhere(earlier, repoPath) : undefined;
-    if (landed !== undefined) return this.landedStanding(task, repoPath, landed, null);
+    if (earlier && isDoneElsewhere(earlier)) {
+      const standing = await this.landedStanding(task, repoPath, await this.commitDoneElsewhere(earlier, repoPath), null);
+      if (standing.kind === "landed" || !pullRequestInAnotherRepository(earlier, stack)) return standing;
+    }
     const reading = states.get(stack.prUrl) ?? this.git.pullRequestState(repoPath, stack.prUrl);
     states.set(stack.prUrl, reading);
     const state = await reading;

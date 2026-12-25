@@ -8,12 +8,13 @@ import {
   buildReleasePlan,
   COMMIT_PLACEHOLDER,
   COMMIT_STEP,
+  decideNotesBase,
   decideRelease,
   describeStep,
   findPublishProblems,
   findReleaseProblems,
+  findTakenVersionProblems,
   installerNameOf,
-  isHigherVersion,
   isVersion,
   newestVersionTag,
   nextPatchOf,
@@ -115,6 +116,11 @@ async function runStep(step, version) {
   else run(step.command.map((part) => (part === COMMIT_PLACEHOLDER ? read("git", "rev-parse", "HEAD") : part)));
 }
 
+function assertVersionIsStillFree(version) {
+  const problems = findTakenVersionProblems({ version, tagRefs: remoteRefs("refs/tags/*") });
+  if (problems.length > 0) throw new ReleaseError(`Refused:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
+}
+
 async function publish(version, notes) {
   const work = mkdtempSync(join(tmpdir(), "agent-fleet-release-"));
   const notesPath = join(work, "notes.md");
@@ -123,6 +129,7 @@ async function publish(version, notes) {
   const finished = [];
   try {
     for (const step of buildReleasePlan({ version, notesPath })) {
+      if (step.id === COMMIT_STEP) assertVersionIsStillFree(version);
       console.log(`\n> ${describeStep(step)}`);
       await runStep(step, version);
       finished.push(step.id);
@@ -244,9 +251,8 @@ async function runStage({ stage, ...manualOptions }) {
 
 function readManualBase(packageVersion) {
   const newest = newestVersionTag(remoteRefs("refs/tags/*"));
-  if (!newest || !isHigherVersion(newest.version, packageVersion)) return { currentVersion: packageVersion, readTitles: commitTitlesSinceLastVersion };
-  const readTitles = hasCommit(newest.commit) ? () => commitTitlesSince(newest.commit) : commitTitlesSinceLastVersion;
-  return { currentVersion: newest.version, readTitles };
+  const { currentVersion, sinceCommit } = decideNotesBase({ packageVersion, newest, isNewestCommitLocal: newest !== null && hasCommit(newest.commit) });
+  return { currentVersion, readTitles: sinceCommit ? () => commitTitlesSince(sinceCommit) : commitTitlesSinceLastVersion };
 }
 
 async function release() {

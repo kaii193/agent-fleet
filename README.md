@@ -232,7 +232,7 @@ node scripts/release.mjs             # chỉ in kế hoạch, không đổi gì
 node scripts/release.mjs --publish   # làm thật
 ```
 
-Mặc định tăng số cuối của phiên bản cao hơn giữa `packages/app/package.json` và tag mới nhất trên GitHub, và lấy tiêu đề các commit từ bản trước làm nội dung thay đổi. Đổi bằng `--version x.y.z` và `--notes-file <file>`. **Đọc kỹ nội dung trước khi phát hành, vì repository công khai.** Script chạy các kiểm tra, đóng gói, commit và push phiên bản, tạo bản nháp trên GitHub, so mã sha256 của file đã tải lên rồi mới công khai.
+Mặc định tăng số cuối của phiên bản cao hơn giữa `packages/app/package.json` và tag mới nhất trên GitHub, và lấy tiêu đề các commit từ bản trước làm nội dung thay đổi. Đổi bằng `--version x.y.z` và `--notes-file <file>`. **Đọc kỹ nội dung trước khi phát hành, vì repository công khai.** Script chạy các kiểm tra, đóng gói, commit và push phiên bản, tạo bản nháp trên GitHub, so mã sha256 của file đã tải lên rồi mới công khai. Ngay trước khi commit, script đọc lại các tag trên GitHub: nếu số phiên bản đã bị bản khác lấy hoặc không còn cao nhất thì dừng, không commit hay push gì.
 
 ### Kết nối Claude Desktop
 

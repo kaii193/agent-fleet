@@ -26,6 +26,7 @@ import { collectPullRequestData, type SetupTarget } from "./board-pull-requests"
 import { readNotificationChoice, saveNotificationChoice } from "./notification-choice";
 import { useAttention } from "./use-attention";
 import { TeamView } from "./components/TeamView";
+import { SkillsFailureNotice, SkillUpdatesNotice } from "./components/SkillsNotice";
 import { StatsBar } from "./components/StatsBar";
 import { ThemeSelect } from "./components/ThemeSelect";
 import { UpdateButton } from "./components/UpdateButton";
@@ -643,6 +644,7 @@ export function App() {
             </button>
           </div>
         )}
+        <SkillsFailureNotice report={state.daemonInfo?.skills} />
         {state.errorMessage && (
           <div className="error-banner" role="alert" data-testid="error-banner">
             <span>{state.errorMessage}</span>
@@ -832,6 +834,7 @@ export function App() {
                       .catch(reportError);
                   }}
                 />
+                <SkillUpdatesNotice report={state.daemonInfo?.skills} />
                 <TeamView key={`agents-${panelKey}`} onError={reportPanelError} section="agents" />
                 <StoragePanel key={panelKey} onError={reportPanelError} onCleared={reloadSnapshot} />
               </>

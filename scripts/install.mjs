@@ -1,11 +1,12 @@
 // One command to make this machine ready for Agent Fleet:
 //   node scripts/install.mjs            do it
 //   node scripts/install.mjs --dry-run  only say what it would do
-// It copies the af- skills into ~/.claude/skills, registers the agent-fleet MCP server for
+// It brings the af- skills in ~/.claude/skills up to date, registers the agent-fleet MCP server for
 // Claude Code (user scope) and for every Claude Desktop config it finds, and checks the tools
-// the daemon needs. Running it again is safe: it overwrites the skills and the agent-fleet entry only.
+// the daemon needs. Running it again is safe: a skill you changed is kept, and only the agent-fleet
+// entry of each config is overwritten.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,16 +48,24 @@ function checkTools() {
   return claude.ok;
 }
 
-function installSkills() {
+async function installSkills() {
   say("2. Installing skills");
-  const source = join(repoRoot, "skills");
-  const target = join(home, ".claude", "skills");
-  const skills = readdirSync(source, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name.startsWith("af-"));
-  if (!DRY_RUN) mkdirSync(target, { recursive: true });
+  // Loaded only now: an older Node cannot read this file, and checkTools says so in plain words.
+  const { syncSkills } = await import("../packages/daemon/src/skill-installer.ts");
+  const { skillFailuresOf } = await import("../packages/shared/src/skill-failures.ts");
+  const sourceDir = join(repoRoot, "skills");
+  const targetDir = join(home, ".claude", "skills");
+  const everySkill = readdirSync(sourceDir).filter((name) => name.startsWith("af-"));
+  const { skills, error } = await syncSkills({ sourceDir, targetDir, installMissing: everySkill, isDryRun: DRY_RUN });
+  if (error) problems.push(`The skills could not be installed in ${targetDir}: ${error}`);
   for (const skill of skills) {
-    act(`copy ${skill.name} → ${join(target, skill.name)}`);
-    if (!DRY_RUN) cpSync(join(source, skill.name), join(target, skill.name), { recursive: true, force: true });
+    const path = join(targetDir, skill.name);
+    if (skill.state === "installed") act(`install ${skill.name} → ${path}`);
+    if (skill.state === "updated") act(`update ${skill.name} → ${path}`);
+    if (skill.state === "current") say(`   ${skill.name} is up to date`);
+    if (skill.state === "edited") say(`   kept ${skill.name}: you changed it.${skill.hasNewVersion ? ` A new version is available: delete ${path} and run this again to take it.` : ""}`);
   }
+  for (const { names, reason } of skillFailuresOf(skills)) problems.push(`Skills that could not be installed in ${targetDir}: ${names.join(", ")}. ${reason}`);
 }
 
 function findMcpServer() {
@@ -129,7 +138,7 @@ function registerClaudeDesktop(mcpPath) {
 }
 
 const claudeAvailable = checkTools();
-installSkills();
+await installSkills();
 const mcpPath = findMcpServer();
 say(`   MCP server: ${mcpPath}`);
 registerClaudeCode(mcpPath, claudeAvailable);

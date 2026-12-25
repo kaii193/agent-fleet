@@ -1,45 +1,67 @@
 # Agent Fleet skills
 
-Every skill here carries the `af-` prefix. Start a new product with `af-setup`.
+Đây là bản gốc của mọi skill mà agent của Agent Fleet dùng. Tên skill nào cũng bắt đầu bằng `af-`. Muốn thiết lập một sản phẩm mới thì bắt đầu với `af-setup`.
 
-Every skill Agent Fleet's agents use, kept here as the source of truth. Copied from gofind-method on 2026-12-18 and renamed from `gf-` to `af-` on 2026-12-21.
+## Mặc định
 
-| Skill | Used by | Origin | Changed here |
-|---|---|---|---|
-| `af-setup` | Whoever sets up Agent Fleet for a product (a Claude session) | written here | New: install the skills, register the workspace and its repositories, write how the product runs, fill team.json, prove it with preflight and a smoke task; reviewer on a different model from the developers; `antiStuck` settings (ready checks, install command) |
-| `af-brainstorm` | Whoever turns a raw request into work for the fleet (a Claude session) | written here | New: problem, two to four approaches, decisions, expected output as examples, readiness check, then hand over to `af-fleet-task` |
-| `af-fleet-task` | Whoever creates tasks (a Claude session with the `agent-fleet` MCP tools) | gofind-method `src/gf-skills/4-implementation` | Yes: task types (including feature-cli), required acceptance commands, result on today's code, size limit per task, reading a task's stop report |
-| `af-write-requirement` | Supervisor | gofind-method `src/core-skills` | Yes: three kinds of check, "Today" column, real path |
-| `af-planning` | Planner | gofind-method `src/gf-skills/4-implementation` | No |
-| `af-review-adversarial-general` | Planner | gofind-method `src/core-skills` | No |
-| `af-review-diff` | Reviewer, Deep reviewer | gofind-method `src/core-skills` | Yes: a large diff is reviewed in slices |
-| `af-review-edge-case-hunter` | Deep reviewer | gofind-method `src/core-skills` | No |
-| `af-review-verification-gap` | Deep reviewer | gofind-method `src/core-skills` | No |
-| `af-frontend-patterns` | MVP dev | gofind-method `src/gf-skills/4-implementation` | No |
-| `af-build-base-component` | MVP dev | gofind-method `src/core-skills` | No |
-| `af-editorial-review-prose` | Method dev | gofind-method `src/core-skills` | No |
-| `af-brd-from-code` | BRD writer | gofind-method `src/core-skills` | No |
-| `af-brd-format` | BRD writer | gofind-method `src/core-skills` | No |
-| `af-start-coding` | Every agent in the GoFind workspace (shared skill) | gofind-method `src/core-skills` | No |
-| `af-create-pr` | Not loaded by the daemon (see below) | gofind-method `src/core-skills` | No |
-| `af-start-code-commit` | Not loaded by the daemon (see below) | gofind-method `src/core-skills` | No |
+App cài sẵn các skill này vào `~/.claude/skills` mỗi khi khởi động. Danh sách nằm ở `DEFAULT_SKILL_NAMES` trong `packages/daemon/src/skill-installer.ts`.
 
-Some skills mention other gofind-method skills as optional next steps (`gf-review-plan`, `af-create-pr`, `gf-figma-audit-base-components`, ...). Agent Fleet's workflows do not call them, so they are not copied.
+| Skill | Ai dùng | Để làm gì |
+|---|---|---|
+| `af-setup` | Người thiết lập Agent Fleet cho một sản phẩm (một phiên Claude) | Đăng ký workspace và repository, ghi lại cách sản phẩm chạy, điền `team.json`, chứng minh bằng preflight và một task thử |
+| `af-brainstorm` | Người có yêu cầu còn thô (một phiên Claude) | So sánh vài cách làm, chốt quyết định và ví dụ về kết quả mong đợi, rồi chuyển sang `af-fleet-task` |
+| `af-fleet-task` | Người giao task (một phiên Claude có MCP `agent-fleet`) | Viết yêu cầu thành task đúng chuẩn, mỗi tiêu chí có cách chứng minh |
+| `af-write-requirement` | Supervisor | Biến yêu cầu thành mục tiêu và cách kiểm "đã đạt" |
+| `af-planning` | Planner | Lập plan ngắn, có đường dẫn file thật |
+| `af-review-adversarial-general` | Planner | Đọc lại plan với con mắt hoài nghi |
+| `af-start-coding` | Developer | Quy tắc viết code khi không có ai trả lời: đúng phạm vi, ranh giới cần duyệt, lỗi, bảo mật, test |
+| `af-debugging` | Developer | Tìm nguyên nhân gốc trước khi sửa lỗi |
+| `af-review-diff` | Reviewer, Deep reviewer | Tìm lỗi thật trong thay đổi và kiểm lại từng phát hiện |
+| `af-review-edge-case-hunter` | Deep reviewer | Đi hết các nhánh và trường hợp biên |
+| `af-review-verification-gap` | Deep reviewer | Tìm hành vi đã đổi mà chưa có gì kiểm |
 
-## Pull requests: what is a skill and what is code
+## Tuỳ chọn
 
-- **Opening a PR** is done by the daemon, not by a skill: `packages/daemon/src/task-landing.ts` runs `gh pr create` with a title and body it builds itself. `af-create-pr` and `af-start-code-commit` (branch names, Conventional Commits, PR body, CI rules per repository) are copied here so the rules live next to the code, but the daemon does not read them. To make landing follow them, port their rules into `task-landing.ts` or have the landing step load them.
-- **Reviewing a PR** (the PR Reviewer Worker) runs the `reviewer` agent with `af-review-diff`, but most of its rules are a prompt in `packages/daemon/src/pr-reviewer.ts`, including what counts as blocking ("Block only on real defects … Style and taste are never blocking"). A change to how PRs are judged goes there, not only into the skill.
+Các skill này có trong bộ cài nhưng app không tự cài. `node scripts/install.mjs` cài chúng; skill nào đã có trong `~/.claude/skills` thì app cũng giữ cho nó luôn mới.
 
-## Rules the task-writing skills enforce
+| Skill | Để làm gì |
+|---|---|
+| `af-brd-format` | Trình bày lại một tài liệu yêu cầu nghiệp vụ có sẵn |
+| `af-brd-from-code` | Đọc code rồi viết hoặc cập nhật tài liệu yêu cầu nghiệp vụ |
+| `af-frontend-patterns` | Quy ước viết giao diện theo component |
+| `af-build-base-component` | Làm component gốc cho một design system |
+| `af-create-pr` | Tạo pull request theo quy tắc CI của repository. Daemon không đọc skill này (xem bên dưới) |
+| `af-start-code-commit` | Quy tắc nhánh, commit và pull request. Daemon không đọc skill này (xem bên dưới) |
+| `af-editorial-review-prose` | Soát câu chữ của một văn bản |
 
-- Every task names a type; the type sets the required "Done when" lines and the kind of proof.
-- Every task has completion criteria, and every criterion has proof: a screenshot, a request and response, a script's output or a command. A verifier agent with no context of the developer's run reproduces each criterion; an acceptance command for it to run is required only when the result comes from a model or a real service.
-- Each proof of new behaviour fails on today's code for the right reason; each must-not-break proof passes on today's code.
-- No goal asks for a state the developer cannot reach from its worktree (another branch, production, a service that is not running), and no goal is checked by reading a diff.
+## Nguồn tham khảo
 
-## Installing
+- `af-debugging`: ý tưởng (tìm nguyên nhân gốc trước khi sửa, mỗi lần một giả thuyết, xem lại thiết kế sau nhiều lần sửa hỏng) tham khảo từ skill `systematic-debugging` của [obra/superpowers](https://github.com/obra/superpowers) (giấy phép MIT). Nội dung được viết lại bằng lời riêng.
 
-Copy every `af-*` folder into `~/.claude/skills` (`robocopy skills "$env:USERPROFILE\.claude\skills" /E /XF README.md`). Agents are Claude Code processes and load skills from there; `AGENT_FLEET_SKILLS_DIR` only changes where the daemon checks that they exist. `team.json` must name the `af-` skills.
+## App cập nhật skill thế nào
 
-gofind-method still has its own copies, used by other GoFind skills (`gf-issue-to-pr`, `gf-write-issues`, ...). Change a skill here first, then update gofind-method from it.
+Mỗi lần khởi động, daemon so từng skill trong bộ cài với bản trong `~/.claude/skills`. `scripts/install.mjs` dùng đúng quy tắc này.
+
+| Bản trong `~/.claude/skills` | Việc app làm |
+|---|---|
+| Chưa có | Cài, nếu là skill mặc định (`install.mjs` cài cả skill tuỳ chọn) |
+| Do app cài và chưa ai sửa | Thay bằng bản mới |
+| Bạn đã sửa | Giữ nguyên; app báo khi có bản mới. Muốn lấy bản mới thì xoá thư mục của skill đó rồi mở lại Agent Fleet |
+| Là liên kết tới thư mục khác | Giữ nguyên, như skill đã sửa |
+| Không phải skill của Agent Fleet | Không đụng tới |
+
+App nhận ra skill của mình nhờ file `.agent-fleet.json` trong thư mục skill, ghi mã băm của nội dung đã cài. Bản do `install.mjs` đời trước chép chưa có file này thì được so với mã băm của bản phát hành đó (`EARLIER_RELEASE_HASHES`). Không ghi được vào thư mục thì daemon vẫn chạy và app hiện lý do.
+
+Daemon có `AGENT_FLEET_DATA_DIR` riêng mà không đặt `AGENT_FLEET_SKILLS_DIR` thì không cài gì, để các script kiểm thử không ghi vào thư mục skill thật.
+
+## Pull request: phần nào là skill, phần nào là code
+
+- **Mở pull request** là việc của daemon, không phải của skill: `packages/daemon/src/task-landing.ts` chạy `gh pr create` với tiêu đề và nội dung nó tự dựng. Muốn việc này theo quy tắc trong `af-create-pr` và `af-start-code-commit` thì đưa quy tắc đó vào `task-landing.ts`.
+- **Review pull request** (PR Reviewer Worker) chạy agent `reviewer` với `af-review-diff`, nhưng phần lớn quy tắc nằm trong prompt ở `packages/daemon/src/pr-reviewer.ts`, kể cả điều gì được phép chặn. Muốn đổi cách chấm pull request thì sửa ở đó, không chỉ trong skill.
+
+## Quy tắc mà các skill viết task giữ
+
+- Task nào cũng có loại; loại quyết định những dòng "Done when" bắt buộc và kiểu bằng chứng.
+- Tiêu chí nào cũng có bằng chứng: ảnh chụp, request và response, output của script hoặc một lệnh. Một agent kiểm chứng không biết gì về lượt chạy của developer tái hiện lại từng tiêu chí. Chỉ bắt buộc có lệnh nghiệm thu khi kết quả đến từ model hoặc một service thật.
+- Bằng chứng của hành vi mới phải trượt trên code hôm nay vì đúng lý do; bằng chứng "không được hỏng" phải đạt trên code hôm nay.
+- Không goal nào đòi một trạng thái mà developer không tới được từ worktree của mình (nhánh khác, production, service không chạy), và không goal nào được kiểm bằng cách đọc diff.

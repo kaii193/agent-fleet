@@ -174,11 +174,15 @@ export interface TaskHost {
   maxReviewRounds(projectId: string): number;
   checkEvidenceOf(runId: string): Promise<CheckEvidence[]>;
   landsByPullRequest(projectId: string): boolean;
+  // A repository nobody has configured yet: its finished work may stay on a local branch.
+  acceptsLocalLanding(projectId: string): boolean;
   landRun(runId: string, request: LandingRequest): Promise<LandingOutcome>;
   pullRequestState(projectId: string, prUrl: string): Promise<PullRequestState>;
   pullRequestHead(projectId: string, prUrl: string): Promise<string | null>;
   pullRequestFacts?(projectId: string, prUrl: string): Promise<PullRequestFacts | null>;
   devAgentFor(projectId: string): AgentProfile | undefined;
+  // The developer bound to the repository, else one bound to none.
+  developerFor(projectId: string): AgentProfile | undefined;
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
   startTaskRun(spec: TaskRunSpec): Promise<Run>;
@@ -1196,9 +1200,9 @@ export class TaskCoordinator {
     const draft = this.validateDraft(input, null);
     const settings = this.host.antiStuckOf(input.homeProjectId);
     const criteria = criteriaOf(draft.description);
-    const developer = this.host.devAgentFor(input.homeProjectId);
+    const developer = this.host.developerFor(input.homeProjectId);
     const pseudo = { ...draft, criteria: [], acceptance: draft.acceptance ?? [], fixesPullRequest: null } as unknown as Task;
-    const gaps = handoverGaps(pseudo, { landsByPullRequest: this.host.landsByPullRequest(input.homeProjectId), rescuerActs: this.host.rescuerActsOn(input.homeProjectId), developerCommands: developer?.commandAllowlist ?? null });
+    const gaps = handoverGaps(pseudo, { landsByPullRequest: this.host.landsByPullRequest(input.homeProjectId), acceptsLocalLanding: this.host.acceptsLocalLanding(input.homeProjectId), rescuerActs: this.host.rescuerActsOn(input.homeProjectId), developerCommands: developer?.commandAllowlist ?? null });
     const environment = await this.host.checkEnvironment(input.homeProjectId);
     if (!environment.ok) gaps.push(`${this.host.requireProject(input.homeProjectId).name} is not ready: ${environment.detail}`);
     const allowed = developer?.commandAllowlist ?? [];
@@ -2986,6 +2990,7 @@ export class TaskCoordinator {
     if (!settings.handoverGate || !this.isEnforcing(task)) return;
     const missing = handoverGaps(task, {
       landsByPullRequest: this.host.landsByPullRequest(task.homeProjectId),
+      acceptsLocalLanding: this.host.acceptsLocalLanding(task.homeProjectId),
       rescuerActs: this.host.rescuerActsOn(task.homeProjectId),
       developerCommands: this.developerOf(task)?.commandAllowlist ?? null,
       uncovered: verdict?.uncovered ?? null,
@@ -2997,7 +3002,7 @@ export class TaskCoordinator {
 
   private developerOf(task: Task): AgentProfile | undefined {
     const devStep = task.steps.find((step) => step.role === "dev");
-    return this.host.devAgentFor(task.homeProjectId) ?? (devStep ? this.host.requireAgent(devStep.agentId) : undefined);
+    return this.host.devAgentFor(task.homeProjectId) ?? (devStep ? this.host.requireAgent(devStep.agentId) : this.host.developerFor(task.homeProjectId));
   }
 
   // A dead service is found before any agent runs, while the person who handed the task over is

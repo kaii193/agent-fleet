@@ -25,6 +25,7 @@ import type {
   IssueSource,
   RepositorySettings,
   SetupConfirmation,
+  SkillsReport,
   SkillSummary,
   TaskDraftParams,
   TaskRisk,
@@ -126,6 +127,7 @@ export interface OrchestratorDependencies {
   landingGit: LandingGit;
   contextFiles: RunContextFiles;
   skills: SkillCatalog;
+  skillsReport?: SkillsReport | null;
   tasksRoot: string;
   agent: AgentSettings;
   maxConcurrentRuns: number;
@@ -431,7 +433,7 @@ export class RunOrchestrator {
     return {
       listTasks: () => this.taskCoordinator.listTasks(),
       documentsOf: (taskId) => this.taskCoordinator.getDocuments(taskId),
-      developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
+      developerCommandsOf: (projectId) => this.team.developerFor(projectId)?.commandAllowlist ?? [],
       taskGuideOf: (projectId) => readTaskGuide(this.requireProject(projectId).repoPath),
       developerLogOf: (taskId) => this.developerLogOf(taskId),
       rewriteGoal: (taskId, condition) => this.taskCoordinator.rewriteStoppedGoal(taskId, condition),
@@ -578,7 +580,7 @@ export class RunOrchestrator {
       waitsForPullRequest: (url) => this.pullRequestToMergeBefore(url),
       createFixTask: (spec) => this.createPullRequestFixTask(spec),
       writeFixTask: async (context) => (this.deps.writeFixTask ? this.deps.writeFixTask(context) : null),
-      developerCommandsOf: (projectId) => this.team.devAgentFor(projectId)?.commandAllowlist ?? [],
+      developerCommandsOf: (projectId) => this.team.developerFor(projectId)?.commandAllowlist ?? [],
       maxParallelReviews: () => this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1,
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
@@ -1160,7 +1162,7 @@ export class RunOrchestrator {
   private describeDevelopersFor(projectId: string): string {
     return this.workspaceProjectsOf(projectId)
       .map((project) => {
-        const developer = this.team.devAgentFor(project.id) ?? this.team.listAgents().find((agent) => agent.role === "dev" && agent.projectIds.length === 0);
+        const developer = this.team.developerFor(project.id);
         if (!developer) return `- ${project.name}: no developer agent`;
         const commands = developer.commandAllowlist.length > 0 ? developer.commandAllowlist.join(", ") : "none (can only read and edit files)";
         return `- ${project.name}: ${developer.name}; allowed commands: ${commands}`;
@@ -1515,6 +1517,7 @@ export class RunOrchestrator {
       maxReviewRounds: (projectId) => this.repositorySettings.get(projectId)?.reviewRounds ?? DEFAULT_REVIEW_ROUNDS,
       checkEvidenceOf: (runId) => this.checkEvidenceOf(runId),
       landsByPullRequest: (projectId) => this.landsByPullRequest(projectId),
+      acceptsLocalLanding: (projectId) => !this.repositorySettings.has(projectId),
       rescuerActsOn: (projectId) => this.rescuerActsOn(projectId),
       requiresIssue: (projectId) => this.requiresIssue(projectId),
       probeOnTarget: (projectId, targetBranch, acceptance, extraCommands) => this.probeOnTarget(projectId, targetBranch, acceptance, extraCommands),
@@ -1539,6 +1542,7 @@ export class RunOrchestrator {
         return (await this.deps.landingGit.pullRequestFacts?.(this.requireProject(projectId).repoPath, prUrl)) ?? null;
       },
       devAgentFor: (projectId) => this.team.devAgentFor(projectId),
+      developerFor: (projectId) => this.team.developerFor(projectId),
       sharedSkillsOf: (projectId) => findWorkspaceOfProject(this.workspaces, projectId)?.sharedSkills ?? [],
       workspaceProjectsOf: (projectId) => this.workspaceProjectsOf(projectId),
       startTaskRun: (spec) => this.startTaskRun(spec),
@@ -1777,6 +1781,7 @@ export class RunOrchestrator {
       stuckMinutes: sweep.stuckMinutes,
       agent: { model: agent.model, allowedTools: [...agent.allowedTools], maxTurns: agent.maxTurns, maxBudgetUsd: agent.maxBudgetUsd },
       workers: this.listWorkers(),
+      ...(this.deps.skillsReport ? { skills: this.deps.skillsReport } : {}),
     };
   }
 

@@ -27,7 +27,7 @@ That section is also what decides acceptance criteria. `af-fleet-task` gets it f
 
 1. Prerequisites on the machine: Node 24 or later, pnpm, git, the GitHub CLI signed in (`gh auth status`), Claude Code signed in (`claude --version`). Ask the user to fix anything missing.
 2. The agent-fleet repository cloned, on `master`, up to date.
-3. Skills and MCP: from the agent-fleet repository run `node scripts/install.mjs`. It copies every `af-*` folder from `skills/` into `~/.claude/skills/` (agents are Claude Code processes and load skills from there; `AGENT_FLEET_SKILLS_DIR` only changes where the daemon checks that they exist), registers the `agent-fleet` MCP server for Claude Code and every Claude Desktop config it finds, and lists anything missing. Run it again whenever the skills change.
+3. Skills and MCP: the installed app puts the default skills in `~/.claude/skills/` by itself (agents are Claude Code processes and load skills from there). From the agent-fleet repository run `node scripts/install.mjs` once: it adds the optional skills, keeps every skill the user has edited, registers the `agent-fleet` MCP server for Claude Code and every Claude Desktop config it finds, and lists anything missing. Run it again whenever the skills change.
 4. Run the fleet from source so it always has the latest code: `scripts\start-fleet.cmd`. To start it at login, run `scripts\register-autostart.ps1` once. The fleet works only while the daemon runs: a sleeping or closed machine stops every task.
 
 ## 2. Register the workspace and its repositories
@@ -74,7 +74,7 @@ Write down what you could not find and ask the user. Do not guess a port, a comm
 ### Services
 | Service | Repository | Install | Start | Port variable (default) | Ready when |
 |---|---|---|---|---|---|
-| core API | mvp | `pnpm install` | `pnpm nx serve go-find-api` | `PORT` (3000) | `GET /health` returns 200 |
+| core API | shop-api | `pnpm install` | `pnpm start` | `PORT` (3000) | `GET /health` returns 200 |
 
 ### Wiring between services
 - core API → assistant: `ASSISTANT_INTERNAL_URL=http://localhost:<assistant port>`

@@ -330,6 +330,15 @@ body.is-resizing {
   flex-shrink: 0;
 }
 
+.skills-notice {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-height: 25vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .body {
   flex: 1;
   min-height: 0;

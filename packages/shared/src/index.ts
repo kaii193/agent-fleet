@@ -86,6 +86,9 @@ export type {
   DaemonRequest,
   DaemonResponse,
   RunMergeResult,
+  SkillsReport,
+  SkillState,
+  SkillStatus,
   SkillSummary,
   TaskDraftParams,
   TaskDocument,
@@ -101,3 +104,4 @@ export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDone
 export { mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
 export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
+export { skillFailuresOf, type SkillFailure } from "./skill-failures.ts";

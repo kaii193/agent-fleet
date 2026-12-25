@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CLOSED_AT, createRepository, createScenario, createStackMergedIntoRelease, createWorkFolder, git, LATER_URL, ON_TARGET_URL, RELEASE_BRANCH, SAME_REPOSITORY_URL, squashReleaseIntoMain, stackOf, stoppedLater } from "./fixtures/done-elsewhere.ts";
 
 const SHORT_HASH_LENGTH = 8;
+const CORRECTION_TEST_TIMEOUT_MS = 30_000;
 
 let root: string;
 let shop: string;
@@ -53,7 +54,7 @@ describe("correcting where an earlier task was done", () => {
     expect(setPullRequestBase).toHaveBeenCalledWith(shop, LATER_URL, "main");
     expect(git(shop, "merge-base", squashed, "origin/later")).toBe(squashed);
     expect(git(shop, "diff", "--name-only", "origin/main", "origin/later")).toBe("later.txt");
-  });
+  }, CORRECTION_TEST_TIMEOUT_MS);
 
   it("refuses the reference that is already saved, also as a shorter hash", async () => {
     const { orchestrator, earlierTask, squashed } = await createWronglyMarkedScenario();

@@ -218,14 +218,25 @@ App chạy từ source chỉ báo có bản mới; cập nhật bằng `git pull
 
 ### Phát hành bản mới
 
-Ở nhánh `master` mới nhất, không có thay đổi chưa commit:
+**Tự động.** Merge vào `master` có đổi file trong `packages/`, `scripts/agent-tools/` hoặc `pnpm-lock.yaml` thì workflow **Release** trên GitHub chạy typecheck, lint, test, đóng gói rồi phát hành. Chỉ đổi tài liệu thì không phát hành.
+
+- **Phiên bản:** bản mới nhất cộng một ở số cuối. Muốn nhảy số lớn hơn (ví dụ `0.2.0`) thì sửa `version` trong `packages/app/package.json` ở pull request. Workflow không commit gì vào `master`, nên số trong file này có thể thấp hơn bản đã phát hành.
+- **Nội dung thay đổi** là tiêu đề các commit từ bản trước. Repository công khai nên ai cũng đọc được; viết tiêu đề cẩn thận.
+- **Chạy bằng tay:** tab **Actions** → **Release** → **Run workflow** trên `master`. Không có commit mới từ bản trước thì workflow kết thúc xanh và không phát hành.
+- **Workflow đỏ:** người dùng không thấy bản mới, trừ khi log ghi rõ bản đó đã công khai. Đọc log, rồi chạy lại hoặc phát hành bằng tay như bên dưới. Nếu một thay đổi về file workflow được merge đúng lúc đang phát hành, GitHub có thể từ chối tạo bản phát hành; bấm **Run workflow** để chạy lại trên `master` mới nhất.
+- **Dừng phát hành tự động:** tắt workflow **Release** trong tab Actions.
+- **Rút một bản lỗi:** chuyển bản đó về nháp trên trang Releases và **giữ nguyên tag** để số đó không bị dùng lại, rồi merge bản sửa.
+
+Hai file workflow `check.yml` và `release.yml` nằm trong `.github/workflows/`. Workflow **Check** chạy typecheck, lint và test cho mỗi pull request vào `master`.
+
+**Bằng tay.** Ở nhánh `master` mới nhất, không có thay đổi chưa commit:
 
 ```
 node scripts/release.mjs             # chỉ in kế hoạch, không đổi gì
 node scripts/release.mjs --publish   # làm thật
 ```
 
-Mặc định tăng số cuối của phiên bản và lấy tiêu đề các commit từ bản trước làm nội dung thay đổi. Đổi bằng `--version x.y.z` và `--notes-file <file>`. **Đọc kỹ nội dung trước khi phát hành, vì repository công khai.** Script chạy các kiểm tra, đóng gói, commit và push phiên bản, tạo bản nháp trên GitHub, so mã sha256 của file đã tải lên rồi mới công khai.
+Mặc định tăng số cuối của phiên bản cao hơn giữa `packages/app/package.json` và tag mới nhất trên GitHub, và lấy tiêu đề các commit từ bản trước làm nội dung thay đổi. Đổi bằng `--version x.y.z` và `--notes-file <file>`. **Đọc kỹ nội dung trước khi phát hành, vì repository công khai.** Script chạy các kiểm tra, đóng gói, commit và push phiên bản, tạo bản nháp trên GitHub, so mã sha256 của file đã tải lên rồi mới công khai. Ngay trước khi commit, script đọc lại các tag trên GitHub: nếu số phiên bản đã bị bản khác lấy hoặc không còn cao nhất thì dừng, không commit hay push gì.
 
 ### Kết nối Claude Desktop
 
@@ -403,4 +414,4 @@ pnpm test        # vitest
 pnpm e2e         # build app + chạy e2e giao diện với agent thật
 ```
 
-Các bài kiểm từ đầu đến cuối nằm trong `scripts/e2e/`, ví dụ `landing-check.mjs`, `sweep-check.ts`, `issue-link-rule-check.mjs`. Nhật ký từng thay đổi kèm bằng chứng kiểm nằm trong `docs/worklogs/`.
+Các bài kiểm từ đầu đến cuối nằm trong `scripts/e2e/`, ví dụ `landing-check.mjs`, `sweep-check.ts`, `issue-link-rule-check.mjs`. Đổi `scripts/release.mjs` hoặc workflow phát hành thì chạy `node scripts/e2e/release-workflow-check.mjs`: nó chạy các lệnh phát hành trong một bản sao tạm, không gọi GitHub. Nhật ký từng thay đổi kèm bằng chứng kiểm nằm trong `docs/worklogs/`.

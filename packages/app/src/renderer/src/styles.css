@@ -1497,6 +1497,11 @@ button.task-group-head {
   grid-column: 1 / -1;
 }
 
+.task-run-resumed {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
 .document {
   max-height: 420px;
   overflow: auto;

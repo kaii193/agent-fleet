@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UpdateStatus } from "../../ipc-contract";
+import { LiveUpdates } from "./live-updates";
 
 export interface UpdateState {
   status: UpdateStatus | null;
@@ -25,8 +26,15 @@ export function useUpdate(showNotice: (message: string) => void, reportError: (e
   const closeDialog = useCallback(() => setIsDialogOpen(false), []);
 
   useEffect(() => {
-    const unsubscribe = window.agentFleet.onUpdateStatus(setStatus);
-    window.agentFleet.getUpdateStatus().then(setStatus).catch(reportError);
+    const liveUpdates = new LiveUpdates<UpdateStatus>();
+    const unsubscribe = window.agentFleet.onUpdateStatus((newer) => {
+      liveUpdates.record(newer);
+      setStatus(newer);
+    });
+    liveUpdates
+      .waitFor(() => window.agentFleet.getUpdateStatus())
+      .then(({ answer, updatesSinceRequest }) => setStatus(updatesSinceRequest.at(-1) ?? answer))
+      .catch(reportError);
     return unsubscribe;
   }, [reportError]);
 

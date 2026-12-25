@@ -65,6 +65,12 @@ const runSchema = z.object({
   spawnedAt: z.string().nullable().optional(),
   modelUsed: z.string().nullable().optional(),
   sleptMs: z.number().optional(),
+  resumedAt: z.array(z.string()).default([]),
+  isResumePending: z.boolean().default(false),
+  lastSeenAt: z.string().nullable().default(null),
+  stopRequestedAt: z.string().nullable().default(null),
+  replacesRunId: z.string().nullable().default(null),
+  restoreCommit: z.string().nullable().default(null),
 });
 
 const reviewVerdictSchema = z.enum(["blocking", "clear"]);
@@ -261,6 +267,7 @@ const taskSchema = z.object({
   isCodeUnreviewed: z.boolean().optional(),
   preChecked: z.object({ commitTitle: z.string().nullable(), proofs: z.array(z.string().nullable()), checkedAt: z.string() }).nullable().optional(),
   isChecking: z.boolean().default(false),
+  interruption: z.object({ at: z.string(), runIds: z.array(z.string()) }).nullable().default(null),
   isStoppedByPerson: z.boolean().default(false),
   acceptance: z.array(z.string()).default([]),
   verification: z.object({ passed: z.boolean(), path: z.string(), at: z.string(), failures: z.array(z.string()), repeats: z.number(), fingerprints: z.array(z.string()).optional(), passing: z.array(z.string()).optional() }).nullable().default(null),

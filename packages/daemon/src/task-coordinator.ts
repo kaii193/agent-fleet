@@ -27,6 +27,7 @@ import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
 import { BLOCKING_RULES } from "./review-rules.ts";
 import { NEEDED_PATTERN, SUMMARY_PATTERN } from "./stop-cause.ts";
+import { activeMsOf, resumeBlocker } from "./run-continuation.ts";
 
 // A task's work is proven when the verifier, an agent that knows nothing of the developer's run,
 // reproduced every completion criterion itself and showed it met with its own evidence (a
@@ -182,6 +183,12 @@ export interface TaskHost {
   sharedSkillsOf(projectId: string): string[];
   workspaceProjectsOf(projectId: string): Project[];
   startTaskRun(spec: TaskRunSpec): Promise<Run>;
+  areAgentsStopped(runIds: readonly string[]): boolean;
+  isWorktreePresent(runId: string): boolean;
+  queueResume(runId: string): void;
+  queueReplacement(runId: string, reason: string, lastSnapshot: string | null): Run;
+  cancelQueuedRun(runId: string, reason: string): void;
+  startQueuedRuns(): void;
   requireRun(runId: string): Run;
   gatherTaskRun(runId: string): Promise<void>;
   removeRunWorktree(runId: string): Promise<void>;
@@ -368,6 +375,7 @@ const FRESH_PROGRESS = {
   archivedAt: null,
   stack: null,
   dependencyWait: null,
+  interruption: null,
 } satisfies Partial<Task>;
 // What a task carries across every retry, diagnosis, rescue and start: none of these layers may
 // reset it (docs/design/phase-3-finish-or-stop.md, 5.1).
@@ -402,7 +410,13 @@ const SETTLED_PROGRESS = {
   checkRunId: null,
   isChecking: false,
   isStoppedByPerson: false,
+  interruption: null,
 } satisfies Partial<Task>;
+const WAITING_TO_CONTINUE_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "on-hold"]);
+const STAGE_OF_RUN: Partial<Record<RunRole, Task["stage"]>> = { plan: "planning", dev: "developing", diagnose: "developing", review: "reviewing" };
+const AGENT_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "developing", "reviewing"]);
+const STOPPED_BEFORE_RESTART = "A person stopped the task just before Agent Fleet restarted";
+const NOT_CONTINUED = "Not started: the task did not go on with the agents that were cut off when Agent Fleet stopped";
 const EDITABLE_STAGES: ReadonlySet<Task["stage"]> = new Set(["on-hold", "backlog", "needs-input", "failed"]);
 const VERDICT_PATTERN = /^\s*\**Verdict:\s*(blocking|clear)\**\s*$/im;
 const VERDICTS: Record<string, ReviewVerdict> = { blocking: "blocking", clear: "clear" };
@@ -557,6 +571,11 @@ export function readReviewVerdict(review: string): ReviewVerdict | null {
   return VERDICTS[word] ?? null;
 }
 
+function wasRoundCutOff({ interruption, recovery, fixRunIds }: Task): boolean {
+  if (!interruption) return false;
+  return recovery ? recovery.runId === null : fixRunIds.length > 0;
+}
+
 export class TaskCoordinator {
   private readonly host: TaskHost;
   private readonly tasksRoot: string;
@@ -580,10 +599,24 @@ export class TaskCoordinator {
     return [...this.tasks.values()];
   }
 
-  markInterruptedTasks(): void {
+  markInterruptedTasks(leftRunningRunIds: readonly string[]): void {
+    this.requeueInterruptedTasks(leftRunningRunIds.filter((runId) => this.host.requireRun(runId).status === "interrupted"));
+    for (const runId of leftRunningRunIds) this.countUnlessContinued(this.host.requireRun(runId));
+  }
+
+  private countUnlessContinued(run: Run): void {
+    const task = this.tasks.get(run.taskId ?? "");
+    if (task && !task.interruption?.runIds.includes(run.id)) this.addSpending(task.id, run);
+  }
+
+  private requeueInterruptedTasks(cutOffRunIds: readonly string[]): void {
     for (const task of this.tasks.values()) {
       if (task.stage === "needs-input") {
         this.park(task.id, task.readinessNote ?? "The task needed more information");
+        continue;
+      }
+      if (task.stage === "checking" && task.checkRunId && this.host.requireRun(task.checkRunId).status === "stopped") {
+        this.park(task.id, STOPPED_BEFORE_RESTART);
         continue;
       }
       if (task.stage === "checking" && !(task.checkRunId && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status))) {
@@ -598,11 +631,91 @@ export class TaskCoordinator {
       const recoveryRunId = task.recovery?.runId ?? "";
       const isRecoveryWaiting = recoveryRunId.length > 0 && ["queued", "running"].includes(this.host.requireRun(recoveryRunId).status);
       if (task.recovery && !isRecoveryWaiting && !isWaitingOnAgent) this.update(task.id, { recovery: null });
-      const hasActiveRun = [...task.planRunIds, ...task.devRunIds, task.reviewRunId ?? "", recoveryRunId]
-        .filter((runId) => runId.length > 0)
-        .some((runId) => ["queued", "running"].includes(this.host.requireRun(runId).status));
-      if (isWaitingOnAgent && !hasActiveRun) this.requeueAtCurrentStep(task.id);
+      if (!isWaitingOnAgent) continue;
+      const currentRuns = this.currentRunsOf(task);
+      const waitsForItsRuns = task.recovery !== null || task.stepIndex < task.steps.length;
+      if (waitsForItsRuns && currentRuns.some((run) => run.status === "stopped")) {
+        this.cancelQueuedRunsOf(task, STOPPED_BEFORE_RESTART);
+        this.stopByPerson(task.id, STOPPED_BEFORE_RESTART);
+        continue;
+      }
+      const runIds = currentRuns.filter((run) => cutOffRunIds.includes(run.id)).map((run) => run.id);
+      const hasActiveRun = currentRuns.some((run) => run.status === "queued" || run.status === "running");
+      if (hasActiveRun && runIds.length === 0) continue;
+      this.requeueAtCurrentStep(task.id);
+      this.update(task.id, { interruption: { at: this.host.now().toISOString(), runIds } });
     }
+  }
+
+  private cancelQueuedRunsOf(task: Task, reason: string): void {
+    const runIds = [...task.planRunIds, ...task.devRunIds, ...task.fixRunIds, task.reviewRunId, task.codeReviewRunId, task.recovery?.runId];
+    for (const runId of new Set(runIds)) {
+      if (!runId || this.host.requireRun(runId).status !== "queued") continue;
+      this.host.cancelQueuedRun(runId, reason);
+      this.addSpending(task.id, this.host.requireRun(runId));
+    }
+  }
+
+  private settleInterruption(task: Task, runIds: readonly string[]): void {
+    this.cancelQueuedRunsOf(task, NOT_CONTINUED);
+    for (const runId of runIds) this.addSpending(task.id, this.host.requireRun(runId));
+  }
+
+  private currentRunsOf(task: Task): Run[] {
+    const runsOf = (runIds: readonly (string | null | undefined)[]) => runIds.flatMap((runId) => (runId ? [this.host.requireRun(runId)] : []));
+    if (task.recovery?.runId) return runsOf([task.recovery.runId]);
+    if (task.stage === "planning") return runsOf([task.planRunIds.at(-1)]);
+    if (task.stage === "developing") return runsOf(task.fixRunIds.length > 0 ? task.fixRunIds : task.devRunIds);
+    return runsOf([task.reviewRunId, task.codeReviewRunId])
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+      .slice(-1);
+  }
+
+  private async continueInterruptedRuns(taskId: string, runIds: readonly string[]): Promise<void> {
+    if (!this.host.areAgentsStopped(runIds)) return;
+    for (const runId of runIds) {
+      const blocker = resumeBlocker(this.host.requireRun(runId), this.host.isWorktreePresent(runId));
+      if (blocker) this.replaceRun(taskId, runId, blocker);
+      else this.host.queueResume(runId);
+    }
+    const [role] = runIds.map((runId) => this.host.requireRun(runId).role);
+    this.update(taskId, { stage: (role && STAGE_OF_RUN[role]) ?? "developing", interruption: null });
+    await this.host.persist();
+    this.host.startQueuedRuns();
+  }
+
+  replaceFailedResume(runId: string, reason: string): boolean {
+    const taskId = this.host.requireRun(runId).taskId ?? "";
+    const task = this.tasks.get(taskId);
+    if (!task || !AGENT_STAGES.has(task.stage) || !this.currentRunsOf(task).some((run) => run.id === runId)) return false;
+    this.replaceRun(taskId, runId, reason);
+    return true;
+  }
+
+  private replaceRun(taskId: string, runId: string, reason: string): void {
+    const old = this.host.requireRun(runId);
+    const repository = this.host.requireProject(old.projectId).name;
+    const { ledger, pendingSnapshots } = this.requireTask(taskId);
+    const lastSnapshot = pendingSnapshots[repository] ?? ledger.findLast((round) => round.snapshots[repository])?.snapshots[repository] ?? null;
+    const replacement = this.host.queueReplacement(runId, reason, lastSnapshot);
+    this.addSpending(taskId, old);
+    const task = this.requireTask(taskId);
+    const swap = (candidate: string) => (candidate === runId ? replacement.id : candidate);
+    const swapOptional = (candidate: string | null | undefined) => (candidate ? swap(candidate) : null);
+    this.update(taskId, {
+      spent: { ...task.spent, runs: task.spent.runs + 1 },
+      planRunIds: task.planRunIds.map(swap),
+      devRunIds: task.devRunIds.map(swap),
+      fixRunIds: task.fixRunIds.map(swap),
+      reviewRunId: swapOptional(task.reviewRunId),
+      codeReviewRunId: swapOptional(task.codeReviewRunId),
+      recovery: task.recovery ? { ...task.recovery, runId: swapOptional(task.recovery.runId) } : null,
+    });
+  }
+
+  private takeBackInterruptedRound(taskId: string): void {
+    const { spent } = this.requireTask(taskId);
+    this.update(taskId, { spent: { ...spent, rounds: Math.max(0, spent.rounds - 1) } });
   }
 
   async createTask(input: NewTask): Promise<Task> {
@@ -680,8 +793,9 @@ export class TaskCoordinator {
     const children = this.listTasks().filter((candidate) => candidate.parentId === taskId).map((child) => child.id);
     const dependsOn = validated.integrationBranch ? [...new Set([...validated.dependsOn, ...children])] : validated.dependsOn;
     const isWaitingForInput = task.stage === "needs-input";
+    if (wasRoundCutOff(task)) this.takeBackInterruptedRound(taskId);
     const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
-    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, ...NO_RESCUE_GIVE_UP, ...(isWaitingForInput ? { readinessNote: null } : {}) });
+    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, interruption: null, ...NO_RESCUE_GIVE_UP, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
     // The author fixed a task stopped at intake: it goes through intake again on its own.
@@ -736,7 +850,7 @@ export class TaskCoordinator {
         await this.check(task.id);
         continue;
       }
-      if (task.steps.length > 0) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
+      if (task.steps.length > 0 && !task.interruption?.runIds.length) this.update(task.id, { diagnosisCount: 0, recovery: null, failureKind: null });
       if (task.stage === "failed" && task.steps.length > 0) this.update(task.id, { stage: "backlog", isHeld: false, isChecked: true, failureReason: null, failureSummary: null, isRetryable: false, needsPerson: null, isStoppedByPerson: false });
       else if (task.isChecked) this.update(task.id, { stage: "backlog", isHeld: false });
       else if (this.isCheckRunning(task)) this.update(task.id, { stage: "checking", isHeld: false });
@@ -2583,7 +2697,7 @@ export class TaskCoordinator {
     if (this.spentRuns.has(run.id)) return;
     this.spentRuns.add(run.id);
     const spent = this.requireTask(taskId).spent;
-    const activeMs = run.startedAt && run.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt) - (run.sleptMs ?? 0)) : 0;
+    const activeMs = run.finishedAt ? activeMsOf(run, new Date(run.finishedAt)) : 0;
     this.update(taskId, { spent: { ...spent, costUsd: spent.costUsd + (run.totalCostUsd ?? 0), activeMs: spent.activeMs + activeMs } });
   }
 
@@ -3203,6 +3317,13 @@ export class TaskCoordinator {
 
   private async resumeCurrentStep(taskId: string): Promise<void> {
     const task = this.requireTask(taskId);
+    const cutOffRunIds = task.interruption?.runIds.filter((runId) => this.host.requireRun(runId).status === "interrupted") ?? [];
+    if (cutOffRunIds.length > 0) {
+      await this.continueInterruptedRuns(taskId, cutOffRunIds);
+      return;
+    }
+    if (wasRoundCutOff(task)) this.takeBackInterruptedRound(taskId);
+    this.update(taskId, { interruption: null });
     if (task.recovery) {
       await this.restartRecovery(taskId, task.recovery);
       return;
@@ -3290,11 +3411,15 @@ export class TaskCoordinator {
   private update(taskId: string, patch: Partial<Task>): Task {
     const current = this.requireTask(taskId);
     const isDescriptionChanged = patch.description !== undefined && patch.description !== current.description;
-    const merged: Task = { ...current, ...patch, ...(isDescriptionChanged ? { descriptionSummary: null } : {}), updatedAt: this.host.now().toISOString() };
+    const changed: Task = { ...current, ...patch, ...(isDescriptionChanged ? { descriptionSummary: null } : {}), updatedAt: this.host.now().toISOString() };
+    const merged: Task = changed.interruption && !WAITING_TO_CONTINUE_STAGES.has(changed.stage) ? { ...changed, interruption: null } : changed;
     const next: Task = canGiveUpRescueOf(merged) ? merged : { ...merged, ...NO_RESCUE_GIVE_UP };
     this.tasks.set(taskId, next);
     this.host.notifyTask(next);
-    return next;
+    const isContinuing = AGENT_STAGES.has(next.stage);
+    if (!current.interruption || next.interruption || isContinuing) return next;
+    this.settleInterruption(current, current.interruption.runIds);
+    return this.requireTask(taskId);
   }
 
   private requireTask(taskId: string): Task {

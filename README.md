@@ -145,7 +145,8 @@ Thiếu điều nào thì task dừng ở cổng, `stop.md` ghi rõ thiếu gì;
 - **Bị chặn khi đang chạy** (developer báo `Goal: blocked — …`, service chết, lệnh bị từ chối): task tạm chờ và tự thử lại mỗi 15 phút, tối đa 8 lần, rồi mới chờ bạn. Lỗi tạm thời (`ECONNREFUSED`, 429) thì chạy lại ngay trong vòng.
 - **Agent kẹt ngay trong lượt chạy** (watchdog): cùng một lệnh lỗi giống nhau 5 lần, 30 phút làm mà code không đổi, quá 90 phút một lượt, hoặc im 20 phút thì lượt đó bị kết thúc. Task không dừng: vòng đó tính là không tiến triển, vòng sau mở phiên mới và được báo phiên trước kẹt ở đâu. Thời gian chờ lệnh chạy nền không bị tính. Cấu hình ở `antiStuck.watchdog`.
 - **Sửa code liên tục mà không tiến gần hơn**: sau khi một test fail, 45 phút sửa mà không check nào tốt lên (không lệnh nào từ fail thành pass, số test fail không giảm, lỗi build không chuyển thành lỗi test) thì lượt bị cắt, dù file vẫn đổi. Code quay lại bản cũ hai lần cũng vậy. Giữa các vòng, hai vòng liền chỉ ra lỗi mới mà không đạt thêm tiêu chí cũng tính là không tiến triển. Khi đó: code về bản tốt nhất, chẩn đoán chạy trước (chỉ đọc, tìm nguyên nhân gốc), vòng sau đọc danh sách "đã thử, không được" mà daemon tự rút từ log. Chẩn đoán ra lỗi đề bài thì mở PR nháp kèm câu hỏi; lỗi môi trường thì chờ rồi thử lại. Task đạt một phần thì phần đạt thành PR nháp, phần còn lại thành task mới đang giữ.
-- **Không phụ thuộc sweep**: một bộ canh chạy mỗi phút, tự kết thúc lượt kẹt và tự thử lại task đến hạn, kể cả khi tắt sweep. Daemon khởi động lại thì agent mà daemon cũ bỏ lại bị kết thúc trước, nên không có hai agent cùng sửa một worktree.
+- **Không phụ thuộc sweep**: một bộ canh chạy mỗi phút, tự kết thúc lượt kẹt và tự thử lại task đến hạn, kể cả khi tắt sweep. Daemon khởi động lại thì agent và lệnh con mà daemon cũ bỏ lại bị kết thúc trước, nên không có hai agent cùng sửa một worktree; chưa chắc agent cũ đã dừng thì task chờ và thử lại mỗi 30 giây.
+- **Tắt rồi mở lại Agent Fleet**: bước lập kế hoạch, code, review hay chẩn đoán đang dở được nối lại đúng phiên, đúng worktree, trên chính lượt chạy đó, nên không tính thêm vòng và không tính thời gian lúc tắt. Agent được báo là nó bị ngắt và phải xem lại worktree trước khi làm tiếp. Mất phiên, mất worktree, nối bị lỗi hoặc đã nối 3 lần thì bước chạy lại từ đầu, code đang dở được giữ nếu worktree còn, lý do ghi trên lượt chạy cũ. Task do người dừng hoặc đang On hold thì không tự chạy.
 - **Câu hỏi** (`Question: … — assumed: … — impact: low|high`) không bao giờ làm task dừng: developer đi theo giả định, PR liệt kê trong "Assumptions to confirm"; câu `high` thành một ô bạn phải tích trước khi merge.
 - **Giữ ngữ cảnh giữa các vòng**: `rounds.md` (sự thật daemon ghi) và `handoff.md` (ghi chú bàn giao của developer) trong thư mục task. Verifier không đọc hai file này.
 - **Giữ bản tốt nhất**: gate từng pass nay fail thì code được đưa về vòng tốt nhất trước đó.
@@ -169,7 +170,7 @@ Khi kết thúc sớm, task có `stop.md`: tiêu chí đạt/chưa, đã tiêu b
 Daemon tự quét bằng code có sẵn, không gọi agent nên không tốn tiền:
 
 - **Run treo:** không có hoạt động 20 phút thì bị dừng, slot được nhả ra.
-- **Task lỗi tạm thời** (crash, hết lượt, treo, daemon khởi động lại) được đưa về Backlog **một lần**. Task do người dừng, goal không đạt, review chặn hay PR bị đóng thì không làm lại.
+- **Task lỗi tạm thời** (crash, hết lượt, treo) được đưa về Backlog **một lần**. Task do người dừng, goal không đạt, review chặn hay PR bị đóng thì không làm lại.
 - **Task bị chặn:** task chờ một task đã fail, bị từ chối, hoặc do Agent Fleet tự đóng vì pull request đã merge hay đã đóng.
 - **Task chờ bạn quá 2 giờ:** Needs input, hoặc chờ duyệt plan.
 - **PR cần xem:** mở quá 24 giờ, hoặc CI đỏ. Sweep **chỉ báo**, không sửa và không merge.

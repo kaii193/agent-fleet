@@ -102,6 +102,7 @@ export async function createFleetIn(tasksRoot: string, { landingGit = {}, ...ove
     },
     agent: { executable: "claude", allowedTools: ["Read"], maxTurns: null, maxBudgetUsd: null, model: null },
     maxConcurrentRuns: 2,
+    endRunProcesses: async () => ({ isConfirmed: true, ended: [], remaining: [] }),
     notify: (notification) => void notifications.push(notification),
     reportError: () => undefined,
     now: () => new Date("2026-12-24T00:00:00.000Z"),

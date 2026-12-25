@@ -2,8 +2,14 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
+const LIST_RELEASE_POLL_MS = 100;
 const args = process.argv.slice(2);
+const listReleaseFile = process.env.AGENT_FLEET_FAKE_GH_LIST_RELEASE;
+if (listReleaseFile && args[0] === "pr" && args[1] === "list") {
+  while (!existsSync(listReleaseFile)) await wait(LIST_RELEASE_POLL_MS);
+}
 const git = (cwd, ...gitArgs) => execFileSync("git", gitArgs, { cwd, encoding: "utf8" }).trim();
 const origin = git(process.cwd(), "remote", "get-url", "origin");
 const ledgerPath = join(dirname(origin), "fake-prs.json");

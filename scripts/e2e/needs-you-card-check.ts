@@ -8,7 +8,7 @@ import { bodyWithBoxes, changePullRequest, createFakeRepository, FAILING_CI, FAK
 
 const SHOP = "p-shop";
 const DEFAULT_WINDOW = { width: 1280, height: 860 };
-const WHOLE_COLUMN_HEIGHT = 3_100;
+const WHOLE_COLUMN_HEIGHT = 3_500;
 const DETAIL_HEIGHT = 1_100;
 const OTHER_ID = "0877daed-9635-45a5-bfa8-3d8318f9cfc4";
 const CHECK_SETTLE_MS = 4_000;
@@ -41,6 +41,7 @@ const shotsDir = process.argv[2] ? resolve(process.argv[2]) : mkdtempSync(join(t
 const work = mkdtempSync(join(tmpdir(), "agent-fleet-needs-you-calls-"));
 const callLog = join(work, "calls.log");
 const releaseFile = join(work, "release");
+const listReleaseFile = join(work, "release-list");
 let shop: FakeRepository;
 let passed = 0;
 let failed = 0;
@@ -65,6 +66,7 @@ interface Sample {
 const planStep = [{ role: "plan" as const, agentId: "a", waitForApproval: true }];
 const reviewStep = [{ role: "review" as const, agentId: "a", waitForApproval: true }];
 const MERGE_REASONS = mergeReasonLinesOf([{ code: "not-rerun", text: "2 tiêu chí chưa được chạy lại" }, { code: "code-unreviewed", text: "Code chưa được review" }]);
+const FIX_TASK_TITLE = "Sửa PR tính phí giao hàng";
 const REFUSED_DETAIL = "Each criterion must say how it is proven, after \"— Proof: …\": `src/cart/total.ts` adds up";
 const REFUSED_GAP = handoverGapOf({ code: "no-proof", detail: REFUSED_DETAIL, items: ["`src/cart/total.ts` cộng đúng", "**Tổng tiền** không âm"] });
 const RESCUE = {
@@ -88,6 +90,8 @@ const SAMPLES: Sample[] = [
   { id: "names-file", kind: "chờ setup, tóm tắt có tên file", group: "setup", title: "Đổi nền bản đồ (answer with a file name)", raw: SAME_WORK.slice(0, 1), expected: ONE_WORK_TEMPLATE, pullRequest: { number: 5, boxes: SAME_WORK.slice(0, 1) } },
   { id: "broken-ci", kind: "PR cần người, lý do do app viết bằng tiếng Anh", group: "pull-request", title: "Lọc đơn hàng theo ngày", raw: [`Fix it yourself, no agent is working on it. ${BROKEN_CI_REASONS.join(" · ")}`], expected: ["CI đang lỗi, không agent nào sửa tiếp.", "Sửa CI rồi merge PR."], pullRequest: { number: 6, patch: { checks: FAILING_CI }, review: { decision: "blocked", checks: "failing", failingChecks: ["unit tests"], unfixableReason: UNFIXABLE, reasons: BROKEN_CI_REASONS } } },
   { id: "unproven", kind: "PR cần người, app biết lý do", group: "pull-request", title: "Tính giảm giá theo hạng thẻ", raw: MERGE_REASONS, expected: ["2 tiêu chí chưa được chạy lại và 1 lý do khác.", "Xem PR rồi merge."], pullRequest: { number: 7, review: { decision: "needs-human", reasons: MERGE_REASONS } }, task: { reviewSummary: "Đã đọc `src/price/tier.ts`.", isCodeUnreviewed: true, proofChecks: ["a", "b"].map((criterion) => ({ criterion, strength: "weak" as const, command: null, detail: "" })) } },
+  { id: "stuck-fix", kind: "PR có task sửa đang chờ duyệt", group: "pull-request", title: "Tính phí giao hàng", raw: [`Its fix task waits for you: ${FIX_TASK_TITLE}`], expected: ["Task sửa PR đang chờ bạn.", "Mở task sửa đó để trả lời."], pullRequest: { number: 9, review: { decision: "needs-human", reasons: MERGE_REASONS } } },
+  { id: "fix-task", kind: "task sửa PR chờ duyệt kết quả", group: "decide", title: FIX_TASK_TITLE, raw: ["Approve the finished review, or reject it"], expected: ["Kết quả đã kiểm xong.", "Xem kết quả rồi duyệt hoặc từ chối."], task: { stage: "awaiting-approval", steps: reviewStep, fixesPullRequest: { url: urlOf(9), branch: "feat/pr-9" } } },
   { id: "refused", kind: "task bị từ chối", group: "decide", title: "Sửa mã giảm giá", raw: [REFUSED_DETAIL], expected: ["Task bị từ chối: 2 tiêu chí chưa ghi cách chứng minh.", "Sửa task: thêm “— Proof: …”."], task: { stage: "failed", stopKind: "not-ready", handoverGaps: [REFUSED_GAP], needsPerson: REFUSED_DETAIL, failureReason: REFUSED_DETAIL, failureSummary: "Task bị từ chối." } },
   { id: "rescue", kind: "Rescue đã bỏ", group: "rescue-gave-up", title: "Nhập bảng giá", raw: [RESCUE.rootCause, RESCUE.needed], expected: ["Quy tắc nhập và quy tắc xuất trái nhau.", "Chọn giữ một trong hai quy tắc."], task: { stage: "failed", steps: reviewStep, rescueGaveUp: RESCUE, failureReason: RESCUE.why, failureSummary: "Task đã dừng." } },
   { id: "plan", kind: "chờ duyệt plan", group: "decide", title: "Thêm thẻ thành viên", raw: ["Approve the plan, or ask for changes"], expected: ["Plan đã viết xong.", "Đọc plan rồi duyệt hoặc yêu cầu sửa."], task: { stage: "awaiting-approval", steps: planStep } },
@@ -188,6 +192,15 @@ async function checkHeldReply(page: any): Promise<void> {
   writeFileSync(releaseFile, "");
   await waitUntil("the released summary", async () => (await sentencesOf(page, held.id)) === KEY_SUMMARY.join(" "));
   check("4. có tóm tắt rồi: thẻ tự đổi sang câu tóm tắt", true, `thẻ: ${await sentencesOf(page, held.id)}`);
+}
+
+async function letWorkerCheckPullRequests(page: any): Promise<void> {
+  const rewritten = SAMPLES.find(({ id }) => id === "broken-ci");
+  if (!rewritten) throw new Error("No sample whose reasons the worker rewrites");
+  await waitUntil("the original reasons to be summarized", () => callsFor(rewritten.title).length > 0);
+  writeFileSync(listReleaseFile, "");
+  await waitUntil("the reasons the worker wrote to be summarized", () => callsFor(rewritten.title).length > 1);
+  await waitUntil("the summary of those reasons", async () => (await sentencesOf(page, rewritten.id)) === rewritten.expected.join(" "));
 }
 
 async function checkCards(page: any): Promise<void> {
@@ -294,12 +307,13 @@ async function checkConfirm(page: any): Promise<void> {
 }
 
 await buildAppWhenOutdated();
-const environment = { AGENT_FLEET_GH: FAKE_GH, AGENT_FLEET_CLAUDE: resolve(import.meta.dirname, "fake-summarizer.mjs"), AGENT_FLEET_FAKE_SUMMARY_LOG: callLog, AGENT_FLEET_FAKE_SUMMARY_RELEASE: releaseFile };
+const environment = { AGENT_FLEET_GH: FAKE_GH, AGENT_FLEET_CLAUDE: resolve(import.meta.dirname, "fake-summarizer.mjs"), AGENT_FLEET_FAKE_SUMMARY_LOG: callLog, AGENT_FLEET_FAKE_SUMMARY_RELEASE: releaseFile, AGENT_FLEET_FAKE_GH_LIST_RELEASE: listReleaseFile };
 try {
   await withIsolatedApp({ name: "needs-you", projects: [{ id: SHOP, name: "shop" }], createState, environment, shotsDir, viewport: DEFAULT_WINDOW, changeTask: withRelayedStage } as any, async (session: any) => {
     const { page } = session;
     await page.click("tab-tasks");
     await checkHeldReply(page);
+    await letWorkerCheckPullRequests(page);
     await page.shoot("1-board-default-window");
     await checkCards(page);
     await checkCounts(session);

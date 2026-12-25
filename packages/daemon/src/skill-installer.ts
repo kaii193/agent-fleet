@@ -32,14 +32,65 @@ const SKILL_PREFIX = "af-";
 const STAGED_NEW_DIR = "new";
 const STAGED_OLD_DIR = "old";
 
-// scripts/install.mjs once copied skills without a marker. A copy that still equals the release
-// before the first marked one was never edited, so it may be updated.
-const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>> = {
-  "af-fleet-task": ["883a68589d2937fc09480d84ed94910f1033bae14c1592f05f84ddbfc54c930b"],
-  "af-planning": ["24414f9d2525cffdcdc610447a6421e88cc86ecd402e06091a16fb5ffc2b599d"],
-  "af-setup": ["434bdfc09c1ffc880e308cdab7ea59b97bc2468325e50a82d708fcb0142b0cc9"],
-  "af-start-code-commit": ["e7c368145ade98c236d85b1259cde659a688259c91a16933f38a654067e837e6"],
-  "af-start-coding": ["a30483e11725d8ff41c6e8eae6786a4bb513f0d5de8dee20e0266c79449b6e68"],
+// scripts/install.mjs once copied skills without a marker. A copy that still equals any version from
+// the repository's history was never edited, so it may be updated. scripts/e2e/skill-history-check.ts
+// prints the hash of every version and fails when one is missing here.
+export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>> = {
+  "af-brainstorm": ["40d854aa576b74ebc1f23a22eb222f9bac273d2a1876eefb4214b9bbb65a6244"],
+  "af-brd-format": ["baa8fc7648ccb40b5cb0b605cddfe98bd0c39b0ae2bdeb636ef8ceec13815f8b"],
+  "af-brd-from-code": ["9549fba568b6bc8ae56a8b0daac0d2c03ce739d48c8d0210b871ab488c29ef31"],
+  "af-build-base-component": ["8e2c589d6d22948c0835f8ce46aef0525694e4480c777fa003e6789019889da7"],
+  "af-create-pr": ["227396e66894fd4e12b423a778b68b247c82684a533188abcb02c8000a773954"],
+  "af-debugging": ["a4691195bf4831f2ddd43689edb6dd420aee1e1d2c671f90a871f8a0ea9a1638"],
+  "af-editorial-review-prose": ["779f842ba08471930a415c94cb0523ce65708d38f90a15f6f56c2a01ffeb8ac2"],
+  "af-fleet-task": [
+    "9a01c89cac463f0d6d3a6df72c49dea2626f81974960466fd27c808052b7dbba",
+    "5fe5e46c5128fc4efbaa74dc0b04e1376f50926bc3fb0933baeff72a4d3f136b",
+    "2016bb0ba5c6e837e7f8c8308b10251b98242e320b76a8afc85fcb277c560d10",
+    "c55fa9e1b4d869bdf5f0b27eaf63032fde7f68f9fedbe1cd154dc7a49b17b3aa",
+    "39d3eea43f20c714afecd2a31f9b395f2d80763b38c8acd9ffbeedc709548a43",
+    "115206f50682964c6d54dd49bb3b3b1c47b52abc89f4a17a4f688e72dd37c815",
+    "a3a4c193d1a77e341acda882153a8c6eb20db1733385063cf6b47dd7dfeaf053",
+    "18ea3b8c746d04f3e888da4250a32fe2ef6f4e3bac19e5177d12984c37082fa3",
+    "3a543efa3aed82c576979ef92f04da4eb7eab0610d0931052f1fa8e850779dac",
+    "77cf9c3a902e0a0d85bccff336c5201767ab4173a686f68ab2d4192d0d4ca25c",
+    "cf7ff31d2eea070e5e29642a9616b9dcbca4abf9817b84cb28e43753e4e9c092",
+    "a97f4f5babdacb9b71b5280f4953c99953fb5c72925ec6204e74037e0c2b0baa",
+    "883a68589d2937fc09480d84ed94910f1033bae14c1592f05f84ddbfc54c930b",
+    "fb596456156814ba2dc4f8b2d67b485440315a5c06757db18cc968ad6fe2e3b5",
+  ],
+  "af-frontend-patterns": ["4d41870153b31ddf8dee285b7ea83eba2bc741eead969d1746dc245dce33212b"],
+  "af-planning": [
+    "24414f9d2525cffdcdc610447a6421e88cc86ecd402e06091a16fb5ffc2b599d",
+    "be653586f38bc8b65e5b0a133b65d00869580bb4b541522dbee5f30f65e806fa",
+  ],
+  "af-review-adversarial-general": ["adc16dbe4400235d3e3e4fbdf7af4dac72657977c599d375c740b47bc8a99a5b"],
+  "af-review-diff": [
+    "09e923899687372738516373beabf12c571a9cb4528ad60ca67617d5c6cb9b1b",
+    "6cbf5f08202a84c26e128de26dd56d1ded4da3cae3a65b3af25923aa9bfd43ec",
+  ],
+  "af-review-edge-case-hunter": ["d9276f02d057056adf9d2a6871f30e587d067a04270f15f9b6072ba4f89d2fb0"],
+  "af-review-verification-gap": ["109a0551964c2564ff5dc9b73c921c48046e420be7e15a5c40fe81f5c7efac19"],
+  "af-setup": [
+    "0251f06916ea46d0c5cacfd746de2d4caf18126531630a276027157fff8e6dac",
+    "a91c671753d0e5fdd02ec60d5a158b5a75abf0b25dfa1d469f2a7a5268f80115",
+    "c86234d5c33f42cfb3fb24e6067e2bd59a3f5dd60a57aee5c2993bd8f1c7a0ec",
+    "429cca51afef54ed9311c88e0c6b489610b459050ac985599da5bee04e3408cc",
+    "26df46aae3d31c30f6df7fa07cb673ce715defec1297231dba76d596fb37eff6",
+    "eee2d29f630d377ccb26f2762800931aac144dec510ce5c32715b76c12eb0506",
+    "434bdfc09c1ffc880e308cdab7ea59b97bc2468325e50a82d708fcb0142b0cc9",
+    "b04bed9069eaa46022292753fafbc24394d150e89d07d2140e5960bd1838d756",
+  ],
+  "af-start-code-commit": [
+    "e7c368145ade98c236d85b1259cde659a688259c91a16933f38a654067e837e6",
+    "e5466dd11fadd481d4aa1ac91d5e4b2257c3f5dde5e13f27d825375c9dc204e3",
+  ],
+  "af-start-coding": [
+    "a30483e11725d8ff41c6e8eae6786a4bb513f0d5de8dee20e0266c79449b6e68",
+    "470430eaeda7d89a494b3e6ef9bab2fa28543ec8a74581ae4d1e3b72cfae0f3d",
+    "4f9a0d5433db334d03f4552bbd7c59e072fc91059d00cac01a058cd975355316",
+  ],
+  "af-write-requirement": ["7684b86085596442e3ed727451a9ca94d7c55a0c2c7567705b42cae670945ff5"],
 };
 
 export interface SyncSkillsOptions {
@@ -57,6 +108,7 @@ interface SkillPlan {
   hasNewVersion: boolean;
   action: SkillAction;
   bundledHash: string;
+  isOriginUnknown?: true;
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -105,13 +157,14 @@ async function planSkill(source: string, target: string, name: string, isWanted:
     throw error;
   });
   if (!installed) return isWanted ? { state: "installed", hasNewVersion: false, action: "install", bundledHash } : null;
-  if (!installed.isDirectory()) return { state: "edited", hasNewVersion: true, action: "none", bundledHash };
+  if (!installed.isDirectory()) return { state: "edited", hasNewVersion: true, action: "none", bundledHash, isOriginUnknown: true };
 
   const installedHash = await hashSkill(target);
   const markerHash = await readMarkerHash(target);
   if (installedHash === bundledHash) return { state: "current", hasNewVersion: false, action: markerHash === bundledHash ? "none" : "mark", bundledHash };
   const isUntouched = installedHash === markerHash || EARLIER_RELEASE_HASHES[name]?.includes(installedHash) === true;
   if (isUntouched) return { state: "updated", hasNewVersion: false, action: "replace", bundledHash };
+  if (markerHash === null) return { state: "edited", hasNewVersion: true, action: "none", bundledHash, isOriginUnknown: true };
   return { state: "edited", hasNewVersion: markerHash !== bundledHash, action: "none", bundledHash };
 }
 
@@ -162,7 +215,7 @@ async function syncSkill(name: string, options: SyncSkillsOptions): Promise<Skil
     if (!plan) return null;
     if (!options.isDryRun && plan.action === "mark") await writeMarker(target, plan.bundledHash);
     if (!options.isDryRun && (plan.action === "install" || plan.action === "replace")) await putInPlace(source, options.targetDir, name, plan);
-    return { name, state: plan.state, hasNewVersion: plan.hasNewVersion, detail: null };
+    return { name, state: plan.state, hasNewVersion: plan.hasNewVersion, detail: null, ...(plan.isOriginUnknown && { isOriginUnknown: true }) };
   } catch (error) {
     return { name, state: "failed", hasNewVersion: false, detail: messageOf(error) };
   }

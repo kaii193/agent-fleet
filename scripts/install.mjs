@@ -3,8 +3,8 @@
 //   node scripts/install.mjs --dry-run  only say what it would do
 // It brings the af- skills in ~/.claude/skills up to date, registers the agent-fleet MCP server for
 // Claude Code (user scope) and for every Claude Desktop config it finds, and checks the tools
-// the daemon needs. Running it again is safe: a skill you changed is kept, and only the agent-fleet
-// entry of each config is overwritten.
+// the daemon needs. Running it again is safe: a skill you changed, or one of unknown origin, is
+// kept, and only the agent-fleet entry of each config is overwritten.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -63,7 +63,8 @@ async function installSkills() {
     if (skill.state === "installed") act(`install ${skill.name} → ${path}`);
     if (skill.state === "updated") act(`update ${skill.name} → ${path}`);
     if (skill.state === "current") say(`   ${skill.name} is up to date`);
-    if (skill.state === "edited") say(`   kept ${skill.name}: you changed it.${skill.hasNewVersion ? ` A new version is available: delete ${path} and run this again to take it.` : ""}`);
+    const reason = skill.isOriginUnknown ? "Agent Fleet cannot tell whether it was changed, so it kept the existing copy." : "you changed it.";
+    if (skill.state === "edited") say(`   kept ${skill.name}: ${reason}${skill.hasNewVersion ? ` A new version is available: delete ${path} and run this again to take it.` : ""}`);
   }
   for (const { names, reason } of skillFailuresOf(skills)) problems.push(`Skills that could not be installed in ${targetDir}: ${names.join(", ")}. ${reason}`);
 }

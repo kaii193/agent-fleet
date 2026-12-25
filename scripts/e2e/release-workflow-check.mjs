@@ -20,6 +20,7 @@ const SHELL_TITLES = [
 ];
 const GIT_IDENTITY = ["-c", "user.name=Release check", "-c", "user.email=release-check@example.invalid", "-c", "core.autocrlf=false"];
 const FAKE_PNPM = `
+import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const step = process.argv[2];
 appendFileSync(process.env.FAKE_PNPM_LOG, step + "\\n");
@@ -31,6 +32,8 @@ if (step === "dist") {
   const { version, build } = JSON.parse(readFileSync("${PACKAGE_PATH}", "utf8"));
   mkdirSync("${DIST}", { recursive: true });
   writeFileSync("${DIST}/" + build.nsis.artifactName.replace("\${version}", version), "installer " + version);
+  const tagDuringDist = process.env.FAKE_PNPM_TAG_DURING_DIST;
+  if (tagDuringDist) execFileSync("git", ["--git-dir", process.env.FAKE_GH_ORIGIN, "update-ref", "refs/tags/" + tagDuringDist, "refs/heads/master"]);
 }
 `;
 
@@ -341,12 +344,16 @@ async function checkHigherVersion(sandbox) {
   await expectRelease(sandbox, "the merge after it", "0.2.1");
 }
 
+const releaseByHand = (sandbox, args, additions = {}) => sandbox.runScript(sandbox.developer, ["scripts/release.mjs", ...args], { FAKE_GH_AUTHOR: "kaii193", ...additions });
+const notesInPlan = (output) => /^Notes \(.*\n([\s\S]*?)\n\nSteps:$/m.exec(output)?.[1];
+const printIndented = (text) => console.log(text.trim().split("\n").map((line) => `     ${line}`).join("\n"));
+
 async function checkManualRelease(sandbox) {
   sandbox.merge("fix: released by hand");
-  const byHand = (...args) => sandbox.runScript(sandbox.developer, ["scripts/release.mjs", ...args], { FAKE_GH_AUTHOR: "kaii193" });
+  const byHand = (...args) => releaseByHand(sandbox, args);
   const masterBefore = sandbox.master();
   const plan = byHand();
-  console.log(plan.output.trim().split("\n").map((line) => `     ${line}`).join("\n"));
+  printIndented(plan.output);
   const isPlanOnly = sandbox.master() === masterBefore && !sandbox.publicTags().includes("v0.2.2") && sandbox.git("status", "--porcelain") === "";
   const hasOnlyNewTitles = plan.output.includes("- fix: released by hand") && !plan.output.includes("- feat: after the bigger step");
   check("9 by hand without --publish: plans the number after the newest tag, with the titles since then", plan.isGreen && plan.output.includes("Release 0.2.1 -> 0.2.2") && hasOnlyNewTitles && isPlanOnly);
@@ -364,12 +371,41 @@ async function checkManualRelease(sandbox) {
   await expectNothingPublic(sandbox, "the version is taken while the build runs", "is already on origin", { betweenJobs: () => sandbox.tagInOrigin("v0.2.3", sandbox.master()) });
 }
 
+async function checkManualNotesAfterWorkflow(sandbox) {
+  sandbox.merge("feat: A raises the version", "0.3.0");
+  sandbox.merge("feat: B merged before the workflow ran");
+  await expectRelease(sandbox, "a raised version with one more merge after it", "0.3.0");
+  sandbox.merge("fix: C after v0.3.0");
+  const plan = releaseByHand(sandbox, []);
+  printIndented(plan.output);
+  const notes = notesInPlan(plan.output);
+  check("9 by hand, newest tag equal to package.json on a later commit: lists only the changes after the tag", plan.isGreen && plan.output.includes("Release 0.3.0 -> 0.3.1") && notes === "- fix: C after v0.3.0", JSON.stringify(notes));
+}
+
+async function checkManualReleaseLosesVersion(sandbox) {
+  const readState = () => ({ master: sandbox.master(), head: sandbox.git("rev-parse", "HEAD") });
+  const before = readState();
+  const run = releaseByHand(sandbox, ["--publish"], { FAKE_PNPM_TAG_DURING_DIST: "v0.3.1" });
+  const after = readState();
+  printIndented(run.output);
+  const expectedOutput = ["> pnpm dist", "The tag v0.3.1 is already on origin", "Nothing was committed or published"];
+  const isStoppedByTag = !run.isGreen && expectedOutput.every((text) => run.output.includes(text)) && !run.output.includes("> git commit");
+  const isUntouched = after.master === before.master && after.head === before.head && sandbox.git("status", "--porcelain") === "";
+  const isUnpublished = sandbox.drafts().length === 0 && !sandbox.publicTags().includes("v0.3.1");
+  check("9 by hand, the tag appears during packaging: nothing is committed or pushed", isStoppedByTag && isUntouched && isUnpublished, `master on origin: ${before.master} before, ${after.master} after`);
+
+  sandbox.merge("fix: D after v0.3.1");
+  const next = releaseByHand(sandbox, ["--publish"]);
+  const release = sandbox.readReleases().find((candidate) => candidate.tag_name === "v0.3.2" && !candidate.draft);
+  check("9 by hand after that stop: the next version is published with only the new change", next.isGreen && release?.body.trim() === "- fix: D after v0.3.1", `${JSON.stringify(release?.body)}; ${lastLines(next.output)}`);
+}
+
 async function checkBehaviour(workflow) {
   const work = mkdtempSync(join(tmpdir(), "agent-fleet-release-workflow-"));
   console.log("\nThe release commands of both jobs in a temporary copy, with a fake pnpm and a fake gh:");
   try {
     const sandbox = createSandbox(work, workflow);
-    for (const run of [checkVersions, checkTitles, checkFailures, checkHigherVersion, checkManualRelease]) await run(sandbox);
+    for (const run of [checkVersions, checkTitles, checkFailures, checkHigherVersion, checkManualRelease, checkManualNotesAfterWorkflow, checkManualReleaseLosesVersion]) await run(sandbox);
   } finally {
     await deleteTemporaryFolder(work);
   }

@@ -24,7 +24,8 @@ A merge into `master` that changes the app publishes a new version without a per
 - The newest version comes from the tags on origin, not from `package.json`, because the workflow commits nothing.
 - Build and publish are two jobs: the write token is never in a job that runs code from packages. Publish trusts nothing from the build job without checking version, commit, sha256 and tag.
 - After a failure only the workflow's own draft is deleted. A public release is never deleted, also when GitHub's answer to the publish call was lost.
-- A release by hand now counts from the newest tag when that is higher than `package.json`; otherwise its default would always be refused.
+- A release by hand counts from the newest tag, and its notes start at that tag's commit, when the tag is equal to or higher than `package.json`. The workflow tags a later commit than the one that raised the version, so starting there would list published changes again. The notes start at the last version change only when `package.json` is higher, there is no tag, or the tag's commit is not available locally.
+- A release by hand reads the tags on origin again after packaging, just before the commit, because packaging takes minutes and the workflow can take the version meanwhile. It uses the same check as the publish stage. A moment between that check and the push remains; closing it needs another way of releasing.
 - When only merge commits are new, the notes hold the title of the newest commit instead of being empty.
 - The upload to the publish job overwrites, so "Re-run all jobs" does not stop at an artifact with the same name.
 
@@ -42,13 +43,13 @@ In a worktree with a long path, NSIS can stop at Windows' limit of 260 character
 ## Result
 
 ```
-96/96 checks passed          release-workflow-check.mjs (about 40 seconds)
+103/103 checks passed        release-workflow-check.mjs (about 40 seconds)
 39/39 checks passed          update-check.mjs
-40 passed                    vitest run scripts/lib
+49 passed                    vitest run scripts/lib
 Built Agent-Fleet-Setup-0.1.72.exe ... Nothing was published.
 ```
 
-With the lockfile path removed, one more write permission and the draft cleanup turned off, `release-workflow-check.mjs` fails on 6 lines, so it can fail.
+With the lockfile path removed, one more write permission and the draft cleanup turned off, `release-workflow-check.mjs` fails on 6 lines, so it can fail. Its two cases for the notes after an equal tag and for a tag that appears during packaging fail on the code before that fix (101/103).
 
 ## Not done / follow-ups
 

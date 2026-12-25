@@ -51,14 +51,23 @@ export function decideRelease({ packageVersion, newest, headTitle, isHeadRelease
   return { version: isPackageAhead ? packageVersion : nextPatchOf(newest.version) };
 }
 
+export function decideNotesBase({ packageVersion, newest, isNewestCommitLocal }) {
+  if (!newest || isHigherVersion(packageVersion, newest.version)) return { currentVersion: packageVersion, sinceCommit: null };
+  return { currentVersion: newest.version, sinceCommit: isNewestCommitLocal ? newest.commit : null };
+}
+
+export function findTakenVersionProblems({ version, tagRefs }) {
+  if (tagRefs.some(([, ref]) => ref === `refs/tags/v${version}`)) return [`The tag v${version} is already on origin.`];
+  const newest = newestVersionTag(tagRefs);
+  if (newest && !isHigherVersion(version, newest.version)) return [`Version ${version} is not higher than the newest release ${newest.version}.`];
+  return [];
+}
+
 export function findPublishProblems({ built, head, installerSha256, tagRefs }) {
   const problems = [];
-  const newest = newestVersionTag(tagRefs);
   if (built.commit !== head) problems.push(`The installer was built from ${built.commit}, but this is ${head}.`);
   if (built.sha256 !== installerSha256) problems.push(`The installer's sha256 is ${installerSha256}, but the build recorded ${built.sha256}.`);
-  if (tagRefs.some(([, ref]) => ref === `refs/tags/v${built.version}`)) problems.push(`The tag v${built.version} is already on origin.`);
-  else if (newest && !isHigherVersion(built.version, newest.version)) problems.push(`Version ${built.version} is not higher than the newest release ${newest.version}.`);
-  return problems;
+  return [...problems, ...findTakenVersionProblems({ version: built.version, tagRefs })];
 }
 
 export function notesFrom(commitTitles) {

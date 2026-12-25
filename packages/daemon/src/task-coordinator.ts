@@ -1834,7 +1834,7 @@ export class TaskCoordinator {
   }
 
   private async startReview(taskId: string): Promise<void> {
-    this.update(taskId, { stage: "reviewing", isChecking: true });
+    this.update(taskId, { stage: "reviewing", isChecking: true, reviewRunId: null, codeReviewRunId: null });
     await this.snapshotRound(taskId);
     const isPassing = await this.verify(taskId);
     this.update(taskId, { isChecking: false });

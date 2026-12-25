@@ -230,7 +230,7 @@ async function checkUpdateWhenIdle(app, server, page) {
   await page.shoot("5-running-tasks");
   const question = await page.text("update-running-work");
   const choices = [await page.text("update-when-idle"), await page.text("update-now")];
-  check("5 one task runs: the dialog says so, says its step starts again, and offers both choices", question.includes("1 task is running") && question.includes("starts again from the beginning") && choices.join() === "Update when idle (recommended),Update now", `"${question}" [${choices.join("] [")}]`);
+  check("5 one task runs: the dialog says so, says its agent continues where it was, and offers both choices", question.includes("1 task is running") && question.includes("continues from where it was after the update") && !question.includes("starts again from the beginning") && choices.join() === "Update when idle (recommended),Update now", `"${question}" [${choices.join("] [")}]`);
 
   await page.click("update-when-idle");
   await waitForText(page, "update-button", "Waiting for 1 task");
@@ -274,15 +274,20 @@ async function checkUpdateNow(app, server) {
   await waitUntil("the installer to be called", () => app.installerCalls().length > 2);
   check("5 Update now: installs without waiting for the two running tasks", hasExited && app.installerCalls().length === 3 && !app.installerCalls().at(-1).isDaemonAlive);
   let afterReopening = "";
+  let cardsAtWork = 0;
   await checkUpdatedNotice(app, LAST_VERSION, "10-updated", async (opened) => {
     await waitUntil("both interrupted tasks to run again", () => startsOfInterrupted().join() === "2,2", STEP_TIMEOUT_MS).catch(() => undefined);
     await waitUntil("the task card", () => opened.exists("task-item"));
     const tasks = (await daemon("listTasks")).filter((task) => interrupted.includes(task.title));
     const runs = await daemon("listRuns");
-    const statusesOf = (task) => runs.filter((run) => run.taskId === task.id && run.role === "dev").map((run) => run.status).sort().join("+");
+    const statusesOf = (task) => runs.filter((run) => run.taskId === task.id && run.role === "dev").map((run) => `${run.status} resumed ${run.resumedAt.length}`).sort().join("+");
     afterReopening = tasks.map((task) => `${task.title} ${task.stage} ${statusesOf(task)}`).sort().join(", ");
+    const readCardsAtWork = () => opened.evaluate(`[...document.querySelectorAll('[data-testid="task-column-working"] [data-testid="task-item"]')].filter((card) => card.textContent.includes("Writing the code")).length`);
+    await waitUntil("the board to show both tasks at work", async () => (await readCardsAtWork()) === interrupted.length, NOT_STARTED_MS).catch(() => undefined);
+    cardsAtWork = await readCardsAtWork();
   });
-  check("10 both interrupted tasks run again by themselves, and neither run counts as failed", startsOfInterrupted().join() === "2,2" && afterReopening === "Fourth developing interrupted+running, Third developing interrupted+running", `starts of Third, Fourth: ${startsOfInterrupted().join(", ")}; ${afterReopening}`);
+  check("10 the board shows both interrupted tasks with an agent at work", cardsAtWork === interrupted.length, `${cardsAtWork} of ${interrupted.length} cards under Agents working`);
+  check("10 both interrupted tasks go on by themselves in the run they had", startsOfInterrupted().join() === "2,2" && afterReopening === "Fourth developing running resumed 1, Third developing running resumed 1", `starts of Third, Fourth: ${startsOfInterrupted().join(", ")}; ${afterReopening}`);
   interrupted.forEach(agents.letFinish);
   await waitUntil("the interrupted tasks to finish", async () => (await app.daemon("listTasks")).every((task) => task.stage === "done"), STEP_TIMEOUT_MS).catch(() => undefined);
   const stages = (await app.daemon("listTasks")).map((task) => `${task.title}: ${task.stage}`);

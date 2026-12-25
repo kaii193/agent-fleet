@@ -89,6 +89,9 @@ export type {
   DaemonRequest,
   DaemonResponse,
   RunMergeResult,
+  SkillsReport,
+  SkillState,
+  SkillStatus,
   SkillSummary,
   TaskDraftParams,
   TaskDocument,
@@ -107,3 +110,5 @@ export { setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
 export { gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
 export { isSuspectTodo, mergeReasonLinesOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";
+export { skillFailuresOf, type SkillFailure } from "./skill-failures.ts";
+export { skillUpdatesOf, type SkillUpdate } from "./skill-updates.ts";

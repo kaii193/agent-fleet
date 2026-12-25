@@ -9,7 +9,11 @@ const isRun = process.argv.includes("stream-json");
 const role = basename(process.cwd()).split("-")[0];
 const instructionsFlag = process.argv.indexOf("--append-system-prompt-file");
 const instructions = instructionsFlag === -1 ? "" : readFileSync(process.argv[instructionsFlag + 1], "utf8");
-const title = /agent-fleet task "([^"]+)"/.exec(`${prompt}\n${instructions}`)?.[1] ?? "";
+const resumeFlag = process.argv.indexOf("--resume");
+const session = resumeFlag === -1 ? `fake-${process.pid}` : process.argv[resumeFlag + 1];
+const sessionFile = FAKE_DIR ? join(FAKE_DIR, `session-${session}.json`) : null;
+const givenTitle = /agent-fleet task "([^"]+)"/.exec(`${prompt}\n${instructions}`)?.[1] ?? "";
+const title = resumeFlag !== -1 && sessionFile && existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, "utf8")) : givenTitle;
 const emit = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
 
 async function waitForPermissionToFinish() {
@@ -18,7 +22,7 @@ async function waitForPermissionToFinish() {
 }
 
 async function doRun() {
-  const session = `fake-${process.pid}`;
+  if (sessionFile) writeFileSync(sessionFile, JSON.stringify(title));
   emit({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "fake" });
   if (role === "dev") {
     appendFileSync(join(FAKE_DIR, "starts.jsonl"), `${JSON.stringify({ title, pid: process.pid, at: new Date().toISOString() })}\n`);

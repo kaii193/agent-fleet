@@ -28,7 +28,11 @@ describe("the running work", () => {
     expect(describeRunningWork(work)).toBe(text);
   });
 
-  it("says that the current step starts again", () => {
-    expect(describeRestartCost({ runningTasks: 2, otherRuns: 0 })).toBe("If you update now, the step each one is on starts again from the beginning.");
+  it.each([
+    [1, "If you update now, its agent stops and continues from where it was after the update. If an agent cannot be resumed, its step starts again with the code written so far."],
+    [2, "If you update now, their agents stop and continue from where they were after the update. If an agent cannot be resumed, its step starts again with the code written so far."],
+    [0, "If you update now, that work stops."],
+  ])("says what an update costs with %i running tasks", (runningTasks, text) => {
+    expect(describeRestartCost({ runningTasks, otherRuns: 1 })).toBe(text);
   });
 });

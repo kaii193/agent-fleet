@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Task } from "@agent-fleet/shared";
+import type { AgentProfile, Task, Workflow } from "@agent-fleet/shared";
 import { RunOrchestrator, type OrchestratorDependencies } from "../../packages/daemon/src/orchestrator.ts";
 import type { ClaudeRunExit, ClaudeRunHandle } from "../../packages/daemon/src/run-executor.ts";
 import type { PullRequestDetails } from "../../packages/daemon/src/task-landing.ts";
@@ -49,10 +49,15 @@ const seededTasks = [
   seedTask("fix-open", "Fix CI of PR #8", { stage: "on-hold", isHeld: true, fixesPullRequest: { url: "https://fake.invalid/pr/8", branch: "feat/eight", mergeBase: null } }),
 ];
 
+// A team of its own, without a supervisor: the check is about running tasks, not about their intake.
+const agent = (id: string, role: AgentProfile["role"]): AgentProfile => ({ id, name: id, role, model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] });
+const agents = [agent("planner", "plan"), agent("developer", "dev")];
+const workflows: Workflow[] = [{ id: "standard", name: "Standard", steps: [{ role: "plan", agentId: "planner", waitForApproval: false }, { role: "dev", agentId: "developer", waitForApproval: false }] }];
+
 const stopsByRun: string[] = [];
 const deps: OrchestratorDependencies = {
   store: {
-    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seededTasks, agents: [], workflows: [], issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false } }] }),
+    load: async () => ({ workspaces: [], projects: [{ id: "p1", name: "demo", repoPath: REPO_PATH }], runs: [], tasks: seededTasks, agents, workflows, issueSources: [], teamFile: null, repositorySettings: [{ projectId: "p1", linkPaths: [], setupCommands: [], gates: [], reviewRounds: 20, landing: "local" as const, targetBranch: null, allowedTargetBranches: [], mergeMethod: "squash" as const, antiStuck: { ...DEFAULT_ANTI_STUCK, handoverGate: false, requireProofFiles: false } }] }),
     save: async () => undefined,
   },
   runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },

@@ -82,6 +82,7 @@ export function buildClaudeArgs(options: ClaudeRunOptions): string[] {
     "--output-format",
     "stream-json",
     "--verbose",
+    "--include-partial-messages",
     "--permission-mode",
     "auto",
     "--strict-mcp-config",

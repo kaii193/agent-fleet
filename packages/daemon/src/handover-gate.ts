@@ -11,6 +11,8 @@ export { criteriaWithoutProof, criterionKey };
 
 export interface HandoverFacts {
   landsByPullRequest: boolean;
+  // Nobody has chosen how this repository lands, so leaving the work on a local branch is accepted.
+  acceptsLocalLanding?: boolean;
   rescuerActs: boolean;
   // The developer's command allowlist; null when the task has no developer.
   developerCommands: readonly string[] | null;
@@ -48,7 +50,7 @@ export function findHandoverGaps(task: Task, facts: HandoverFacts): HandoverGap[
     gaps.push(handoverGapOf({ code: "uncovered", detail, items: [facts.uncovered] }));
   }
   const isOwnPullRequest = !task.parentId && !task.integrationBranch && !task.fixesPullRequest;
-  if (isOwnPullRequest && !facts.landsByPullRequest) {
+  if (isOwnPullRequest && !facts.landsByPullRequest && !facts.acceptsLocalLanding) {
     const detail = "The repository lands locally, so a task that runs out of budget can only wait for a person. Set its landing to pull requests, or turn antiStuck.handoverGate off for it to accept that wait.";
     gaps.push(handoverGapOf({ code: "lands-locally", detail, items: [] }));
   }

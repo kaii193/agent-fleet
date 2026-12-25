@@ -7,6 +7,9 @@ import type { AgentSettings } from "./orchestrator.ts";
 export interface DaemonConfig {
   dataDir: string;
   skillsDir: string;
+  // A daemon with a data folder of its own (a check, an agent's own daemon) must not write into the
+  // user's real skills unless it names a skills folder too.
+  installsSkills: boolean;
   pipePath: string;
   maxConcurrentRuns: number;
   autoGather: boolean;
@@ -58,6 +61,7 @@ export function loadDaemonConfig(environment: NodeJS.ProcessEnv): DaemonConfig {
   return {
     dataDir: env.AGENT_FLEET_DATA_DIR ?? join(localAppData, "agent-fleet"),
     skillsDir: env.AGENT_FLEET_SKILLS_DIR ?? join(homedir(), ".claude", "skills"),
+    installsSkills: env.AGENT_FLEET_SKILLS_DIR !== undefined || env.AGENT_FLEET_DATA_DIR === undefined,
     pipePath: env.AGENT_FLEET_PIPE ?? buildDaemonPipePath(userInfo().username),
     maxConcurrentRuns: env.AGENT_FLEET_MAX_CONCURRENT ?? DEFAULT_MAX_CONCURRENT_RUNS,
     autoGather: env.AGENT_FLEET_AUTO_GATHER !== "0",

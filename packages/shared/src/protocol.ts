@@ -151,6 +151,24 @@ export interface AgentSetup {
   maxBudgetUsd: number | null;
 }
 
+export type SkillState = "current" | "installed" | "updated" | "edited" | "failed";
+
+export interface SkillStatus {
+  name: string;
+  state: SkillState;
+  hasNewVersion: boolean;
+  detail: string | null;
+  // Only on a kept ("edited") copy that no marker proves its owner changed.
+  isOriginUnknown?: boolean;
+}
+
+export interface SkillsReport {
+  directory: string;
+  skills: SkillStatus[];
+  error: string | null;
+  installsWhenMissing?: readonly string[];
+}
+
 export interface DaemonInfo {
   maxConcurrentRuns: number;
   autoGather: boolean;
@@ -160,6 +178,8 @@ export interface DaemonInfo {
   stuckMinutes: number;
   agent: AgentSetup;
   workers: WorkerInfo[];
+  // Left out by a daemon that does not install skills, and by one older than this field.
+  skills?: SkillsReport;
 }
 
 export interface UpdateReadiness {

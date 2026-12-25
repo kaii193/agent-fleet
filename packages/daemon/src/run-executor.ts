@@ -4,6 +4,7 @@ import type { RunEvent } from "@agent-fleet/shared";
 import { executableCommand } from "./executable-command.ts";
 import { killProcessTree } from "./process-tree.ts";
 import { parseStreamLine } from "./stream-parser.ts";
+import { UsageReader, type MessageUsage } from "./usage-reader.ts";
 
 const STDERR_TAIL_MAX_LENGTH = 4096;
 
@@ -24,6 +25,7 @@ export interface StartClaudeRunInput {
   prompt: string;
   env?: Readonly<Record<string, string>> | undefined;
   onEvent: (event: RunEvent) => void;
+  onUsage?: ((usage: MessageUsage) => void) | undefined;
 }
 
 function appendToTail(tail: string, chunk: string): string {
@@ -54,7 +56,10 @@ export function startClaudeRun(input: StartClaudeRunInput): ClaudeRunHandle {
   child.stdin.end(input.prompt);
 
   const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const usageReader = new UsageReader();
   stdoutLines.on("line", (line) => {
+    const usage = usageReader.read(line);
+    if (usage) input.onUsage?.(usage);
     for (const event of parseStreamLine(line)) input.onEvent(event);
   });
 

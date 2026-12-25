@@ -30,6 +30,11 @@ describe("handoverGaps", () => {
     expect(handoverGaps(task({}), { ...ready, developerCommands: null })[0]).toContain("no developer");
   });
 
+  it("lets a repository nobody has configured land locally, and only that one", () => {
+    expect(handoverGaps(task({}), { ...ready, landsByPullRequest: false, acceptsLocalLanding: true })).toEqual([]);
+    expect(handoverGaps(task({}), { ...ready, landsByPullRequest: false, acceptsLocalLanding: false })[0]).toContain("lands locally");
+  });
+
   it("does not ask a sub-task or a pull request fix to land by pull request of its own", () => {
     expect(handoverGaps(task({ parentId: "p" }), { ...ready, landsByPullRequest: false })).toEqual([]);
     expect(handoverGaps(task({ fixesPullRequest: { url: "u" } } as Partial<Task>), { ...ready, landsByPullRequest: false })).toEqual([]);

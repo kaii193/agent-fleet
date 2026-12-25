@@ -5,7 +5,7 @@ description: Git workflow rules for shipping code — creating a dedicated branc
 
 # Start Code Commit
 
-Git-level conventions for turning finished, verified work (see `af-start-coding` → worklog) into a branch, a commit, and a PR.
+Git-level conventions for turning finished, verified work (see `af-start-coding` → Done) into a branch, a commit, and a PR.
 
 **Opening the PR in a GoFind code repo** (any repo listed in the "Project" table of `Go-Find-VN/gofind-brd`'s README, e.g. mvp, gofind-assistant, mvp-support-page): hand off to the `af-create-pr` skill instead of running `gh pr create` directly. It applies that repo's own CI rules (which win over the defaults below where they differ) and opens the matching BRD PR on gofind-brd. The conventions here still apply to the branch and commits before that point.
 

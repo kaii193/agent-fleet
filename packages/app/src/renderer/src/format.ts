@@ -1,4 +1,4 @@
-import type { RunEvent } from "@agent-fleet/shared";
+import type { Run, RunEvent } from "@agent-fleet/shared";
 
 const COST_DECIMALS = 4;
 
@@ -12,6 +12,21 @@ export function formatClock(iso: string): string {
 
 export function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+
+function isSameDay(left: Date, right: Date): boolean {
+  return left.toDateString() === right.toDateString();
+}
+
+export function resumeTimesOf(run: Run, now: Date): string | null {
+  const times = run.resumedAt ?? [];
+  if (times.length === 0) return null;
+  return times.map((at) => (isSameDay(new Date(at), now) ? formatClock(at) : formatDateTime(at))).join(", ");
+}
+
+export function describeResumes(run: Run, now: Date): string | null {
+  const times = resumeTimesOf(run, now);
+  return times && `Resumed at ${times} after Agent Fleet restarted`;
 }
 
 export function describeRunEvent(event: RunEvent): string {

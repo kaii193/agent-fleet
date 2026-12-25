@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { DAEMON_METHOD_NAMES, type DaemonNotification } from "@agent-fleet/shared";
-import { loadDaemonConfig } from "./config.ts";
+import { DAEMON_METHOD_NAMES, type DaemonNotification, type SkillsReport } from "@agent-fleet/shared";
+import { loadDaemonConfig, type DaemonConfig } from "./config.ts";
 import { preferGitBash } from "./git-bash-path.ts";
 import { systemGit } from "./git.ts";
 import { DaemonAlreadyRunningError, startIpcServer, type IpcServer, type RequestHandlers } from "./ipc-server.ts";
@@ -13,6 +13,7 @@ import { systemGatherGit } from "./run-merge.ts";
 import { createRequestHandlers } from "./request-handlers.ts";
 import { startClaudeRun } from "./run-executor.ts";
 import { RunLog } from "./run-log.ts";
+import { BUNDLED_SKILLS_DIR, DEFAULT_SKILL_NAMES, syncSkills } from "./skill-installer.ts";
 import { StateStore } from "./state-store.ts";
 import { DirectorySkillCatalog } from "./team.ts";
 import { DataDirectoryStorage } from "./storage.ts";
@@ -55,6 +56,14 @@ function createDeferredHandlers(orchestratorReady: Promise<RunOrchestrator>, req
   );
 }
 
+async function installDefaultSkills(config: DaemonConfig, reportError: (message: string, error: unknown) => void): Promise<SkillsReport | null> {
+  if (!config.installsSkills) return null;
+  const report = await syncSkills({ sourceDir: BUNDLED_SKILLS_DIR, targetDir: config.skillsDir, installMissing: DEFAULT_SKILL_NAMES });
+  if (report.error) reportError(`Installing the default skills in ${report.directory} failed`, report.error);
+  for (const skill of report.skills.filter((candidate) => candidate.state === "failed")) reportError(`Installing the skill ${skill.name} in ${report.directory} failed`, skill.detail);
+  return report;
+}
+
 function isBrokenPipe(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "EPIPE";
 }
@@ -91,7 +100,7 @@ async function startDaemon(): Promise<void> {
     const stopping = orchestratorForShutdown?.stopAgentsForShutdown() ?? Promise.resolve(0);
     stopping
       .then((count) => {
-        if (count > 0) logger.info(`Stopped ${count} running agent(s); their tasks continue from the same step after the restart`);
+        if (count > 0) logger.info(`Stopped ${count} running agent(s); they continue from where they were after the restart`);
       })
       .catch((error: unknown) => logger.error("Stopping the running agents failed", error))
       .finally(() => {
@@ -102,6 +111,10 @@ async function startDaemon(): Promise<void> {
   const shutdownAfterResponding = () => setTimeout(() => shutdown("shutdown requested over IPC"), SHUTDOWN_RESPONSE_GRACE_MS);
 
   server = await startIpcServer(config.pipePath, createDeferredHandlers(orchestratorReady, shutdownAfterResponding), logger.error);
+
+  // After the pipe is taken, so a second daemon never touches the skills; before the team file is
+  // read, which refuses skills that are not installed.
+  const skillsReport = await installDefaultSkills(config, logger.error);
 
   const runLog = new RunLog(join(config.dataDir, "runs"));
   await runLog.prepare();
@@ -130,6 +143,7 @@ async function startDaemon(): Promise<void> {
     landingGit: systemLandingGit,
     contextFiles: new RunContextWriter(join(config.dataDir, "run-contexts")),
     skills: new DirectorySkillCatalog(config.skillsDir),
+    skillsReport,
     tasksRoot: join(config.dataDir, "tasks"),
     agent: config.agent,
     maxConcurrentRuns: config.maxConcurrentRuns,

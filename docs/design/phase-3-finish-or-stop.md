@@ -44,7 +44,7 @@ A task is stopped for a person only **at intake**, while the person who handed i
 | N3 | A blocked task (blocked, dead service, refused command) is tried again on its own, at most 16 minutes later | `Task.nextAttemptAt`; the guard tries it whether or not the sweep is on | `orchestrator.ts` `guard`, `task-coordinator.ts` `retryFailedTasks` |
 | N4 | A developer stuck inside a run is ended and the task goes on with a new session | the watchdog (5.14); the run ends as a round, not as a failure | `run-watchdog.ts`, `orchestrator.ts` `tripWatchdog`, `guard` |
 | N5 | Everything ends: each run within its caps, each task within its budget | no run past its caps, no task past its budget without a draft | 5.1, 5.14 |
-| N6 | A daemon restart or a usage limit does not leave a task orphaned or two developers on one worktree | agents a crashed daemon left running are ended before their tasks go on; only one daemon listens on the pipe | `orchestrator.ts` `endOrphanedAgents`, `process-tree.ts` `processStartedAt`, `ipc-server.ts` |
+| N6 | A daemon restart or a usage limit does not leave a task orphaned or two developers on one worktree | agents and commands a crashed daemon left running are ended before their tasks go on, and a task waits while that is not certain; the cut-off run is then resumed in its own session and worktree; only one daemon listens on the pipe | `orchestrator.ts` `endOrphanedAgents`, `run-processes.ts` `endRunProcesses`, `run-continuation.ts`, `process-tree.ts` `processStartedAt`, `ipc-server.ts` |
 | N7 | A draft pull request is not merged unfinished | GitHub refuses to merge a draft; a required check fails while a box under "Cần người làm" is unticked | `templates/github/agent-fleet-person-todos.yml` |
 
 **The handover gate.** Intake is the last place a person is needed, so everything that would make a running task wait for one is checked there, with the services and the acceptance probe. A task that fails a check waits at intake (`stopKind: "not-ready"`, a `stop.md` naming each gap); Start sends it through intake again. The checks (`handover-gate.ts` `handoverGaps`, run from `task-coordinator.ts` `runIntakeChecks`, with or without a supervisor):
@@ -157,7 +157,7 @@ spent: { rounds: number; runs: number; costUsd: number; activeMs: number; grante
 ```
 
 - A **round** is one pass of developing and checking: the first development, each fix round after a review, each recovery round after a diagnosis. It counts once however many repositories it spans, so a task across three repositories is not stopped three times sooner. `runs` counts every agent run (dev, diagnosis, review, verifier) for the report.
-- Each run's `totalCostUsd` and duration are added when it finishes.
+- Each run's `totalCostUsd` and duration are added when it finishes. While a run works, `totalCostUsd` is counted from the tokens of each message and the list prices in `model-prices.ts`; the total Claude Code reports at the end replaces that count. A run that was cut off keeps what was counted, and a resumed run adds to it.
 - Retries, diagnoses, rescues and a person's Start **do not reset it**. Only an explicit grant does (below).
 - Limits come from the main repository's settings in `team.json`: `taskBudget: { rounds: 8, hours: 6, costUsd: null }` by default, each configurable per repository; `costUsd: null` means no cost limit. The budget is the backstop; the stall detector (5.3) should stop a stuck task well before it.
 - One guard, `beginRound`, runs before every round. Over budget → what is done opens as a draft pull request (5.6); a repository without pull requests stops for a person instead.
@@ -321,7 +321,7 @@ The judge (5.3) acts between rounds. A developer that keeps busy on the same fai
 
 Progress is only what can be checked: the worktree's diff against the run's base changed, or a call that failed now passes. Notes the agent writes for itself and what it says do not count.
 
-A wait for a background command lasts at most 60 minutes from when it started, so the `task-hours` trip is delayed by at most that. A restarted daemon ends an agent only when the process's start time is within 10 seconds of the run's `spawnedAt`; when the start time cannot be read, it leaves the process alone.
+A wait for a background command lasts at most 60 minutes from when it started, so the `task-hours` trip is delayed by at most that. A restarted daemon ends every process that carries the id of a cut-off run in its environment (`AGENT_FLEET_RUN_ID`), and the recorded agent process when its start time is within 10 seconds of the run's `spawnedAt`. When the start time of a living recorded process cannot be read, or a process does not end, nothing new starts in that worktree and the daemon tries again every 30 seconds.
 
 When it trips: the agent's process tree is ended, the run ends as `succeeded` with `Run.watchdog` set (not as a failure, so no retry and no rescue), and the task goes on as after any developer run: snapshot, verification, review, the ledger (with `stuckRun`), the judge and the ladder. The next round starts a new session (never resumed) and `rounds.md` says what the stuck run was doing. A half-written file is in that round's snapshot; if it breaks a gate, 5.10 puts the best state back. Budget and the ladder bound how many such rounds there are.
 
@@ -453,7 +453,7 @@ Settings to review after the shadow week, and drop if nobody needs to change the
 | Questions (5.12) | `goal-verdict.ts` `readQuestions`; `task-coordinator.ts` `recordQuestions`, the gate in `complete`, `## Assumptions to confirm` in the pull request; app `TaskDetail.tsx` |
 | Collisions (5.13) | `task-coordinator.ts` `waitForClaimHolder`, `installWhereDependenciesChanged`; `orchestrator.ts` `installInWorktree` |
 | Watchdog, guard (5.14) | `run-watchdog.ts`; `orchestrator.ts` `watchdogFor`, `tripWatchdog`, `guard`, `finishRun`; `task-coordinator.ts` `stuckRunOf`, the note in `decideNextRound` |
-| Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `process-tree.ts` `processStartedAt` |
+| Restart safety (N6) | `orchestrator.ts` `endOrphanedAgents`; `run-processes.ts` `endRunProcesses`; `run-continuation.ts`; `task-coordinator.ts` `continueInterruptedRuns`; `process-tree.ts` `processStartedAt` |
 | Measuring N1 | `shared/src/handover.ts`; `scripts/handover-report.ts` |
 | Less waste, code review, summary (5.19) | `task-coordinator.ts` `skipQc`, `carriedCriteria`, `mergeCarried`, `checkProofs`, `startCodeReview`, `finishCodeReview`, `summaryOf`; app `TaskDocumentTabs.tsx` |
 | Intake in the chat, proof files (5.18) | `mcp/src/tools.ts` `check_task`, `create_task` `checked`; `orchestrator.ts` `checkTask`, `probeOnTarget`, `requiresIssue`; `task-coordinator.ts` `checkDraft`, `finishPreCheckedIntake`, `checkProofs`; `handover-gate.ts` `planProofs`, `criteriaWithoutProof`; `acceptance-proof.ts` (files) |

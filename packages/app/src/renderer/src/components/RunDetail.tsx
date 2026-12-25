@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Project, Run, RunEvent } from "@agent-fleet/shared";
 import { formatElapsed } from "../console-model";
-import { describeRunEvent, formatCost } from "../format";
+import { describeRunEvent, formatCost, resumeTimesOf } from "../format";
 import { GatherBadge } from "./GatherBadge";
 import { StatusBadge } from "./StatusBadge";
 
@@ -77,6 +77,12 @@ export function RunDetail({ run, project, events, now, onStopRun, onLoadDiff, on
         <dd>{project?.name ?? "unknown"}</dd>
         <dt>Time</dt>
         <dd className="mono">{formatElapsed(run, now)}</dd>
+        {resumeTimesOf(run, now) && (
+          <>
+            <dt>Resumed</dt>
+            <dd data-testid="run-resumed">{resumeTimesOf(run, now)}</dd>
+          </>
+        )}
         <dt>Cost</dt>
         <dd className="mono">{formatCost(run.totalCostUsd)}</dd>
         <dt>Denied</dt>

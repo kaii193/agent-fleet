@@ -97,6 +97,7 @@ export interface PullRequestReviewerHost {
   startReviewRun(spec: ReviewRunSpec): Promise<Run>;
   findRun(runId: string): Run | undefined;
   removeRunWorktree(runId: string): Promise<void>;
+  isEnabled(): boolean;
   isMergeEnabled(): boolean;
   testAccountsOf(projectId: string): TestAccount[];
   fixTasksOf(url: string): Task[];
@@ -494,7 +495,7 @@ export class PullRequestReviewer {
       await this.requestFixes();
     }
     await this.startReviews();
-    if (this.host.isMergeEnabled()) await this.postStatuses();
+    await this.postStatuses(() => this.host.isMergeEnabled());
     this.lastPolledAt = this.host.now().toISOString();
     const watched = this.host.repositories();
     const counts = [...this.reviews.values()].reduce<Record<string, number>>((tally, review) => ({ ...tally, [review.decision]: (tally[review.decision] ?? 0) + 1 }), {});
@@ -593,17 +594,18 @@ export class PullRequestReviewer {
     if ([refreshed.decision, ...refreshed.reasons].join("\n") === shownBefore) return;
     this.host.notify(this.list());
     await this.polling;
-    if (this.host.isMergeEnabled()) await this.postStatuses();
+    await this.postStatuses(() => this.host.isEnabled() && this.host.isMergeEnabled());
     await this.save();
   }
 
-  private postStatuses(): Promise<void> {
-    this.posting = this.posting.then(() => this.postChangedStatuses());
+  private postStatuses(mayPost: () => boolean): Promise<void> {
+    this.posting = this.posting.then(() => this.postChangedStatuses(mayPost));
     return this.posting;
   }
 
-  private async postChangedStatuses(): Promise<void> {
+  private async postChangedStatuses(mayPost: () => boolean): Promise<void> {
     for (const review of this.reviews.values()) {
+      if (!mayPost()) return;
       const body = statusCommentOf(review, this.host.isMergeEnabled());
       if (!body || body === review.statusComment) continue;
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
@@ -659,10 +661,10 @@ export class PullRequestReviewer {
       changedFiles: this.files.get(review.id) ?? [],
       log: problem === "review-findings" ? condenseReviewReport(report, MAX_REPORT_LENGTH) : report.slice(-MAX_LOG_LENGTH),
     };
+    const whyStandardIsRefused = `mô tả viết sẵn cho task sửa không qua được cửa kiểm tra (${gapReasonsText(standardGaps)})`;
     const first = await this.writeFixTask(review, context);
     if (!first) {
-      if (standardGaps.length > 0) this.giveUpFixing(review, `mô tả viết sẵn cho task sửa không qua được cửa kiểm tra (${gapReasonsText(standardGaps)})`);
-      else await this.startFixTask(review, standard);
+      await this.startStandardFix(review, standard, standardGaps, whyStandardIsRefused);
       return;
     }
     if (this.isUnfixable(review, first)) return;
@@ -673,14 +675,23 @@ export class PullRequestReviewer {
       return;
     }
     const second = await this.writeFixTask(review, { ...context, previous: { description: first.description, goal: first.goal, gaps: gaps.map((gap) => gap.detail) } });
-    if (second && this.isUnfixable(review, second)) return;
-    const secondSpec = second ? this.writtenFixSpec(review, second) : null;
-    const remaining = secondSpec ? this.host.fixTaskGaps(secondSpec) : gaps;
-    if (secondSpec && remaining.length === 0) {
+    if (!second) {
+      await this.startStandardFix(review, standard, standardGaps, `lần gọi agent viết lại task sửa bị lỗi, và ${whyStandardIsRefused}`);
+      return;
+    }
+    if (this.isUnfixable(review, second)) return;
+    const secondSpec = this.writtenFixSpec(review, second);
+    const remaining = this.host.fixTaskGaps(secondSpec);
+    if (remaining.length === 0) {
       await this.startFixTask(review, secondSpec);
       return;
     }
     this.giveUpFixing(review, `đã viết task sửa hai lần mà vẫn chưa giao được cho agent (${gapReasonsText(remaining)})`);
+  }
+
+  private async startStandardFix(review: PullRequestReview, standard: FixTaskSpec, gaps: readonly HandoverGap[], whyRefused: string): Promise<void> {
+    if (gaps.length > 0) this.giveUpFixing(review, whyRefused);
+    else await this.startFixTask(review, standard);
   }
 
   private fixTaskNotCreated(review: PullRequestReview, error: unknown): void {

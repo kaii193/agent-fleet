@@ -104,7 +104,7 @@ export function selectAttentionRuns(runs: readonly Run[], now: Date): Run[] {
 export function formatElapsed(run: Run, now: Date): string {
   if (!run.startedAt) return "not started";
   const end = run.finishedAt ? new Date(run.finishedAt) : now;
-  const totalSeconds = Math.max(0, Math.round((end.getTime() - new Date(run.startedAt).getTime()) / MS_PER_SECOND));
+  const totalSeconds = Math.max(0, Math.round((end.getTime() - new Date(run.startedAt).getTime() - (run.sleptMs ?? 0)) / MS_PER_SECOND));
   const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
   if (minutes < 1) return `${totalSeconds}s`;
   if (minutes < MINUTES_PER_HOUR) return `${minutes}m`;

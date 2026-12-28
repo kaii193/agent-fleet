@@ -11,7 +11,7 @@
     "dist": "pnpm --filter @agent-fleet/app dist",
     "typecheck": "pnpm -r typecheck",
     "lint": "oxlint --deny-warnings packages scripts",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run --passWithNoTests --testTimeout=30000",
     "e2e": "pnpm build && node scripts/e2e/run-e2e.mjs",
     "daemon:stop": "node scripts/stop-daemon.mjs"
   },

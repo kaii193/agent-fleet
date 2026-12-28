@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { text } from "node:stream/consumers";
 
 const SLOW_REPLY_MS = 3_000;
@@ -41,7 +41,14 @@ if (input.includes("answer slowly")) await new Promise((done) => setTimeout(done
 if (kind === "card" && title.includes("answer when released")) {
   while (!existsSync(process.env.AGENT_FLEET_FAKE_SUMMARY_RELEASE)) await new Promise((done) => setTimeout(done, RELEASE_POLL_MS));
 }
-if (title.includes("fake model fails")) {
+
+function isFirstCardCall() {
+  const calls = readFileSync(process.env.AGENT_FLEET_FAKE_SUMMARY_LOG, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return calls.filter((call) => call.kind === "card" && call.title === title).length === 1;
+}
+
+const isFailingOnce = kind === "card" && title.includes("fails the first time") && isFirstCardCall();
+if (title.includes("fake model fails") || isFailingOnce) {
   process.stderr.write("the fake model fails on purpose");
   process.exitCode = 1;
 } else process.stdout.write(replyTo(input));

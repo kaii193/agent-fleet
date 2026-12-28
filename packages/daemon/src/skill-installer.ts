@@ -32,10 +32,15 @@ const SKILL_PREFIX = "af-";
 const STAGED_NEW_DIR = "new";
 const STAGED_OLD_DIR = "old";
 
+// Stands in EARLIER_RELEASE_HASHES where an entry was removed. It is no content hash, so it matches no copy.
+export const REMOVED_RELEASE = "removed release";
+
 // Every released version of each skill, oldest first, the current one last. Append only: a version's
 // place in its list is the revision in the marker, which tells an older app that a copy is newer.
 // scripts/install.mjs once copied skills without a marker; a copy that equals any version here was
 // never edited. scripts/e2e/skill-history-check.ts fails when a version is missing or misplaced.
+// A removed entry leaves REMOVED_RELEASE in its place: later versions must keep their revision, or an
+// app with the longer table overwrites a newer copy.
 export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>> = {
   "af-brainstorm": ["40d854aa576b74ebc1f23a22eb222f9bac273d2a1876eefb4214b9bbb65a6244"],
   "af-brd-format": ["baa8fc7648ccb40b5cb0b605cddfe98bd0c39b0ae2bdeb636ef8ceec13815f8b"],
@@ -90,7 +95,7 @@ export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>>
   ],
   "af-start-coding": [
     "a30483e11725d8ff41c6e8eae6786a4bb513f0d5de8dee20e0266c79449b6e68",
-    "470430eaeda7d89a494b3e6ef9bab2fa28543ec8a74581ae4d1e3b72cfae0f3d",
+    REMOVED_RELEASE,
     "4f9a0d5433db334d03f4552bbd7c59e072fc91059d00cac01a058cd975355316",
   ],
   "af-write-requirement": ["7684b86085596442e3ed727451a9ca94d7c55a0c2c7567705b42cae670945ff5"],

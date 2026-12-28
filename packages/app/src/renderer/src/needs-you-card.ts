@@ -1,5 +1,6 @@
 import type { Task, TaskCardKind, TaskCardNote, TaskCardSummary } from "@agent-fleet/shared";
 import { cardNoteOf, gapCardTodoOf, gapReasonsText, groupSetupTodos, handoverGapsShownOf, isCardText, isManualCriterionTodo, isSameCardNote, isSuspectTodo, MAX_CARD_NOTE_ITEMS, mergeReasonsShownOf, personTodoText, setupCountText, suspectSummaryOf, type CardSentences } from "@agent-fleet/shared";
+import { blockedCardOf } from "./blocked-dependency";
 import { groupKeyOf, pullRequestsOf, type BoardContext } from "./board-groups";
 import { setupTargetsOf } from "./board-pull-requests";
 
@@ -107,7 +108,9 @@ function refusedCardOf(task: Task): NeedsYouCard | null {
   return { ...firstUsable(candidates, TEMPLATES.refused), note: null };
 }
 
-function decisionCardOf(task: Task): NeedsYouCard {
+function decisionCardOf(task: Task, board: BoardContext): NeedsYouCard {
+  const blocked = blockedCardOf(task, board.tasksById);
+  if (blocked) return { ...blocked, note: null };
   if (task.stage === "awaiting-approval") return { ...(task.steps[task.stepIndex]?.role === "plan" ? PLAN_APPROVAL : RESULT_APPROVAL), note: null };
   if (task.stage === "needs-input") return summarizedCard(task, "needs-input", [task.readinessNote]);
   return refusedCardOf(task) ?? summarizedCard(task, "stopped", [task.needsPerson || task.failureReason]);
@@ -122,7 +125,7 @@ export function needsYouCardOf(task: Task, board: BoardContext): NeedsYouCard | 
     case "rescue-gave-up":
       return summarizedCard(task, "rescue", [task.rescueGaveUp?.rootCause ?? null, task.rescueGaveUp?.needed ?? null]);
     case "decide":
-      return decisionCardOf(task);
+      return decisionCardOf(task, board);
     default:
       return null;
   }

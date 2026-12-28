@@ -11,13 +11,14 @@ import { isManualCriterion } from "./handover-gate.ts";
 
 const BACKTICKED_PATTERN = /`([^`]+)`/g;
 const SCRIPT_RUNNER_PATTERN = /(?<![^\s(,;:])(pnpm|npm|yarn) run (?=\S)/g;
-const TEST_RUN_PATTERN = /(?:^|[\s/])(?:(?:unit)?tests?(?::[\w:-]+)?|pytest|vitest|jest)(?=\s|$)/;
+const TEST_RUN_PATTERN = /(?:^|[\s/])(?:(?:unit)?tests?(?::[\w:-]+)?|pytest|vitest|jest|node\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*--test)(?=\s|$)/;
 // "pnpm test", "pnpm exec vitest run": a test runner told nothing about which tests to run. A script
 // with a suffix, such as "pnpm test:e2e", is a suite of its own.
 const BARE_TEST_RUN_PATTERN = /^(?:[a-z]+ (?:exec )?)?(?:(?:unit)?tests?|pytest|vitest|jest)(?: (?:--)?run)?$/;
 const NAMED_SUITE_PATTERN = /(?<![\p{L}\d])(?:unit)?tests?:\w/iu;
 const LINTER_PATTERN = /\b(?:eslint|tsc|prettier|biome|ruff|mypy|lint|typecheck)\b/;
 const NO_TESTS_PATTERN = new RegExp(`${LINTER_PATTERN.source}|\\b(?:build|format|fmt|audit)\\b`);
+const CHANGE_FOLDER_PATTERN = /^cd\s/;
 const NEGATION = "(?:not|never|without|don't|không)(?![\\p{L}])[^.;,\\n]{0,30}";
 // "all tests of the cart" is a part of the suite; "all tests of the repository" is the suite.
 const NARROWED = "\\s+(?:for|of|in|about|under|on|named|matching|của|cho|trong|về|ở|thuộc|liên quan)(?![\\p{L}])(?!\\s+(?:the\\s+|this\\s+|cả\\s+)?(?:repo|repository|project|dự án)(?![\\p{L}]))";
@@ -76,7 +77,7 @@ interface CheckKind {
   name: RegExp;
   isRunBy: (command: string) => boolean;
 }
-const TESTS: CheckKind = { name: /(?<![\p{L}\d])(?:tests?|suites?|kiểm thử)(?![\p{L}\d])/iu, isRunBy: runsTests };
+const TESTS: CheckKind = { name: /(?<![\p{L}\d])(?:tests?|suites?|kiểm thử)(?![\p{L}\d])/iu, isRunBy: mayRunTests };
 const LINT: CheckKind = { name: /(?<![\p{L}\d])lint(?![\p{L}\d])/iu, isRunBy: (command) => /\b(?:eslint|oxlint|biome|ruff|lint)\b/.test(command) };
 const TYPECHECK: CheckKind = { name: /(?<![\p{L}\d])typecheck(?![\p{L}\d])/iu, isRunBy: (command) => /\b(?:tsc|mypy|typecheck)\b/.test(command) };
 const CHECK_KINDS = [TESTS, LINT, TYPECHECK];
@@ -96,7 +97,7 @@ function normalized(command: string): string {
 function partsThatMustPass(gate: string): string[] {
   const { parts, isOpaque } = parseCommand(gate);
   const collapse = (text: string) => text.trim().replace(/\s+/g, " ").replace(/ ?&& ?/g, " && ");
-  if (isOpaque || collapse(parts.join(" && ")) !== collapse(gate) || parts.some((part) => /^cd\s/.test(part))) return [];
+  if (isOpaque || collapse(parts.join(" && ")) !== collapse(gate) || parts.some((part) => CHANGE_FOLDER_PATTERN.test(part))) return [];
   return parts.map(normalized);
 }
 
@@ -154,6 +155,11 @@ function runsTests(command: string): boolean {
   return TEST_RUN_PATTERN.test(command) && !LINTER_PATTERN.test(command);
 }
 
+// A command of an unknown kind, such as "make check", may run tests too.
+function mayRunTests(command: string): boolean {
+  return runsTests(command) || !(NO_TESTS_PATTERN.test(command) || CHANGE_FOLDER_PATTERN.test(command));
+}
+
 function proofOf(criterion: string): string | null {
   return isManualCriterion(criterion) ? null : splitCriterion(criterion).proof;
 }
@@ -209,11 +215,6 @@ function checksOfKind(kind: CheckKind, gates: readonly string[]): string[] {
   return gates.flatMap(checksRunBy).filter((check) => commandParts(check).some(kind.isRunBy));
 }
 
-// With no gate known to run tests, one of an unknown kind, such as "make check", may be the suite.
-function mayRunTests(gates: readonly string[]): boolean {
-  return gates.some((gate) => !NO_TESTS_PATTERN.test(gate));
-}
-
 // The gates a proof asks for run every check that the criterion names.
 function coversNamedChecks(criterion: string, asked: readonly string[], gates: readonly string[]): boolean {
   const covered = new Set(asked.flatMap(checksRunBy));
@@ -223,7 +224,7 @@ function coversNamedChecks(criterion: string, asked: readonly string[], gates: r
   if (named.isEveryCheck && !areCovered(gates.flatMap(checksRunBy))) return false;
   return named.kinds.every((kind) => {
     const checks = checksOfKind(kind, gates);
-    return checks.length > 0 ? areCovered(checks) : kind === TESTS && mayRunTests(asked);
+    return checks.length > 0 && areCovered(checks);
   });
 }
 
@@ -255,7 +256,7 @@ export function gateCommandsProving(criterion: string, gates: readonly string[])
 // cover there. The gates of another repository then cannot prove the criterion either.
 export function leavesNamedCheckUncovered(criterion: string, gates: readonly string[]): boolean {
   const named = checksNamedIn(criterion, gates);
-  const hasNamedCheck = named.gates.length > 0 || (named.isEveryCheck && gates.length > 0) || named.kinds.some((kind) => checksOfKind(kind, gates).length > 0 || (kind === TESTS && mayRunTests(gates)));
+  const hasNamedCheck = named.gates.length > 0 || (named.isEveryCheck && gates.length > 0) || named.kinds.some((kind) => checksOfKind(kind, gates).length > 0);
   return hasNamedCheck && gateCommandsProving(criterion, gates).length === 0;
 }
 

@@ -156,6 +156,7 @@ const reviewSchema = z.object({
   unfixableReason: z.string().nullable().default(null),
   fixTaskStop: z.string().nullable().default(null),
   isFixTaskRunning: z.boolean().default(false),
+  isFixPushed: z.boolean().default(false),
   fixError: z.string().nullable().default(null),
   statusComment: z.string().nullable().default(null),
 });
@@ -236,10 +237,17 @@ function requestedFixTaskOf(facts: Facts): string | null {
   return (facts.fixTaskIds ?? []).at(-1)?.slice(0, 8) ?? null;
 }
 
+// A fix task lands by merging into the pull request's own branch, which leaves a merged landing with no link.
+function hasPushedFix(task: Task | undefined): boolean {
+  return task?.stage === "done" && task.landings.some((landing) => landing.state === "merged" && landing.prUrl === null && landing.projectId === task.homeProjectId);
+}
+
 function fixTaskNoteOf(facts: Facts, runningNote: (fixTask: string) => string): string {
   const fixTask = requestedFixTaskOf(facts);
   if (!fixTask) return "";
-  return ` · ${facts.isFixTaskRunning ? runningNote(fixTask) : `Agent Fleet fix task ${fixTask} ended, no new commit on the pull request yet`}`;
+  if (facts.isFixTaskRunning) return ` · ${runningNote(fixTask)}`;
+  if (facts.isFixPushed) return ` · Agent Fleet fix task ${fixTask} pushed its fix to the pull request, waiting for the next check`;
+  return ` · Agent Fleet fix task ${fixTask} ended, no new commit on the pull request yet`;
 }
 
 function blockedUntilFixed(facts: Facts, problem: string, stillFailing: string): { decision: PullRequestDecision; reasons: string[] } {
@@ -290,6 +298,7 @@ export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boole
   const afterMerge = afterMergeOf(review);
   const forPerson = openSetupTodos(review.manualChecks, done).map(personTodoText);
   const fixTask = review.isFixTaskRunning ? requestedFixTaskOf(review) : null;
+  const pushedFixTask = review.isFixPushed && !review.isFixTaskRunning ? requestedFixTaskOf(review) : null;
   const whyNoFix = whyNoFixIsComing(review);
   const lines = [
     STATUS_COMMENT_MARKER,
@@ -298,6 +307,7 @@ export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boole
     "",
     ...(review.decision === "blocked" ? bulletsOf("Lý do", review.reasons) : []),
     ...(review.decision === "blocked" && fixTask ? [`Agent Fleet đang sửa bằng task \`${fixTask}\`.`, ""] : []),
+    ...(review.decision === "blocked" && pushedFixTask ? [`Task \`${pushedFixTask}\` đã đẩy bản sửa lên pull request, đang chờ lần kiểm tra tiếp theo.`, ""] : []),
     ...(review.decision === "blocked" && review.fixError ? [`Agent Fleet chưa tạo được task sửa: ${review.fixError}`, ""] : []),
     ...(review.decision === "needs-human" && forPerson.length > 0 && whyNoFix ? bulletsOf("Lý do", review.reasons) : []),
     ...(review.decision === "needs-human" ? (forPerson.length > 0 ? bulletsOf("Cần người làm (tích ô trong mô tả PR khi xong; PR Reviewer Worker tự merge khi mọi ô được tích)", forPerson, true) : bulletsOf("Lý do", review.reasons)) : []),
@@ -581,7 +591,8 @@ export class PullRequestReviewer {
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
     const lastFixTaskId = (facts.fixTaskIds ?? []).at(-1);
     const fixTask = lastFixTaskId ? this.host.fixTaskStandingOf(facts.projectId, lastFixTaskId) : null;
-    const known = { ...facts, fixTaskStop: fixTask?.stop ?? null, isFixTaskRunning: fixTask?.isRunning ?? false };
+    const isFixPushed = hasPushedFix(this.host.fixTasksOf(facts.url).find((task) => task.id === lastFixTaskId));
+    const known = { ...facts, fixTaskStop: fixTask?.stop ?? null, isFixTaskRunning: fixTask?.isRunning ?? false, isFixPushed };
     this.reviews.set(facts.id, { ...known, mergedAt: null, ...requireVerification(holdForEarlier(decide(known), this.host.waitsForPullRequest(facts.url)), this.host.verificationOfPullRequest(facts.url)) });
   }
 

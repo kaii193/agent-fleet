@@ -130,8 +130,9 @@ export const TARGET_BRANCH = "nhánh đích";
 export const PULL_REQUEST_BRANCH = "nhánh của pull request";
 
 // How each criterion will be proven, judged at intake: its planned command must run on the target
-// branch and fail there, before the change. A criterion the repository's gates prove needs no such
-// command: a gate passes there already. The gates are one list per repository the task may change.
+// branch and fail there, before the change. Only a criterion that promises no more than that nothing
+// else breaks, proven by the repository's gates, needs no such command: a gate passes there already,
+// which is why it proves no new behaviour. The gates are one list per repository the task may change.
 // probed is null when the repository turned probing off.
 export function planProofs(criteria: readonly string[], plan: readonly (string | null)[], probed: readonly ProbedCommand[] | null, allowed: readonly string[], place = TARGET_BRANCH, gateLists: readonly (readonly string[])[] = []): { proofPlan: PlannedProof[]; problems: string[] } {
   const results = new Map((probed ?? []).map((result) => [result.command, result]));

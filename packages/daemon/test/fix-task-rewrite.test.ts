@@ -51,21 +51,22 @@ function supervisorAnswerTo(prompt: string): string {
   return ["Risk: low", "Commit: fix(shop): repair the cart", "Issue: not-required", "Reasons: small", "Uncovered: none", "Spec: none", ...proofs].join("\n");
 }
 
-// The supervisor of the intake answers at once; a developer keeps working until it is stopped.
-function fakeClaude(input: StartClaudeRunInput) {
+// The supervisor of the intake answers once `mayAnswer` settles; a developer keeps working until it is stopped.
+const fakeClaude = (mayAnswer: Promise<void>) => (input: StartClaudeRunInput) => {
   let finish: (exit: ClaudeRunExit) => void = () => undefined;
   const finished = new Promise<ClaudeRunExit>((done) => {
     finish = done;
   });
   if (basename(input.cwd).startsWith("supervise")) {
-    setTimeout(() => {
+    const answer = () => {
       input.onEvent({ kind: "session-started", sessionId: "s", cwd: input.cwd, model: "fake" });
       input.onEvent({ kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 1, totalCostUsd: 0, resultText: supervisorAnswerTo(input.prompt) });
       finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
-    }, 5);
+    };
+    void mayAnswer.then(() => setTimeout(answer, 5));
   }
   return { pid: undefined, finished, stop: async () => finish({ outcome: "exited", exitCode: 1, stderrTail: "" }) };
-}
+};
 
 async function seededState(): Promise<DaemonState> {
   const seeded = await createStateWithTasks(join(work, "tasks"), [{}]);
@@ -87,7 +88,7 @@ interface GitHub {
 
 const failingPullRequest = (): GitHub => ({ pullRequest: { number: 1, title: "Thêm giỏ hàng", url: URL, body: "", headRef: "cart", headSha: createBranch(shop, "cart"), baseRef: "main", isDraft: false, labels: [], mergeable: "MERGEABLE", checks: "failing", failingChecks: ["test"], files: ["src/cart.mjs"] } });
 
-async function openFleet(texts: ReadonlyArray<(title: string) => WrittenFixTask>, { state, github = failingPullRequest(), stateOnGitHub = () => "OPEN" }: { state?: DaemonState; github?: GitHub; stateOnGitHub?: () => "OPEN" | "MERGED" } = {}) {
+async function openFleet(texts: ReadonlyArray<(title: string) => WrittenFixTask>, { state, github = failingPullRequest(), stateOnGitHub = () => "OPEN", mayAnswer = Promise.resolve() }: { state?: DaemonState; github?: GitHub; stateOnGitHub?: () => "OPEN" | "MERGED"; mayAnswer?: Promise<void> } = {}) {
   const loaded = state ?? (await seededState());
   const events = new Map<string, RunEvent[]>();
   const saved: DaemonState[] = [];
@@ -106,7 +107,7 @@ async function openFleet(texts: ReadonlyArray<(title: string) => WrittenFixTask>
   const { orchestrator } = await createFleetIn(join(work, "tasks"), {
     store: { load: async () => loaded, save: async (next) => void saved.push(structuredClone(next)) },
     runLog: { append: (runId, event) => void events.set(runId, [...(events.get(runId) ?? []), event]), close: async () => undefined, read: async (runId) => events.get(runId) ?? [] },
-    startRun: fakeClaude,
+    startRun: fakeClaude(mayAnswer),
     prepareWorktree: prepareRunWorktree,
     deleteWorktree: deleteRunWorktree,
     landingGit: { ...systemLandingGit, mergeCommitOf: async () => null, pullRequestState: async () => stateOnGitHub(), pullRequestBase: async () => "main", pullRequestFacts: async () => ({ setupTodos: [], isDraft: false, mergeable: "UNKNOWN", checks: "failing", failingChecks: ["test"] }) },
@@ -128,12 +129,15 @@ async function openFleet(texts: ReadonlyArray<(title: string) => WrittenFixTask>
   const review = (): PullRequestReview | undefined => orchestrator.listPullRequestReviews()[0];
   const fixTasks = (): Task[] => orchestrator.listTasks().filter((task) => task.fixesPullRequest?.url === URL);
   const isIntakeOver = ({ stage, devRunIds }: Task) => stage === "failed" || stage === "rejected" || devRunIds.length > 0;
+  const intakeEnds = async () => {
+    await vi.waitFor(() => expect(fixTasks().every(isIntakeOver)).toBe(true), WAIT);
+    await vi.waitFor(() => expect(fixTasks().every((task) => task.stage !== "failed" || review()?.pendingFix === "rewrite" || ["needs-human", "skipped"].includes(review()?.decision ?? ""))).toBe(true), WAIT);
+  };
   const poll = async () => {
     await orchestrator.reviewPullRequestsNow(undefined);
-    await vi.waitFor(() => expect(fixTasks().every(isIntakeOver)).toBe(true), WAIT);
-    await vi.waitFor(() => expect(fixTasks().every((task) => task.stage !== "failed" || review()?.pendingFix === "rewrite" || review()?.decision === "needs-human")).toBe(true), WAIT);
+    await intakeEnds();
   };
-  return { orchestrator, github, writes, review, fixTasks, poll, saved };
+  return { orchestrator, github, writes, review, fixTasks, intakeEnds, poll, saved };
 }
 
 describe("a fix task that intake refused", () => {
@@ -284,6 +288,69 @@ describe("a fix task that intake refused", () => {
     expect(refusalOf("rescuer-off")).toBeUndefined();
     expect(refusalOf("no-developer")).toBeUndefined();
     expect(refusalOf("no-proof", true)).toBeUndefined();
+  });
+});
+
+describe("a refused fix task while the worker does not act on its pull request", () => {
+  const WORKER_OFF: WorkerSettings = { ...PR_WORKER, isEnabled: false };
+
+  it("is written again, not closed as repaired, when a person checks now with the worker off", async () => {
+    const { fixTasks, orchestrator, poll, review, writes } = await openFleet([PROVES_NOTHING, READY]);
+    await poll();
+    const [refused] = fixTasks();
+    await orchestrator.saveWorkerSettings(WORKER_OFF);
+
+    await poll();
+
+    expect(writes).toHaveLength(2);
+    expect(fixTasks()).toMatchObject([{ id: refused?.id, stage: "developing", failureReason: null }]);
+    expect(review()).toMatchObject({ pendingFix: null, fixRewrites: { count: 1 } });
+  });
+
+  it("is promised no rewrite when the worker is turned off during its intake, until it is on again", async () => {
+    let answer: () => void = () => undefined;
+    const mayAnswer = new Promise<void>((done) => {
+      answer = done;
+    });
+    const { fixTasks, intakeEnds, orchestrator, poll, review, writes } = await openFleet([PROVES_NOTHING, READY], { mayAnswer });
+    await orchestrator.reviewPullRequestsNow(undefined);
+    await vi.waitFor(() => expect(fixTasks()).toMatchObject([{ stage: "checking" }]), WAIT);
+    await orchestrator.saveWorkerSettings(WORKER_OFF);
+    answer();
+    await intakeEnds();
+    const [refused] = fixTasks();
+
+    expect(refused).toMatchObject({ stage: "failed", stopKind: "not-ready" });
+    expect(review()).toMatchObject({ decision: "needs-human", pendingFix: null });
+    expect(writes).toHaveLength(1);
+
+    await orchestrator.saveWorkerSettings(PR_WORKER);
+    await vi.waitFor(() => expect(writes).toHaveLength(2), WAIT);
+    await poll();
+    expect(fixTasks()).toMatchObject([{ id: refused?.id, stage: "developing" }]);
+  });
+
+  it.each<[string, Partial<OpenPullRequest>]>([
+    ["is a draft", { isDraft: true }],
+    ["is labelled wip", { labels: ["wip"] }],
+    ["is labelled do-not-merge", { labels: ["do-not-merge"] }],
+  ])("is promised no rewrite while the pull request %s, and is written again once it is ready", async (_what, skipped) => {
+    const { fixTasks, github, poll, review, writes } = await openFleet([PROVES_NOTHING, READY]);
+    await poll();
+    const [refused] = fixTasks();
+    const ready = github.pullRequest;
+    github.pullRequest = { ...ready, ...skipped };
+    for (let check = 0; check < 4; check++) await poll();
+
+    expect(review()).toMatchObject({ decision: "skipped", pendingFix: null });
+    expect(writes).toHaveLength(1);
+    expect(fixTasks()).toMatchObject([{ id: refused?.id, stage: "failed", stopKind: "not-ready" }]);
+
+    github.pullRequest = ready;
+    await poll();
+
+    expect(writes).toHaveLength(2);
+    expect(fixTasks()).toMatchObject([{ id: refused?.id, stage: "developing" }]);
   });
 });
 

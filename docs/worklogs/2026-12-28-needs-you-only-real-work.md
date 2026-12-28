@@ -38,13 +38,14 @@ The PR Reviewer Worker merges a pull request whose only open point is old tests 
 - A refused task that used up its rewrites stays in "Waiting for fix" until the next check closes it, so there is never a second card.
 - When no agent review will come (worker off, draft, skipped), old tests show to the person as before.
 - A review that still blocks after the base went in goes to a person.
+- A refused fix task is promised a rewrite only while the worker is on, in merge mode, covers the repository and does not skip the pull request (draft, `wip`, `do-not-merge`); otherwise its card is in "Decide or approve". The daemon and the board both check it: nothing recomputes the saved value once the worker is off. "Check now" with the worker off still writes the task again.
 - A saved activity of an unknown kind made the whole activity log unreadable, so the two new kinds are in its schema.
 - A QC report was read wrongly: a code block opened on the line of its label (``**Bằng chứng:** ``` ``) was not seen as open, so its end counted as a start. From there on Agent Fleet lost whole criteria and their files, and refused the criterion for real setup with "QC ghi Đạt nhưng không lưu tệp đầu ra nào" although the file was there. `code-fence.ts` in `packages/shared` now decides this for the QC report, the late-round review report and the task text.
 
 ## How to verify
 
 ```bash
-pnpm exec vitest run packages/daemon/test/reviewed-test-change-merge.test.ts packages/daemon/test/fix-task-rewrite.test.ts packages/app/src/renderer/src/needs-you-only-real-work.test.ts packages/daemon/test/auto-merge-setup.test.ts
+pnpm exec vitest run packages/daemon/test/reviewed-test-change-merge.test.ts packages/daemon/test/fix-task-rewrite.test.ts packages/app/src/renderer/src/needs-you-only-real-work.test.ts packages/app/src/renderer/src/fix-pr-21.test.ts packages/daemon/test/auto-merge-setup.test.ts
 node scripts/e2e/reviewed-test-change-check.ts
 node scripts/e2e/needs-you-only-real-work-check.ts
 ```
@@ -57,6 +58,7 @@ The first argument of the last script is the folder for the screenshots.
 New tests on the old code   41 failed | 32 passed (73)
 New tests on the new code   73 passed (73); 93 passed (93) with the cases for what a fix task changed; 141 passed (141) with the ways a command picks a test; 180 passed (180) with the files an agent may confirm (31 of those cases failed before); 195 passed (195) with the rewrite for another problem, several repositories and no CI, and pull-request-body.test.ts
 Reading a report            8 failed | 17 passed (25) without the new rule for a code block, 25 passed (25) with it
+A rewrite nobody will do    fix-pr-21.test.ts and fix-task-rewrite.test.ts: 19 failed | 19 passed (38) before the change, 38 passed (38) with it
 Types                       tsc clean in shared, app, daemon and mcp
 reviewed-test-change-check.ts       41/41 checks passed
 needs-you-only-real-work-check.ts   19/19 checks passed

@@ -1,8 +1,18 @@
 const VERSION = /^\d+\.\d+\.\d+$/;
+const VERSION_TAG_REF = /^refs\/tags\/v(\d+\.\d+\.\d+)(\^\{\})?$/;
 const PACKAGE_PATH = "packages/app/package.json";
 
 export const COMMIT_PLACEHOLDER = "<commit>";
 export const COMMIT_STEP = "commit";
+
+const STEPS_OF_STAGE = {
+  build: ["set-version", "install", "typecheck", "lint", "test", "package"],
+  publish: ["draft", "compare", "publish"],
+};
+
+export function isVersion(value) {
+  return typeof value === "string" && VERSION.test(value);
+}
 
 export function nextPatchOf(version) {
   const [major, minor, patch] = version.split(".").map(Number);
@@ -17,6 +27,47 @@ export function isHigherVersion(candidate, current) {
 
 export function installerNameOf(version) {
   return `Agent-Fleet-Setup-${version}.exe`;
+}
+
+function releaseCommitTitleOf(version) {
+  return `chore(release): v${version}`;
+}
+
+export function newestVersionTag(refs) {
+  const commits = new Map();
+  for (const [commit, ref] of refs) {
+    const [, version, isPeeled] = VERSION_TAG_REF.exec(ref) ?? [];
+    if (!version) continue;
+    if (isPeeled || !commits.has(version)) commits.set(version, commit);
+  }
+  return [...commits].reduce((newest, [version, commit]) => (!newest || isHigherVersion(version, newest.version) ? { version, commit } : newest), null);
+}
+
+export function decideRelease({ packageVersion, newest, headTitle, isHeadReleased, isNewestInHead }) {
+  const isPackageAhead = !newest || isHigherVersion(packageVersion, newest.version);
+  if (newest && isHeadReleased) return { skip: `this commit is already in v${newest.version}, so there is nothing new to release.` };
+  if (isPackageAhead && headTitle === releaseCommitTitleOf(packageVersion)) return { skip: `v${packageVersion} is being released by hand.` };
+  if (newest && !isNewestInHead) return { problem: `The newest release v${newest.version} (${newest.commit.slice(0, 7)}) is not part of this commit's history.` };
+  return { version: isPackageAhead ? packageVersion : nextPatchOf(newest.version) };
+}
+
+export function decideNotesBase({ packageVersion, newest, isNewestCommitLocal }) {
+  if (!newest || isHigherVersion(packageVersion, newest.version)) return { currentVersion: packageVersion, sinceCommit: null };
+  return { currentVersion: newest.version, sinceCommit: isNewestCommitLocal ? newest.commit : null };
+}
+
+export function findTakenVersionProblems({ version, tagRefs }) {
+  if (tagRefs.some(([, ref]) => ref === `refs/tags/v${version}`)) return [`The tag v${version} is already on origin.`];
+  const newest = newestVersionTag(tagRefs);
+  if (newest && !isHigherVersion(version, newest.version)) return [`Version ${version} is not higher than the newest release ${newest.version}.`];
+  return [];
+}
+
+export function findPublishProblems({ built, head, installerSha256, tagRefs }) {
+  const problems = [];
+  if (built.commit !== head) problems.push(`The installer was built from ${built.commit}, but this is ${head}.`);
+  if (built.sha256 !== installerSha256) problems.push(`The installer's sha256 is ${installerSha256}, but the build recorded ${built.sha256}.`);
+  return [...problems, ...findTakenVersionProblems({ version: built.version, tagRefs })];
 }
 
 export function notesFrom(commitTitles) {
@@ -51,12 +102,16 @@ export function buildReleasePlan({ version, notesPath }) {
     run("lint", "pnpm", "lint"),
     run("test", "pnpm", "test"),
     run("package", "pnpm", "dist"),
-    run(COMMIT_STEP, "git", "commit", "-m", `chore(release): ${tag}`, "--", PACKAGE_PATH),
+    run(COMMIT_STEP, "git", "commit", "-m", releaseCommitTitleOf(version), "--", PACKAGE_PATH),
     run("push", "git", "push", "origin", "HEAD:refs/heads/master"),
     run("draft", "gh", "release", "create", tag, installerPath, "--draft", "--target", COMMIT_PLACEHOLDER, "--title", tag, "--notes-file", notesPath),
     { id: "compare", description: `check that GitHub's size and sha256 equal ${installerPath}`, installerPath, tag },
     run("publish", "gh", "release", "edit", tag, "--draft=false", "--latest"),
   ];
+}
+
+export function stepsOfStage(plan, stage) {
+  return plan.filter((step) => STEPS_OF_STAGE[stage].includes(step.id));
 }
 
 export function describeStep(step) {

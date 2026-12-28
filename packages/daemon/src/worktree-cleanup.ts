@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { WorktreeDeletionResult } from "@agent-fleet/shared";
 import { GitCommandError, runGit } from "./git.ts";
 import { removeWorktreeLinks } from "./worktree-prep.ts";
 
 const REMOVE_RETRIES = 3;
+const WORKTREE_LINE_PREFIX = "worktree ";
 
 export interface WorktreeLocation {
   repoPath: string;
@@ -36,22 +38,43 @@ async function isMergedIntoHead(repoPath: string, branch: string): Promise<boole
   }
 }
 
-async function unlockWorktreeIfLocked(repoPath: string, worktreePath: string): Promise<void> {
+async function realPathOfNearestExisting(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    const parent = dirname(path);
+    if (parent === path) return path;
+    return join(await realPathOfNearestExisting(parent), basename(path));
+  }
+}
+
+async function comparablePath(path: string): Promise<string> {
+  return (await realPathOfNearestExisting(path)).replaceAll("\\", "/").toLowerCase();
+}
+
+async function lockedWorktreePaths(repoPath: string): Promise<string[]> {
   const listing = await runGit(["worktree", "list", "--porcelain"], repoPath);
-  const normalizedTarget = worktreePath.replaceAll("\\", "/").toLowerCase();
-  const entry = listing
+  return listing
     .split("\n\n")
-    .find((block) => block.split("\n")[0]?.replace("worktree ", "").toLowerCase() === normalizedTarget);
-  const isLocked = entry?.split("\n").some((line) => line.startsWith("locked")) ?? false;
-  if (isLocked) await runGit(["worktree", "unlock", worktreePath], repoPath);
+    .map((block) => block.split("\n"))
+    .filter((lines) => lines.some((line) => line.startsWith("locked")))
+    .flatMap((lines) => lines.filter((line) => line.startsWith(WORKTREE_LINE_PREFIX)))
+    .map((line) => line.slice(WORKTREE_LINE_PREFIX.length));
+}
+
+async function unlockWorktreeIfLocked(repoPath: string, worktreePath: string): Promise<void> {
+  const target = await comparablePath(worktreePath);
+  for (const lockedPath of await lockedWorktreePaths(repoPath)) {
+    if ((await comparablePath(lockedPath)) === target) await runGit(["worktree", "unlock", lockedPath], repoPath);
+  }
 }
 
 async function removeWorktree(repoPath: string, worktreePath: string): Promise<void> {
+  await unlockWorktreeIfLocked(repoPath, worktreePath);
   if (!existsSync(worktreePath)) {
     await runGit(["worktree", "prune"], repoPath);
     return;
   }
-  await unlockWorktreeIfLocked(repoPath, worktreePath);
   await removeWorktreeLinks(worktreePath);
   try {
     await runGit(["-c", "core.longpaths=true", "worktree", "remove", "--force", worktreePath], repoPath);

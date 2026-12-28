@@ -1,5 +1,4 @@
-import { rmSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Run, Task } from "@agent-fleet/shared";
 import { runGit, systemGit } from "../../src/git.ts";
@@ -14,7 +13,9 @@ let openings = 0;
 
 export const tasksRootOf = (work: string): string => join(work, "tasks");
 
-export const removeFolder = (path: string): void => rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+// Not rmSync: on Windows it ignores maxRetries for EPERM, so it fails at once while a process that is
+// just ending still has the folder open. The retries end before the 10 seconds a hook may take.
+export const removeFolder = (path: string): Promise<void> => rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
 
 export async function createStateWithRepository(work: string, gates: string[] = []): Promise<DaemonState> {
   const repoPath = join(work, "demo");

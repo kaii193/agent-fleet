@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Run } from "@agent-fleet/shared";
@@ -7,7 +7,8 @@ import { executableCommand } from "../src/executable-command.ts";
 import type { RunOrchestrator } from "../src/orchestrator.ts";
 import type { DaemonState } from "../src/state-store.ts";
 import { WORK_HOLD_LEASE_MS } from "../src/work-hold.ts";
-import { createFleetIn, createTask, settle, type FleetOverrides } from "./fixtures/fleet.ts";
+import { createFleetIn, createTask, settle, WAIT, type FleetOverrides } from "./fixtures/fleet.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const CONFLICT = { outcome: "conflict" as const, integrationBranch: "fleet/1", conflictedFiles: ["a.txt"] };
 
@@ -22,7 +23,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  rmSync(work, { recursive: true, force: true });
+  return removeFolder(work);
 });
 
 describe("holding new work for an app update", () => {
@@ -64,24 +65,24 @@ describe("holding new work for an app update", () => {
     expect(started).toHaveLength(0);
 
     orchestrator.holdNewWork(false);
-    await vi.waitFor(() => expect(started).toHaveLength(1));
+    await vi.waitFor(() => expect(started).toHaveLength(1), WAIT);
     expect(orchestrator.getUpdateReadiness()).toMatchObject({ runningTasks: 1, otherRuns: 0, isIdle: false });
   });
 
   it("keeps the next step of a running task queued, and is idle only after the step is recorded", async () => {
     const { orchestrator, started, saved } = await createFleet();
     await createTask(orchestrator);
-    await vi.waitFor(() => expect(started).toHaveLength(1));
+    await vi.waitFor(() => expect(started).toHaveLength(1), WAIT);
     orchestrator.holdNewWork(true);
 
     started[0]?.succeed();
-    await vi.waitFor(() => expect(orchestrator.getUpdateReadiness().isIdle).toBe(true), { interval: 1 });
+    await vi.waitFor(() => expect(orchestrator.getUpdateReadiness().isIdle).toBe(true), { ...WAIT, interval: 1 });
     const savedRuns = saved.at(-1)?.runs.map((run) => run.status);
     expect(savedRuns).toEqual(["succeeded", "queued"]);
     expect(started).toHaveLength(1);
 
     orchestrator.holdNewWork(false);
-    await vi.waitFor(() => expect(started).toHaveLength(2));
+    await vi.waitFor(() => expect(started).toHaveLength(2), WAIT);
   });
 
   it("is not idle while the work after a run is unfinished", async () => {
@@ -168,18 +169,18 @@ describe("holding new work for an app update", () => {
       },
     });
     orchestrator.pumpTasks();
-    await vi.waitFor(() => expect(readUrls).toContain(laterUrl));
+    await vi.waitFor(() => expect(readUrls).toContain(laterUrl), WAIT);
 
     orchestrator.holdNewWork(true);
     finishFirstRead();
-    await vi.waitFor(() => expect(orchestrator.getUpdateReadiness().isIdle).toBe(true));
+    await vi.waitFor(() => expect(orchestrator.getUpdateReadiness().isIdle).toBe(true), WAIT);
     expect(readUrls).not.toContain(earlierUrl);
     expect(orchestrator.listTasks().find((task) => task.id === laterTaskId)?.stage).toBe("done");
     expect(pushBranch).not.toHaveBeenCalled();
     expect(setPullRequestBase).not.toHaveBeenCalled();
 
     orchestrator.holdNewWork(false);
-    await vi.waitFor(() => expect(orchestrator.listTasks().find((task) => task.id === laterTaskId)?.stage).toBe("failed"));
+    await vi.waitFor(() => expect(orchestrator.listTasks().find((task) => task.id === laterTaskId)?.stage).toBe("failed"), WAIT);
     expect(readUrls).toContain(earlierUrl);
   });
 
@@ -254,7 +255,7 @@ describe("stopping the agents because the daemon shuts down", () => {
     const { orchestrator, started, saved } = await createFleet();
     await createTask(orchestrator);
     await createTask(orchestrator);
-    await vi.waitFor(() => expect(started).toHaveLength(2));
+    await vi.waitFor(() => expect(started).toHaveLength(2), WAIT);
 
     expect(await orchestrator.stopAgentsForShutdown()).toBe(2);
     await settle();
@@ -262,7 +263,7 @@ describe("stopping the agents because the daemon shuts down", () => {
     expect(saved.at(-1)?.tasks.map((task) => task.stage)).toEqual(["developing", "developing"]);
 
     const reopened = await reopen(saved);
-    await vi.waitFor(() => expect(reopened.started).toHaveLength(2));
+    await vi.waitFor(() => expect(reopened.started).toHaveLength(2), WAIT);
     expect(reopened.orchestrator.listRuns().map((run) => run.status).sort()).toEqual(["interrupted", "interrupted", "running", "running"]);
   });
 

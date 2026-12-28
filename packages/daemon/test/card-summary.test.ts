@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readCardReply, type CardSummarizer, type CardSummary } from "../src/plain-summary.ts";
 import { createRequestHandlers, InvalidParamsError } from "../src/request-handlers.ts";
 import { StateStore } from "../src/state-store.ts";
-import { createFleetIn, createStateWithTasks, settle } from "./fixtures/fleet.ts";
+import { createFleetIn, createStateWithTasks, settle, WAIT } from "./fixtures/fleet.ts";
 
 const SETUP: TaskCardNote = { kind: "setup", items: ["Thêm MAP_API_KEY", "Mở cổng 8443"] };
 const SUMMARY: CardSummary = { what: "Server còn thiếu hai thứ.", todo: "Thêm khoá MAP_API_KEY.", groups: [[0], [1]] };
@@ -57,7 +57,7 @@ describe("summarizeTaskCard", () => {
 
     await ask(note);
 
-    await vi.waitFor(() => expect(task().cardSummary?.note).toEqual(note));
+    await vi.waitFor(() => expect(task().cardSummary?.note).toEqual(note), WAIT);
     expect(summarizeCard).toHaveBeenCalledWith({ title: "Task", note: { ...note, items: ["Thêm [redacted]", "Mở cổng 8443"] } });
     expect(task()).toMatchObject({ cardSummary: { note, ...SUMMARY }, updatedAt });
   });
@@ -67,7 +67,7 @@ describe("summarizeTaskCard", () => {
     const { task, ask, reportError } = await fleetWith(summarizeCard);
 
     await ask(SETUP);
-    await vi.waitFor(() => expect(reportError).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(reportError).toHaveBeenCalledTimes(1), WAIT);
     await ask(SETUP);
     expect(summarizeCard).toHaveBeenCalledTimes(1);
     expect(reportError).toHaveBeenCalledTimes(1);
@@ -75,7 +75,7 @@ describe("summarizeTaskCard", () => {
 
     const changed: TaskCardNote = { ...SETUP, items: ["Tạo tài khoản", "Mở cổng 8443"] };
     await ask(changed);
-    await vi.waitFor(() => expect(task().cardSummary?.note).toEqual(changed));
+    await vi.waitFor(() => expect(task().cardSummary?.note).toEqual(changed), WAIT);
     await ask(changed);
     expect(summarizeCard).toHaveBeenCalledTimes(2);
     expect(task().cardSummary?.note).toEqual(changed);
@@ -87,14 +87,14 @@ describe("summarizeTaskCard", () => {
     const newer: TaskCardNote = { kind: "stopped", items: ["Chọn lại"] };
 
     await ask(SETUP);
-    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await vi.waitFor(() => expect(answers).toHaveLength(1), WAIT);
     await ask(newer);
     expect(answers).toHaveLength(1);
     answers[0]?.(SUMMARY);
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    await vi.waitFor(() => expect(answers).toHaveLength(2), WAIT);
     expect(task().cardSummary ?? null).toBeNull();
     answers[1]?.(SUMMARY);
-    await vi.waitFor(() => expect(task().cardSummary?.note).toEqual(newer));
+    await vi.waitFor(() => expect(task().cardSummary?.note).toEqual(newer), WAIT);
   });
 
   it("refuses a note without items", async () => {

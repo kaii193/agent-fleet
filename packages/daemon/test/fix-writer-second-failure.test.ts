@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HandoverGap, Task } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FixTaskContext, WrittenFixTask } from "../src/fix-task-writer.ts";
 import { PullRequestReviewer, type FixTaskSpec, type OpenPullRequest, type PullRequestReviewerHost, type PullRequestSource } from "../src/pr-reviewer.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const WRITTEN_TEXT = "Written by the model";
 const WRITTEN: WrittenFixTask = { canFix: true, blocker: null, title: "Written", description: WRITTEN_TEXT, goal: null };
@@ -18,7 +19,7 @@ let dataDir: string;
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "agent-fleet-second-writer-"));
 });
-afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+afterEach(() => removeFolder(dataDir));
 
 async function reviewWith(writeFixTask: PullRequestReviewerHost["writeFixTask"], standardGaps: HandoverGap[]) {
   const createFixTask = vi.fn(async ({ title }: FixTaskSpec) => ({ id: "12345678-9", title }) as Task);

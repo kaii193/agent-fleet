@@ -3,7 +3,7 @@ import { vi } from "vitest";
 import { openBoxesOf, tickBoxes } from "../../src/person-todo-body.ts";
 import type { OpenPullRequest, PullRequestSource } from "../../src/pr-reviewer.ts";
 import type { PullRequestFacts } from "../../src/task-landing.ts";
-import { createFleetIn, createStateWithTasks, settle } from "./fleet.ts";
+import { createFleetIn, createStateWithTasks, settle, WAIT } from "./fleet.ts";
 
 export const SETUP_URL = "https://example.invalid/shop/pull/3";
 export const SETUP_ITEMS = ["[before-merge] **Thêm khoá MAP_API_KEY** vào .env", "[before-merge] Mở cổng 8443"];
@@ -74,7 +74,7 @@ export async function createSetupLanding(root: string, { note, autoMerge = false
       orchestrator.pumpTasks();
       await vi.waitFor(() => {
         if (!orchestrator.getUpdateReadiness().isIdle) throw new Error("The scheduler tick is still running");
-      });
+      }, WAIT);
       await settle();
     },
   };

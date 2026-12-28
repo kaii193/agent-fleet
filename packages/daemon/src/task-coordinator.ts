@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/prom
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskCardNote, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, isDoneElsewhere, isDoneForDependents, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, existingProofFilesOf, isDoneElsewhere, isDoneForDependents, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -198,6 +198,9 @@ export interface NewTask extends TaskDraft {
   source: TaskSource | null;
   hold: boolean;
   fixesPullRequest?: Task["fixesPullRequest"];
+  followsPullRequest?: Task["followsPullRequest"];
+  // Leaves the task On hold without intake, which then runs when the task is started.
+  isCheckedLater?: boolean;
   checked?: Task["preChecked"];
 }
 
@@ -313,7 +316,7 @@ export const TASK_GUIDE_PATH = ".claude/skills/af-fleet-task/SKILL.md";
 export const LEGACY_TASK_GUIDE_PATH = ".claude/skills/gf-fleet-task/SKILL.md";
 const TASK_GUIDE_NAMES = `\`${TASK_GUIDE_PATH}\` (or the older \`${LEGACY_TASK_GUIDE_PATH}\`)`;
 const MANUAL_CHECKS_HEADING = /^(?:#+\s*)?(?:\**)?(?:manual checks[^\n]*|kiểm tay[^\n]*)$/im;
-const MAX_DESCRIPTION_LENGTH = 20_000;
+export const MAX_DESCRIPTION_LENGTH = 20_000;
 const PLAN_FILE = "plan.md";
 const ORDER_FILE = "order.json";
 const REVIEW_FILE = "review.md";
@@ -772,7 +775,7 @@ export class TaskCoordinator {
 
   async createTask(input: NewTask): Promise<Task> {
     this.host.requireProject(input.homeProjectId);
-    const { hold, fixesPullRequest, checked, ...fields } = input;
+    const { hold, fixesPullRequest, followsPullRequest, isCheckedLater = false, checked, ...fields } = input;
     const draft = this.validateDraft(fields, null);
     this.assertValidParent(draft.parentId, input.homeProjectId, null);
     if (!hold) this.assertNoHeldDependency(draft.dependsOn);
@@ -787,6 +790,7 @@ export class TaskCoordinator {
       stage: "on-hold",
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,
+      followsPullRequest: followsPullRequest ?? null,
       closure: null,
       descriptionSummary: null,
       preChecked: checked ?? null,
@@ -801,7 +805,8 @@ export class TaskCoordinator {
     await mkdir(this.taskDirectory(task.id), { recursive: true });
     await this.host.persist();
     this.update(task.id, { isHeld: hold });
-    await this.check(task.id);
+    if (isCheckedLater) await this.host.persist();
+    else await this.check(task.id);
     return this.requireTask(task.id);
   }
 
@@ -2001,7 +2006,7 @@ export class TaskCoordinator {
             "`**Kết quả:** Đạt` only when you saw it work yourself; `**Kết quả:** Chưa đạt` when it does not work or you could not show it; `**Kết quả:** Cần người làm` only when it needs what no agent can do on this machine (a key that is not in .env, a production server, a change under deploy/ or .github/).",
             "`**Đã thử:**` one plain sentence: what you did, for which case (who, signed in or not, which screen or request), without commands.",
             "`**Bằng chứng:**` what you saw. For a screen: the screenshot as `![<what it shows>](qc/<file>.png)` and one sentence on what is visible in it. For an API: a ```http block with the request and the response you got (shorten a long body, keep what the criterion needs). For a script: a ``` block with the input and the output, three to fifteen lines copied word for word, never written by you.",
-            "`**Tệp:**` the file of your own output for this criterion, saved in the qc folder: `qc/<n>-<name>.json` for a response, `.txt` for a script's or command's output, `.png` for a screen (the screenshot above counts). Copy the output into it as it came, never write it yourself. Your Bằng chứng quotes lines of this file only. A criterion with no such file is counted as not met, whatever you write.",
+            "`**Tệp:**` the file of your own output for this criterion, saved in the qc folder: `qc/<n>-<name>.json` for a response, `.txt` for a script's or command's output, `.png` for a screen (the screenshot above counts). Write the label and the path on a line of its own: the path is relative to the task folder, starting with `qc/`, never an absolute path; separate several with commas; backticks are optional. Copy the output into it as it came, never write it yourself. Your Bằng chứng quotes lines of this file only. A criterion with no such file is counted as not met, whatever you write. Example: **Tệp:** qc/1-check.txt",
             "Last, a small line: <sub>Lệnh: `<command>`</sub>: one command Agent Fleet runs again itself, from the worktree, to check your proof. It must need nothing you started by hand (it starts and stops any server it needs itself) and exit non-zero when the criterion does not work. For a screen, the repository's own Playwright test or script that opens it and asserts what the criterion shows. When no such command can exist, write <sub>Lệnh: không có</sub>: the person then checks your evidence before merging. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
             ...(task.proofPlan && task.proofPlan.some((proof) => proof.command) ? [`At intake, Agent Fleet planned these commands, which failed on the target branch before the change; use each as your Lệnh when it checks its criterion, or give a better one: ${task.proofPlan.filter((proof) => proof.command).map((proof) => `${proof.criterion} → \`${proof.command}\``).join("; ")}`] : []),
             "Any `Chưa đạt` makes the verdict blocking; say right under it what the developer must make work. The criteria:",
@@ -3008,7 +3013,7 @@ export class TaskCoordinator {
       const kept = carried.has(key) ? earlier.get(key) : undefined;
       if (kept) return kept;
       const command = proof.command ?? null;
-      const files = (proof.files ?? []).filter((file) => existsSync(join(directory, file)));
+      const files = existingProofFilesOf(proof, (file) => existsSync(join(directory, file)));
       // The person chose to check this one: no command an agent offers stands in for that.
       if (manual.has(key)) return { criterion: proof.criterion, strength: "weak", command, files, detail: MANUAL_DETAIL };
       if (requireFiles && files.length === 0) return { criterion: proof.criterion, strength: "failed", command, detail: "QC ghi Đạt nhưng không lưu tệp đầu ra nào cho tiêu chí này, nên chưa có bằng chứng" };

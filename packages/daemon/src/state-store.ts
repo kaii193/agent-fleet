@@ -205,6 +205,7 @@ const taskSchema = z.object({
   parentId: z.string().nullable().default(null),
   integrationBranch: z.string().nullable().default(null),
   fixesPullRequest: z.object({ url: z.string(), branch: z.string(), mergeBase: z.string().nullable().default(null), previousHead: z.string().nullable().default(null) }).nullable().default(null),
+  followsPullRequest: z.string().nullable().default(null),
   closure: z
     .object({
       kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere"]),

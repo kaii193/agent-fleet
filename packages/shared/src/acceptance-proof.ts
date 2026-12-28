@@ -8,6 +8,9 @@ const CRITERION_HEADING_PATTERN = /^###\s*(?:\d+\.\s*)?(.+?)\s*$/;
 const COMMAND_PATTERN = /Lệnh\s*:\s*`([^`]+)`/u;
 // A file of QC's own output, named as a link or in backticks: ![…](qc/1-cart.png), `qc/1-cart.json`.
 const PROOF_FILE_PATTERN = /(?:\]\(|`)(?:\.\/)?(qc\/[^)`\s]+)/gu;
+// The line that names those files may also give them as plain text: **Tệp:** qc/1-cart.txt
+const PROOF_FILE_LINE_PATTERN = /^\s*(?:[-*]\s+)?\**\s*Tệp\s*\**\s*:\s*\**\s*(.*)$/iu;
+const PLAIN_PROOF_FILE_PATTERN = /(?<![\p{L}\p{M}\p{N}_./\\:-])(?:\.\/)?(qc\/[^\s`()[\]*,;]*[\p{L}\p{M}\p{N}_])/gu;
 const RESULT_PATTERN = /^\s*\**\s*Kết quả\s*:?\s*\**\s*:?\s*(Đạt|Chưa đạt|Cần người làm|Kiểm tay)(?![\p{L}])/iu;
 const CRITERION_PROOF_PATTERN = /^([\s\S]*?)\s*[—–-]+\s*(?:proof|bằng chứng)\s*:\s*([\s\S]*)$/iu;
 const IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
@@ -80,6 +83,20 @@ function resultOf(word: string): CriterionResult {
   return "not-met";
 }
 
+function leavesItsFolder(path: string): boolean {
+  return path.split(/[\\/]/).includes("..");
+}
+
+function proofFilesIn(line: string): string[] {
+  const listed = PROOF_FILE_LINE_PATTERN.test(line.normalize("NFC")) ? line.matchAll(PLAIN_PROOF_FILE_PATTERN) : [];
+  return [...line.matchAll(PROOF_FILE_PATTERN), ...listed].map((match) => match[1] ?? "").filter((path) => path && !leavesItsFolder(path));
+}
+
+// The files of QC's own output that are really there; a name alone proves nothing.
+export function existingProofFilesOf(proof: Pick<CriterionProof, "files">, exists: (file: string) => boolean): string[] {
+  return (proof.files ?? []).filter(exists);
+}
+
 export function criterionProofsOf(section: string): CriterionProof[] {
   const proofs: CriterionProof[] = [];
   let criterion = "";
@@ -102,7 +119,7 @@ export function criterionProofsOf(section: string): CriterionProof[] {
       continue;
     }
     const last = proofs.at(-1);
-    if (last && !criterion) for (const match of line.matchAll(PROOF_FILE_PATTERN)) if (match[1] && !last.files?.includes(match[1])) last.files = [...(last.files ?? []), match[1]];
+    if (last && !criterion) last.files = [...new Set([...(last.files ?? []), ...proofFilesIn(line)])];
     const command = COMMAND_PATTERN.exec(line)?.[1]?.trim();
     if (command && last && !last.command) last.command = command;
   }

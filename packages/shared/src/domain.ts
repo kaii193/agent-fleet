@@ -128,6 +128,8 @@ export interface Task {
   passedSteps: string[];
   archivedAt: string | null;
   fixesPullRequest?: { url: string; branch: string; mergeBase?: string | null; previousHead?: string | null } | null;
+  // The pull request whose deferred review findings this task fixes after it is merged.
+  followsPullRequest?: string | null | undefined;
   closure?: TaskClosure | null;
   isUnclear: boolean;
   failureKind: FailureKind | null;
@@ -548,6 +550,21 @@ export interface ManualCheckNote {
   note: string;
 }
 
+// A commit an agent review blocked; the number of them says which review round a pull request is in.
+export interface BlockedReview {
+  sha: string;
+  reportPath: string | null;
+  summary: string | null;
+  at: string;
+}
+
+// An Important finding of a late review round that does not hold the merge: a follow-up task fixes it.
+export interface FollowUpFinding {
+  title: string;
+  locations: string[];
+  detail: string;
+}
+
 export interface PullRequestReview {
   id: string;
   projectId: string;
@@ -585,6 +602,10 @@ export interface PullRequestReview {
   isFixTaskRunning?: boolean;
   fixError?: string | null;
   statusComment?: string | null;
+  blockedReviews?: BlockedReview[];
+  followUps?: FollowUpFinding[];
+  followUpTaskId?: string | null;
+  followUpError?: string | null;
 }
 
 export interface SweepTaskNote {

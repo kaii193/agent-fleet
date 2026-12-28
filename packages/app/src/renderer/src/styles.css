@@ -4021,6 +4021,19 @@ tbody.is-expanded {
   margin-top: 6px;
 }
 
+.delivery-round {
+  grid-column: 1 / -1;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.delivery-round ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
 .update-button {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

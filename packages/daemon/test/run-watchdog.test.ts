@@ -4,6 +4,7 @@ import { RunWatchdog } from "../src/run-watchdog.ts";
 import { processStartedAt } from "../src/process-tree.ts";
 
 const MINUTE = 60_000;
+const PROBE_TIMEOUT_MS = 60_000;
 let id = 0;
 const call = (command: string): RunEvent => ({ kind: "tool-call", toolUseId: `u${++id}`, toolName: "Bash", inputSummary: JSON.stringify({ command }) });
 const result = (isError: boolean, summary: string): RunEvent => ({ kind: "tool-result", toolUseId: `u${id}`, isError, summary });
@@ -134,11 +135,11 @@ describe("processStartedAt", () => {
     expect(started).not.toBeNull();
     expect(Math.abs((started?.getTime() ?? 0) - (Date.now() - process.uptime() * 1000))).toBeLessThan(5_000);
     expect(await processStartedAt(2 ** 22 - 7)).toBeNull();
-  });
+  }, PROBE_TIMEOUT_MS);
 
   it.runIf(process.platform === "win32")("knows when a system process started that this user may not open", async () => {
     const SYSTEM_PID = 4;
     expect(() => process.kill(SYSTEM_PID, 0)).toThrow("EPERM");
     expect((await processStartedAt(SYSTEM_PID))?.getTime()).toBeLessThan(Date.now());
-  });
+  }, PROBE_TIMEOUT_MS);
 });

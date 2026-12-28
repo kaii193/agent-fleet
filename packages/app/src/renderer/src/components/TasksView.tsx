@@ -16,6 +16,7 @@ interface TasksViewProps {
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
   tasks: readonly Task[];
   board: BoardContext;
+  isConnected: boolean;
   projects: readonly Project[];
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
@@ -200,8 +201,8 @@ function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<Gr
   return byGroup;
 }
 
-export function TasksView({ activeAgentsByTask, tasks, board, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu, onSummarizeCard }: TasksViewProps) {
-  useCardSummaries(tasks, board, onSummarizeCard);
+export function TasksView({ activeAgentsByTask, tasks, board, isConnected, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu, onSummarizeCard }: TasksViewProps) {
+  useCardSummaries(tasks, board, isConnected, onSummarizeCard);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<GroupKey>>(new Set());
   const revealTimer = useRef<number | undefined>(undefined);

@@ -482,7 +482,18 @@ export function App() {
 
   const requestTaskSummary = useCallback((taskId: string) => void callDaemon("summarizeTaskOnOpen", { taskId }).catch(reportError), [reportError]);
 
-  const requestCardSummary = useCallback((taskId: string, note: TaskCardNote) => void callDaemon("summarizeTaskCard", { taskId, note }).catch(reportError), [reportError]);
+  const requestCardSummary = useCallback(
+    async (taskId: string, note: TaskCardNote): Promise<boolean> => {
+      try {
+        await callDaemon("summarizeTaskCard", { taskId, note });
+        return true;
+      } catch (error) {
+        reportError(error);
+        return false;
+      }
+    },
+    [reportError],
+  );
 
   const loadDiff = async (runId: string): Promise<string> => {
     try {
@@ -762,6 +773,7 @@ export function App() {
                   activeAgentsByTask={groupByTask(activeAgents)}
                   tasks={filteredTasks}
                   board={board}
+                  isConnected={state.connectionStatus === "connected"}
                   projects={state.projects}
                   selectedTaskId={state.selectedTaskId}
                   onSelectTask={(taskId) => dispatch({ type: "task-selected", taskId })}

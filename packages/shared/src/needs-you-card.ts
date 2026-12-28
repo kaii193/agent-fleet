@@ -18,7 +18,8 @@ const SLASHED_WORDS_PATTERN = /^(?:\d+|[A-Z]{2,5})(?:\/(?:\d+|[A-Z]{2,5}))+$/;
 const ID_SOURCE = String.raw`\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?=\d*[a-f])[0-9a-f]{8,}|(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7})\b`;
 const ID_PATTERN = new RegExp(ID_SOURCE, "i");
 const EVERY_ID_PATTERN = new RegExp(ID_SOURCE, "gi");
-const TASK_MENTION_PATTERN = new RegExp(String.raw`\btask\s+${ID_SOURCE}`, "gi");
+const QUOTED_ID_SOURCE = String.raw`[\x60"'(]?${ID_SOURCE}[\x60"')]?`;
+const TASK_MENTION_PATTERN = new RegExp(String.raw`\btasks?(?:\s+id)?\s*[:#]?\s*${QUOTED_ID_SOURCE}(?:\s*(?:,|&|và|and)\s*${QUOTED_ID_SOURCE})*`, "gi");
 const VIETNAMESE_LETTER_PATTERN = /[\u0300\u0301\u0302\u0303\u0306\u0309\u031b\u0323đĐ]/u;
 const ENGLISH_WORDS: ReadonlySet<string> = new Set(["the", "is", "are", "was", "has", "have", "of", "and", "or", "with", "for", "your", "yourself", "you", "this", "that", "then", "not", "no", "by", "before", "after", "from", "it", "its", "must", "should"]);
 const MAX_ENGLISH_WORDS = 1;
@@ -93,7 +94,7 @@ const HIDDEN_PATH_TEXT = "(thư mục)";
 const EMPTY_BRACKETS_PATTERN = /\(\s*\)|\[\s*\]/g;
 
 const PATH_PATTERN = /(?:[\p{L}\p{N}_.@~-]+[\\/])+[\p{L}\p{N}_.@~-]+/gu;
-const WORD_PATTERN = /[\p{L}\p{N}_]+(?:[.-][\p{L}\p{N}_]+)*|\.env(?:\.[a-z]+)*/gu;
+const WORD_PATTERN = /[\p{L}\p{N}_]+(?:[.-][\p{L}\p{N}_]+)*[+#%]*|\.env(?:\.[a-z]+)*/gu;
 const MISPLACED_TONE_PATTERN = /([ou])([\u0300\u0301\u0303\u0309\u0323])([aey])/g;
 const CAPITAL_NAME_PATTERN = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\b[A-Z]{2,}[0-9]*\b/g;
 const NUMBER_PATTERN = /\d+(?:[.,:]\d+)*/g;
@@ -195,7 +196,7 @@ const LABELS = ["khoá", "biến", "file", "tệp", "key", "giá trị"].map(nor
 const LABEL_OF_NAME_PATTERN = new RegExp(String.raw`(?<=^| )(?:(?:${LABELS}) )+(?=\S*[_.])|(?<=[_.]\S*) (?:${LABELS})(?= |$)`, "gu");
 
 function workWordsOf(todo: string): WorkWords {
-  const text = todo.normalize("NFC").replaceAll("**", "").replaceAll(TASK_MENTION_PATTERN, "").replaceAll(EVERY_ID_PATTERN, "");
+  const text = todo.normalize("NFC").replaceAll("**", "").replaceAll(TASK_MENTION_PATTERN, "");
   const spoken = (withShortFileNames(text).match(WORD_PATTERN) ?? []).map(normalizedWord);
   const words = spoken
     .join(" ")

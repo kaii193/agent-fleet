@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 import { isProcessAlive } from "../src/process-tree.ts";
@@ -34,11 +35,13 @@ describe("endRunProcesses", () => {
   it.runIf(process.platform === "win32" || process.platform === "linux")(
     "ends an agent and a detached child whose parent is gone, and leaves every other process",
     async () => {
-      const agent = startMarked(STAY_ALIVE, "run-one");
-      const other = startMarked(STAY_ALIVE, "run-one-hundred");
-      const orphanPid = await leaveOrphanOf("run-one");
+      // The scan covers the whole machine, so a fixed id would let two test runs end each other's processes.
+      const runId = `run-${randomUUID()}`;
+      const agent = startMarked(STAY_ALIVE, runId);
+      const other = startMarked(STAY_ALIVE, `${runId}-hundred`);
+      const orphanPid = await leaveOrphanOf(runId);
 
-      const scan = await endRunProcesses(["run-one"]);
+      const scan = await endRunProcesses([runId]);
 
       expect(scan.isConfirmed).toBe(true);
       expect(scan.ended.map(({ pid }) => pid)).toEqual(expect.arrayContaining([agent.pid, orphanPid]));

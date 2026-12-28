@@ -4,15 +4,17 @@ import { isManualCriterion } from "./handover-gate.ts";
 
 // A criterion one of the repository's gates proves: Agent Fleet runs the gates itself after the
 // developer, so it judges these criteria from its own run and asks no agent to prove them. That holds
-// only when the proof asks for nothing besides the gate; when it is not certain, the criterion stays
-// the developer's.
+// only when the criterion promises nothing but that nothing else breaks or that the tests or gates
+// still pass, and its proof asks for nothing besides the gate: a gate that passes shows no new
+// behaviour. When either is not certain, the criterion stays the developer's.
 
 const BACKTICKED_PATTERN = /`([^`]+)`/g;
 const SCRIPT_RUNNER_PATTERN = /(?<![^\s(,;:])(pnpm|npm|yarn) run (?=\S)/g;
-const TEST_WORD = "(?:(?:unit)?tests?(?::[\\w:-]+)?|pytest|vitest|jest)";
-const TEST_RUN_PATTERN = new RegExp(`(?:^|[\\s/])${TEST_WORD}(?=\\s|$)`);
-// "pnpm test", "pnpm exec vitest run": a test runner told nothing about which tests to run.
-const BARE_TEST_RUN_PATTERN = new RegExp(`^(?:[a-z]+ (?:exec )?)?${TEST_WORD}(?: (?:--)?run)?$`);
+const TEST_RUN_PATTERN = /(?:^|[\s/])(?:(?:unit)?tests?(?::[\w:-]+)?|pytest|vitest|jest)(?=\s|$)/;
+// "pnpm test", "pnpm exec vitest run": a test runner told nothing about which tests to run. A script
+// with a suffix, such as "pnpm test:e2e", is a suite of its own.
+const BARE_TEST_RUN_PATTERN = /^(?:[a-z]+ (?:exec )?)?(?:(?:unit)?tests?|pytest|vitest|jest)(?: (?:--)?run)?$/;
+const NAMED_SUITE_PATTERN = /(?<![\p{L}\d])(?:unit)?tests?:\w/iu;
 const LINTER_PATTERN = /\b(?:eslint|tsc|prettier|biome|ruff|mypy|lint|typecheck)\b/;
 const NO_TESTS_PATTERN = new RegExp(`${LINTER_PATTERN.source}|\\b(?:build|format|fmt|audit)\\b`);
 const NEGATION = "(?:not|never|without|don't|không)(?![\\p{L}])[^.;,\\n]{0,30}";
@@ -39,6 +41,33 @@ const PASSING_WORDS = wordSet(
 const REFUSAL_WORDS = wordSet(
   "permission permissions denied refused rejected blocked forbidden forbids forbid prohibited not allowed may can cannot can't could do don't does was were been be has have by to i me my mine it they them use bash tool rule rules instruction instructions say says because since as only here " +
     "bị từ chối không được phép quyền thiếu vì do theo hướng dẫn chỉ cấm tôi nên",
+);
+
+// What a criterion promises, once its number and its "must not break" label are taken off. The label
+// can stand before new behaviour, so it says nothing itself.
+const OUTCOME_LABEL = "(?:must not break|không (?:được )?làm hỏng)";
+const OUTCOME_START_PATTERN = new RegExp(`^\\s*(?:\\d+[.)]\\s*)?(?:${OUTCOME_LABEL}\\s*:)?`, "iu");
+const OUTCOME_END_PATTERN = new RegExp(`\\(${OUTCOME_LABEL}\\)[\\s.]*$`, "iu");
+// Promises that everything else stays as it is, without naming any behaviour.
+const NO_REGRESSION_PHRASES = [
+  "nothing else (?:breaks|is broken|changes|is changed|is affected|regresses|stops working)",
+  "nothing (?:breaks|is broken|regresses)",
+  "(?:no|without)(?: any)?(?: other)? regressions?(?! (?:tests?|suites?))",
+  "(?:everything else|(?:(?:all|every|the) )*(?:existing|other|current|remaining) (?:behaviou?rs?|features?|functions?|functionality)) (?:(?:must|should) )?(?:(?:still )?(?:works?|(?:is|are|be|stays?|remains?) (?:unchanged|unaffected|intact|the same))|(?:keeps?|continues?) working)(?: as before)?",
+  "không (?:có )?(?:gì|chức năng|tính năng|hành vi|phần)(?: nào)? khác(?: nào)? bị (?:hỏng|ảnh hưởng|thay đổi)",
+  "không (?:được )?(?:làm )?(?:hỏng|ảnh hưởng|thay đổi)(?: đến| tới)? (?:gì khác|(?:các |những )?(?:chức năng|tính năng|hành vi|phần) (?:khác|hiện có|hiện tại|còn lại))",
+  "(?:(?:mọi|các|những|tất cả|toàn bộ) )*(?:chức năng|tính năng|hành vi|phần) (?:khác|hiện có|hiện tại|còn lại) (?:(?:vẫn|đều|phải) )*(?:(?:chạy|hoạt động)(?: đúng| bình thường)?(?: như (?:cũ|trước))?|như cũ|giữ nguyên|không (?:đổi|thay đổi|bị ảnh hưởng|bị hỏng))",
+  "không (?:có |gây )?(?:lỗi )?hồi quy",
+];
+const NO_REGRESSION_PATTERN = new RegExp(`(?<![\\p{L}\\d])(?:${NO_REGRESSION_PHRASES.join("|")})(?![\\p{L}\\d])`, "giu");
+// The tests or gates as a whole; "the test passes" may be about one new test.
+const CHECKS_PATTERN = new RegExp(`${GATE_MARK}|(?<![\\p{L}\\d])(?:tests|suites?|gates?|lint|typecheck|(?:repository|repo|project)(?:'s)? checks|(?:mọi|các|những|tất cả) (?:bộ )?(?:test|kiểm thử)|lệnh kiểm chung)(?![\\p{L}\\d])`, "iu");
+const PASS_PATTERN = /(?<![\p{L}\d])(?:pass|passes|passed|passing|succeeds?|green|clean|đạt|xanh|thành công)(?![\p{L}\d])/iu;
+// The only words a promise may hold next to those. It has no negation and no word that can describe a
+// product, so any other promise stays the developer's; it must stay closed.
+const OUTCOME_WORDS = wordSet(
+  "the and also still is are be stay stays remain remains keep keeps there must should all every each of this its existing current other test tests unit suite suites gate gates check checks repository repository's repo repo's project project's pass passes passed passing green clean succeed succeeds successfully run runs as before lint typecheck " +
+    "và cũng vẫn là đều phải mọi tất cả các những toàn bộ lệnh kiểm chung thử của này hiện có tại cũ đạt xanh thành công dự án chạy như trước",
 );
 
 function normalized(command: string): string {
@@ -123,6 +152,15 @@ export function hasTestGate(gates: readonly string[]): boolean {
   return gates.some(runsTests);
 }
 
+// The criterion promises only that nothing else breaks, or that the tests or gates still pass.
+function promisesOnlyNoRegression(criterion: string, gates: readonly string[]): boolean {
+  const outcome = splitCriterion(criterion).outcome.normalize("NFC").replaceAll("’", "'").replace(OUTCOME_START_PATTERN, "").replace(OUTCOME_END_PATTERN, "").replace(/\s+/g, " ");
+  const withoutPhrases = outcome.replace(NO_REGRESSION_PATTERN, ", ");
+  const rest = gatesNamedIn(withoutPhrases, gates).rest.replace(new RegExp(WHOLE_SUITE_PATTERN, "giu"), GATE_MARK).replace(NO_FAILURE_PATTERN, " ");
+  const isPromised = withoutPhrases !== outcome || (CHECKS_PATTERN.test(rest) && PASS_PATTERN.test(rest));
+  return isPromised && hasOnlyWords(rest, OUTCOME_WORDS);
+}
+
 // The gates a criterion's proof asks for, and whether it asks for nothing else.
 function gatesAskedBy(criterion: string, gates: readonly string[]): { gates: string[]; isOnlyGates: boolean } {
   const none = { gates: [], isOnlyGates: false };
@@ -134,7 +172,8 @@ function gatesAskedBy(criterion: string, gates: readonly string[]): { gates: str
   if (NEGATED_GATE_PATTERN.test(rest)) return none;
   // A gate named for the whole suite may be the suite itself, unless it is one that runs no test.
   const isSuiteNamed = named.gates.some((gate) => runsTests(gate) || !NO_TESTS_PATTERN.test(gate));
-  const testGates = isWholeSuite && !isSuiteNamed ? gates.filter(runsTests) : [];
+  // Next to another suite's script, the words "the whole suite" are about that suite.
+  const testGates = isWholeSuite && !isSuiteNamed && !NAMED_SUITE_PATTERN.test(rest) ? gates.filter(runsTests) : [];
   const asked = [...new Set([...named.gates, ...testGates])];
   const isSuiteCovered = !isWholeSuite || isSuiteNamed || testGates.length > 0;
   return { gates: asked, isOnlyGates: asked.length > 0 && isSuiteCovered && hasOnlyWords(rest.replace(SCRIPT_LABEL_PATTERN, ""), PASSING_WORDS) };
@@ -143,11 +182,11 @@ function gatesAskedBy(criterion: string, gates: readonly string[]): { gates: str
 // The gates that prove a criterion, or none when the developer has to prove it.
 export function gateCommandsProving(criterion: string, gates: readonly string[]): string[] {
   const asked = gatesAskedBy(criterion, gates);
-  return asked.isOnlyGates ? asked.gates : [];
+  return asked.isOnlyGates && promisesOnlyNoRegression(criterion, gates) ? asked.gates : [];
 }
 
-// The gates a criterion of the developer's asks for next to other evidence.
+// The gates a criterion of the developer's asks for, next to other evidence or to a promise that no
+// gate shows.
 export function gatesAskedAlongside(criterion: string, gates: readonly string[]): string[] {
-  const asked = gatesAskedBy(criterion, gates);
-  return asked.isOnlyGates ? [] : asked.gates;
+  return gateCommandsProving(criterion, gates).length > 0 ? [] : gatesAskedBy(criterion, gates).gates;
 }

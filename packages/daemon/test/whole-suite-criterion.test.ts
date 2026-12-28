@@ -1,20 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acceptanceProofOf, criterionProofsOf, DEFAULT_ANTI_STUCK, type RunEvent } from "@agent-fleet/shared";
+import { acceptanceProofOf, criterionProofsOf, DEFAULT_ANTI_STUCK } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { asksForWholeSuite, gateCommandsProving, gatesAskedAlongside, refusesOnlyGates } from "../src/fleet-run-criteria.ts";
 import { planProofs } from "../src/handover-gate.ts";
 import { insertProofBlocks, withoutProofBlocks } from "../src/proof-blocks.ts";
-import { createTask } from "./fixtures/fleet.ts";
-import { createStateWithRepository, openFleet, removeFolder, tasksRootOf } from "./fixtures/reopenable-fleet.ts";
-
-const WAIT = { timeout: 20_000, interval: 20 };
-const TEST_TIMEOUT_MS = 60_000;
-const SUITE_FAILURE = "FAIL cart.test.ts > adds VAT: expected 110 but got 100";
-const PRICE = "The cart shows the price with VAT";
-const SUITE = "Nothing else breaks";
-const PRICE_CRITERION = `${PRICE} — Bằng chứng: Script \`node price.mjs\` prints 110`;
+import { createSuiteGate, openPlannedTask as openPlannedTaskIn, PRICE_CRITERION, PRICE_SECTION, report, resultsIn, SUITE, SUITE_FAILURE, TEST_TIMEOUT_MS, WAIT, type PlannedFleet } from "./fixtures/planned-fleet.ts";
+import { createStateWithRepository, openFleet, removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 let work = "";
 let suiteFails = "";
@@ -22,74 +15,12 @@ let gate = "";
 
 beforeEach(() => {
   work = mkdtempSync(join(tmpdir(), "agent-fleet-whole-suite-"));
-  suiteFails = join(work, "suite.fails");
-  const script = join(work, "suite.mjs");
-  writeFileSync(script, `import { existsSync } from "node:fs";\nif (existsSync(${JSON.stringify(suiteFails)})) {\n  console.log(${JSON.stringify(SUITE_FAILURE)});\n  process.exit(1);\n}\nconsole.log("Tests 12 passed");\n`);
-  gate = `node "${script.replaceAll("\\", "/")}"`;
+  ({ gate, suiteFails } = createSuiteGate(work));
 });
 
 afterEach(() => removeFolder(work));
 
-const report = (sections: string) => `## Tiêu chí hoàn thành\n\n${sections}\n\nSummary: Mọi tiêu chí chạy đúng.\nVerdict: clear\n`;
-const PRICE_SECTION = `### 1. ${PRICE_CRITERION}\n\n**Kết quả:** Đạt\n\n**Bằng chứng:** 110\n\n<sub>Lệnh: \`node -e "process.exit(0)"\`</sub>`;
-
-async function openPlannedTask({ hasReview = true, suiteProof = `Script chạy \`${gate}\` và pass` } = {}) {
-  const suiteCriterion = `${SUITE} — Bằng chứng: ${suiteProof}`;
-  const base = await createStateWithRepository(work, [gate]);
-  const [dev] = base.agents;
-  if (!dev) throw new Error("The state has no developer");
-  const steps = [{ role: "plan" as const, agentId: "planner", waitForApproval: false }, ...(base.workflows[0]?.steps ?? []).filter((step) => hasReview || step.role !== "review")];
-  const state = { ...base, agents: [...base.agents, { ...dev, id: "planner", name: "Planner", role: "plan" as const }], workflows: base.workflows.map((workflow) => ({ ...workflow, steps })) };
-  const events = new Map<string, RunEvent[]>();
-  const instructions = new Map<string, string>();
-  const fleet = await openFleet(work, state, {
-    runLog: { append: (runId, event) => void events.set(runId, [...(events.get(runId) ?? []), event]), close: async () => undefined, read: async (runId) => events.get(runId) ?? [] },
-    contextFiles: {
-      isDirectory: async () => true,
-      readWorkspaceContext: async () => null,
-      writeWorkspaceContext: async () => undefined,
-      assertWorkspaceContextReady: async () => undefined,
-      prepareRunContext: async (runId, _workspace, _project, text) => {
-        instructions.set(runId, text ?? "");
-        return null;
-      },
-    },
-  });
-  await createTask(fleet.orchestrator);
-  const directory = join(tasksRootOf(work), fleet.task().id);
-  const agent = async (index: number) => {
-    await vi.waitFor(() => expect(fleet.started.length).toBeGreaterThan(index), WAIT);
-    const started = fleet.started[index];
-    if (!started) throw new Error(`Agent ${index} did not start`);
-    return started;
-  };
-  const planner = await agent(0);
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "plan.md"), `# Plan\n\n## Tiêu chí\n\n- ${PRICE_CRITERION}\n- ${suiteCriterion}\n\n## Decisions\n\n- None\n\n## Cần người làm\n\n- None\n`);
-  writeFileSync(join(directory, "order.json"), JSON.stringify({ order: [["demo"]] }));
-  planner.succeed();
-  return {
-    ...fleet,
-    directory,
-    suiteCriterion,
-    agent,
-    instructionsOf: (index: number) => instructions.get(fleet.run("dev", index).id) ?? "",
-    async endDeveloper(index: number, finalText: string) {
-      const developer = await agent(index);
-      developer.input.onEvent({ kind: "assistant-text", text: "Goal set: the goal" });
-      developer.succeed(finalText);
-    },
-    async endQc(index: number, text: string) {
-      const qc = await agent(index);
-      writeFileSync(join(directory, "review.md"), text);
-      qc.succeed();
-    },
-  };
-}
-
-type PlannedFleet = Awaited<ReturnType<typeof openPlannedTask>>;
-
-const resultsIn = (directory: string) => criterionProofsOf(acceptanceProofOf(readFileSync(join(directory, "review.md"), "utf8")) ?? "").map(({ criterion, result }) => [criterion, result]);
+const openPlannedTask = (options?: Parameters<typeof openPlannedTaskIn>[2]) => openPlannedTaskIn(work, gate, options);
 
 function expectSuiteLeftOut(goal: string, instructions: string, suiteCriterion: string): void {
   expect(goal).toContain(`except criterion 2, counted from the top of the list: Agent Fleet runs \`${gate}\` itself`);
@@ -247,7 +178,7 @@ describe("a criterion proven by the whole test suite, in a task run by the daemo
 
 describe("gateCommandsProving", () => {
   const GATES = ["pnpm typecheck", "pnpm lint", "pnpm test"];
-  const by = (proof: string, gates = GATES) => gateCommandsProving(`It works — Proof: ${proof}`, gates);
+  const by = (proof: string, gates = GATES) => gateCommandsProving(`${SUITE} — Proof: ${proof}`, gates);
 
   it.each([
     ["`pnpm test`", ["pnpm test"]],
@@ -288,7 +219,7 @@ describe("gateCommandsProving", () => {
   ])("the developer proves: %s", (proof) => expect(by(proof)).toEqual([]));
 
   it("knows the gate a criterion asks for next to something the developer must show", () => {
-    const alongside = (proof: string, gates = GATES) => gatesAskedAlongside(`It works — Proof: ${proof}`, gates);
+    const alongside = (proof: string, gates = GATES) => gatesAskedAlongside(`${SUITE} — Proof: ${proof}`, gates);
     expect(["Script in ra giá 110, và toàn bộ bộ test pass", "`pnpm test`, sau đó mở trang giỏ hàng thấy giá 110"].map((proof) => alongside(proof))).toEqual([["pnpm test"], ["pnpm test"]]);
     expect(["`pnpm test`", "không cần chạy `pnpm test`, chỉ ảnh chụp", "ảnh chụp", "`pnpm test` (kiểm tay)", "pnpm test:e2e"].map((proof) => alongside(proof))).toEqual([[], [], [], [], []]);
   });
@@ -311,13 +242,13 @@ describe("gateCommandsProving", () => {
   });
 
   it("asks for no planned command at intake, and still for one for every other criterion", () => {
-    const { proofPlan, problems } = planProofs(["a — Proof: `pnpm test`", "b — Proof: a script"], [null, null], [], ["*"], undefined, [GATES]);
+    const { proofPlan, problems } = planProofs([`${SUITE} — Proof: \`pnpm test\``, "b — Proof: a script"], [null, null], [], ["*"], undefined, [GATES]);
     expect(proofPlan.map(({ status }) => status)).toEqual(["gate", "none"]);
     expect(problems).toHaveLength(1);
   });
 
   it("asks for no planned command at intake when a gate of another repository of the workspace proves it", () => {
-    const { proofPlan } = planProofs(["a — Proof: `make check`"], [null], [], ["*"], undefined, [GATES, ["make check"]]);
+    const { proofPlan } = planProofs([`${SUITE} — Proof: \`make check\``], [null], [], ["*"], undefined, [GATES, ["make check"]]);
     expect(proofPlan).toEqual([expect.objectContaining({ status: "gate", command: "make check" })]);
   });
 });

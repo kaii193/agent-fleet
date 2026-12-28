@@ -4,6 +4,14 @@ interface SkillsNoticeProps {
   report: SkillsReport | undefined;
 }
 
+function RestartDaemonStep() {
+  return (
+    <>
+      press <strong>"Khởi động lại daemon"</strong> in the Agents tab
+    </>
+  );
+}
+
 export function SkillsFailureNotice({ report }: SkillsNoticeProps) {
   const failures = skillFailuresOf(report?.skills ?? []);
   if (!report || (failures.length === 0 && !report.error)) return null;
@@ -21,7 +29,9 @@ export function SkillsFailureNotice({ report }: SkillsNoticeProps) {
             {names.join(", ")} in <code>{report.directory}</code>: {reason}
           </span>
         ))}
-        <span>Make the folder writable, then restart Agent Fleet.</span>
+        <span>
+          Make the folder writable, then <RestartDaemonStep />.
+        </span>
       </div>
     </div>
   );
@@ -50,7 +60,14 @@ function KeptReason({ names, isOriginUnknown }: Pick<SkillUpdate, "names" | "isO
 }
 
 function ReinstallStep({ isReinstalledOnStart }: Pick<SkillUpdate, "isReinstalledOnStart">) {
-  if (isReinstalledOnStart) return <> and restart Agent Fleet</>;
+  if (isReinstalledOnStart) {
+    return (
+      <>
+        {" "}
+        and <RestartDaemonStep />
+      </>
+    );
+  }
   return (
     <>
       , then run <code>node scripts/install.mjs</code> in the Agent Fleet repository

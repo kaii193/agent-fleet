@@ -90,6 +90,9 @@ function startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods
     if (Array.isArray(message.result)) message.result = message.result.map((entry) => (entry?.stage ? changeTask(entry) : entry));
     return JSON.stringify(message);
   };
+  // readline raises an error of its socket again on its own interface, where nobody listening ends the
+  // script: the app is stopped while an answer is on its way. The sockets below handle the error.
+  const linesOf = (socket) => createInterface({ input: socket }).on("error", () => undefined);
   const server = createServer((client) => {
     const upstream = connect(daemonPipe);
     clients.add(client);
@@ -103,13 +106,13 @@ function startRecordingRelay(relayPipe, daemonPipe, changeTask, swallowedMethods
         upstream.destroy();
       });
     }
-    createInterface({ input: client }).on("line", (line) => {
+    linesOf(client).on("line", (line) => {
       const request = JSON.parse(line);
       requests.push({ ...request, ok: null });
       if (swallowedMethods.has(request.method)) return;
       upstream.write(`${line}\n`);
     });
-    createInterface({ input: upstream }).on("line", (line) => client.write(`${changeReply(line)}\n`));
+    linesOf(upstream).on("line", (line) => client.write(`${changeReply(line)}\n`));
   });
   const sendToApp = (notification) => {
     for (const client of clients) client.write(`${JSON.stringify(notification)}\n`);

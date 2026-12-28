@@ -48,8 +48,27 @@ const SAVED_DETAIL_STARTS: ReadonlyArray<readonly [string, HandoverGapFacts["cod
   ["The task has no developer", "no-developer"],
   ["The developer may not run", "refused-command"],
 ];
+const SETTINGS_GAP_CODES: ReadonlySet<HandoverGapCode> = new Set(["rescuer-off", "no-developer"]);
+export const DEVELOPER_MAY_NOT_RUN = "developer không được chạy lệnh này";
 const GAP_LINE_PATTERN = /^- (.+)$/;
 const EDIT_FIRST_CODES: ReadonlySet<HandoverGapCode> = new Set(["no-proof", "no-criteria"]);
+
+// A gap a person closes in the settings: no other wording of the task closes it.
+export function isSettingsGap({ code }: Pick<HandoverGap, "code">): boolean {
+  return SETTINGS_GAP_CODES.has(code);
+}
+
+// A proof command that could not run on this machine: the environment is at fault, not the task.
+function isStoppedByEnvironment({ proofPlan }: Task): boolean {
+  return (proofPlan ?? []).some(({ status, detail }) => status === "cannot-run" && detail !== DEVELOPER_MAY_NOT_RUN);
+}
+
+// The reasons writing the task again could answer; none when only a setting or the environment can.
+export function rewritableRefusalOf(task: Task): string[] | null {
+  const gaps = task.isStoppedByPerson ? [] : handoverGapsShownOf(task);
+  if (gaps.length === 0 || gaps.some(isSettingsGap) || isStoppedByEnvironment(task)) return null;
+  return gaps.map((gap) => gap.detail || gap.reason);
+}
 
 export function handoverGapOf({ code, detail, items }: HandoverGapFacts): HandoverGap {
   const count = Math.max(items.length, 1);

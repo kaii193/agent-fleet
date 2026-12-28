@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Project, Run, Task, TaskDocuments } from "@agent-fleet/shared";
 import { withoutFileNames } from "@agent-fleet/shared";
 import { pullRequestsOf, type BoardContext } from "../board-groups";
-import type { SetupTarget } from "../board-pull-requests";
+import { needsPerson, type SetupTarget } from "../board-pull-requests";
 import type { TaskEdit } from "../task-edit";
 import { currentActivityOf, endReasonOf, personActionOf, shortNameWithoutFiles, summaryTextOf } from "../task-detail-model";
 import { unfinishedDependenciesOf } from "../task-status-line";
@@ -99,7 +99,7 @@ export function TaskDetail(props: TaskDetailProps) {
         <TaskHeader task={task} repositoryName={projectName(task.homeProjectId)} endReason={endReasonOf(task, board)} onClose={onClose} />
         <div className="task-modal-body">
           <TaskSummary task={task} />
-          {personAction !== null && <NeedsYou action={personAction} pullRequests={pullRequestsOf(task, board).filter(({ standing }) => standing.kind !== "waiting")} onConfirmSetup={onConfirmSetup} {...stageControls} />}
+          {personAction !== null && <NeedsYou action={personAction} pullRequests={pullRequestsOf(task, board).filter(needsPerson)} onConfirmSetup={onConfirmSetup} {...stageControls} />}
           <RescueRecord task={task} />
           <TaskProgress task={task} activity={currentActivityOf(task, board, waitsFor)} projectName={projectName} />
           <CriteriaList task={task} review={documents?.review?.content ?? null} images={documents?.images ?? {}} />

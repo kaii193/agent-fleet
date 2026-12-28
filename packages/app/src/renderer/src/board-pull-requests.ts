@@ -1,4 +1,4 @@
-import { setupTodosOf, standingOf, type PullRequestReview, type PullRequestStanding, type PullRequestStandingKind, type Task, type TaskLanding, type WorkerInfo } from "@agent-fleet/shared";
+import { areTestChangesDue, setupTodosOf, standingOf, type PullRequestReview, type PullRequestStanding, type PullRequestStandingKind, type Task, type TaskLanding, type WorkerInfo } from "@agent-fleet/shared";
 
 export interface PullRequestData {
   reviewsByUrl: ReadonlyMap<string, PullRequestReview>;
@@ -11,6 +11,7 @@ export interface OpenPullRequest {
   url: string;
   number: string;
   setupTodos: string[];
+  areTestChangesDue: boolean;
   standing: PullRequestStanding;
   review: PullRequestReview | null;
 }
@@ -27,7 +28,7 @@ interface PullRequestSubject {
   landing: TaskLanding | null;
 }
 
-const URGENCY: Record<PullRequestStandingKind, number> = { setup: 0, "needs-person": 1, waiting: 2 };
+const URGENCY: Record<PullRequestStandingKind, number> = { setup: 0, "needs-person": 1, fixing: 2, waiting: 3 };
 
 export function collectPullRequestData(tasks: readonly Task[], reviews: readonly PullRequestReview[], worker: WorkerInfo | null): PullRequestData {
   const fixTasksByUrl = new Map<string, Task[]>();
@@ -45,8 +46,8 @@ export function numberOfPullRequest(url: string): string {
 
 export function describePullRequest({ url, projectId, landing }: PullRequestSubject, data: PullRequestData, rescuerActs: boolean): OpenPullRequest {
   const review = data.reviewsByUrl.get(url) ?? null;
-  const standing = standingOf({ url, projectId, review, landing, worker: data.worker, fixTasks: data.fixTasksByUrl.get(url) ?? [], rescuerActs, waitsFor: data.earlierByUrl.get(url) ?? null });
-  return { url, number: numberOfPullRequest(url), setupTodos: setupTodosOf({ review, landing }), standing, review };
+  const known = { url, projectId, review, landing, worker: data.worker, fixTasks: data.fixTasksByUrl.get(url) ?? [], rescuerActs, waitsFor: data.earlierByUrl.get(url) ?? null };
+  return { url, number: numberOfPullRequest(url), setupTodos: setupTodosOf(known), areTestChangesDue: areTestChangesDue(known), standing: standingOf(known), review };
 }
 
 export function openPullRequestsOf(task: Task, data: PullRequestData, rescuerActs: boolean): OpenPullRequest[] {
@@ -61,6 +62,10 @@ export function reviewResultOf(task: Task, pullRequest: OpenPullRequest | undefi
   if (!pullRequest) return null;
   const reviewVerdict = pullRequest.review?.reviewVerdict ?? task.reviewVerdict;
   return `Review: ${reviewVerdict ? VERDICT_WORDS[reviewVerdict] : "chưa có kết luận"}`;
+}
+
+export function needsPerson({ standing }: Pick<OpenPullRequest, "standing">): boolean {
+  return standing.kind === "setup" || standing.kind === "needs-person";
 }
 
 export function setupTargetsOf(pullRequests: readonly OpenPullRequest[]): SetupTarget[] {

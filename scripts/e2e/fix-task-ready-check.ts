@@ -104,6 +104,7 @@ const reviewOf = ({ orchestrator }: Fleet, number: number) => orchestrator.listP
 const PASSES_ALREADY = "tiêu chí có lệnh đã pass sẵn";
 const BLAMES_THE_COMMAND = "Lệnh nghiệm thu của task không chạy được";
 const MAX_FIX_TASKS = 3;
+const MAX_WRITES = 3;
 const CLAIMS_AN_AGENT = /is resolving|đang sửa bằng|fix task \w+ created/;
 
 async function checkGoesToPerson(fleet: Fleet, number: number, name: string, reason: string): Promise<void> {
@@ -145,8 +146,8 @@ async function checkWrittenTasks(work: string): Promise<void> {
   await poll(fleet);
   const refused = orchestrator.listPullRequestReviews().find((review) => review.number === 3);
   const why = refused?.reasons[0] ?? "";
-  check("3. no task is created when both texts lack Proof, and the pull request needs a person with the reason", fixTasksOf(fleet, 3).length === 0 && refused?.decision === "needs-human" && why.includes("4 tiêu chí chưa ghi cách chứng minh"), `tasks=${fixTasksOf(fleet, 3).length} decision=${refused?.decision} reason="${why}"`);
-  check("3. it is not written again at the next checks of the same commit", callsOf(3).length === 2, `writes=${callsOf(3).length}`);
+  check("3. no task is created when all three texts lack Proof, and the pull request needs a person with the reason", fixTasksOf(fleet, 3).length === 0 && refused?.decision === "needs-human" && why.includes("4 tiêu chí chưa ghi cách chứng minh"), `tasks=${fixTasksOf(fleet, 3).length} decision=${refused?.decision} reason="${why}"`);
+  check("3. it is not written again at the next checks of the same commit", callsOf(3).length === MAX_WRITES, `writes=${callsOf(3).length}`);
 
   await checkReachesDeveloper(fleet, 4, "4. failing CI: the standard text passes both gates");
   await checkReachesDeveloper(fleet, 7, "4. a blocking review: the standard text passes both gates");
@@ -160,10 +161,16 @@ async function checkWrittenTasks(work: string): Promise<void> {
   await checkReachesDeveloper(fleet, 18, "4. a goal that measures a script no acceptance command runs is written again and reaches the developer");
   check("4. that goal was written twice, the second time with the script it may not name", callsOf(18).length === 2 && (callsOf(18)[1]?.previous?.gaps ?? []).join(" ").includes("scripts/check.mjs"), `writes=${callsOf(18).length} missing=${JSON.stringify(callsOf(18)[1]?.previous?.gaps)}`);
   await checkGoesToPerson(fleet, 19, "4. when the goal still measures that script, the pull request needs a person and names the script", "scripts/check.mjs");
-  check("4. no task is left behind for it, and it is not written again", fixTasksOf(fleet, 19).length === 0 && callsOf(19).length === 2, `tasks=${fixTasksOf(fleet, 19).length} writes=${callsOf(19).length}`);
+  check("4. no task is left behind for it, and it is not written again", fixTasksOf(fleet, 19).length === 0 && callsOf(19).length === MAX_WRITES, `tasks=${fixTasksOf(fleet, 19).length} writes=${callsOf(19).length}`);
 
-  const provesNothing = await settledFixTaskOf(fleet, 22);
-  check("4. a task the model wrote with proofs that pass already is refused by the gate", provesNothing?.stopKind === "not-ready" && provesNothing.devRunIds.length === 0, `stop=${provesNothing?.stopKind} developer runs=${provesNothing?.devRunIds.length}`);
+  await settledFixTaskOf(fleet, 22);
+  for (let write = 1; write < MAX_WRITES; write += 1) {
+    await poll(fleet);
+    await settledFixTaskOf(fleet, 22);
+  }
+  await poll(fleet);
+  const provesNothing = fixTasksOf(fleet, 22);
+  check("4. a task the model wrote with proofs that pass already is written again twice on the same task, then closed", callsOf(22).length === MAX_WRITES && provesNothing.length === 1 && provesNothing[0]?.stage === "rejected" && provesNothing[0].devRunIds.length === 0, `writes=${callsOf(22).length} tasks=${provesNothing.length} step=${provesNothing[0]?.stage} developer runs=${provesNothing[0]?.devRunIds.length}`);
   await checkGoesToPerson(fleet, 22, "4. its pull request needs a person, with that reason", PASSES_ALREADY);
 
   const longCall = callsOf(6)[0];
@@ -255,15 +262,14 @@ async function checkRefusedAtIntake(work: string): Promise<void> {
   openConflict(shop, 1, "Out of date notes", "notes.txt", "notes of the pull request\n", "notes of main\n");
   openPullRequestWith(shop, 2, "Docs only, writer fails", { "docs/guide.md": "# Guide\n" }, { checks: FAILING_CI });
   await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
-  await poll(fleet);
+  await orchestrator.reviewPullRequestsNow(undefined);
   for (const [number, what] of [[1, "a conflict"], [2, "failing CI"]] as const) {
     const refused = await settledFixTaskOf(fleet, number);
     check(`4. no command can fail today for ${what}: the gate still refuses the task`, refused?.stopKind === "not-ready" && refused.devRunIds.length === 0, `stop=${refused?.stopKind} developer runs=${refused?.devRunIds.length}`);
-    await checkGoesToPerson(fleet, number, `4. ${what}: the pull request then needs a person, with the reason of the refusal, before the next check`, PASSES_ALREADY);
+    await waitFor(`#${number} to know the refusal`, () => reviewOf(fleet, number)?.pendingFix === "rewrite").catch(() => undefined);
+    const review = reviewOf(fleet, number);
+    check(`4. ${what}: before the next check the pull request waits for the worker to write it again, not for a person`, review?.decision === "blocked" && review.pendingFix === "rewrite", `decision=${review?.decision} reason="${review?.reasons.join(" · ")}"`);
   }
-  await poll(fleet);
-  await checkGoesToPerson(fleet, 1, "4. it still says so after the next check", PASSES_ALREADY);
-  check("4. the refused task is not made again for the same commit", fixTasksOf(fleet, 1).length === 1 && fixTasksOf(fleet, 2).length === 1, `tasks=${fixTasksOf(fleet, 1).length}, ${fixTasksOf(fleet, 2).length}`);
 
   const task = fixTasksOf(fleet, 1)[0];
   if (!task) return;
@@ -271,8 +277,14 @@ async function checkRefusedAtIntake(work: string): Promise<void> {
   await waitFor("the edited task to reach the developer", () => (fixTasksOf(fleet, 1)[0]?.devRunIds.length ?? 0) > 0);
   const running = reviewOf(fleet, 1);
   check("4. once a person edits that task and it runs, the pull request says an agent is on it again", running?.decision === "blocked" && CLAIMS_AN_AGENT.test(running.reasons.join(" ")), `decision=${running?.decision} reason="${running?.reasons.join(" · ")}"`);
-  await orchestrator.deleteTask(fixTasksOf(fleet, 2)[0]?.id ?? "");
-  await checkGoesToPerson(fleet, 2, "4. a deleted fix task is not said to be running either", "đã bị xoá");
+  await poll(fleet);
+  await checkGoesToPerson(fleet, 2, "4. the writer fails and the standard text was refused already: the pull request needs a person", "mô tả viết sẵn đã bị từ chối");
+  await poll(fleet);
+  check("4. the refused task is closed and not made again for the same commit", fixTasksOf(fleet, 2).map(({ stage }) => stage).join() === "rejected", `steps=${fixTasksOf(fleet, 2).map(({ stage }) => stage).join()}`);
+  await orchestrator.stopTasks([task.id]);
+  await orchestrator.deleteTask(task.id);
+  await waitFor("the comment on the deleted task", () => (reviewOf(fleet, 1)?.statusComment ?? "").includes("đã bị xoá")).catch(() => undefined);
+  await checkGoesToPerson(fleet, 1, "4. a deleted fix task is not said to be running either", "đã bị xoá");
 
   openConflict(shop, 3, "Out of date list", "list.txt", "list 0\n", "list of main\n");
   for (let attempt = 1; attempt <= MAX_FIX_TASKS + 1; attempt += 1) {

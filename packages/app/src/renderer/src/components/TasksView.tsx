@@ -35,7 +35,7 @@ const DROP_TARGETS: Partial<Record<TaskStage, DropTarget>> = {
   backlog: { group: "on-hold", move: "hold" },
 };
 const SETUP_DROP_TARGET: DropTarget = { move: "confirm-setup", column: "finished" };
-const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "waiting-merge"]);
+const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "waiting-fix", "waiting-merge"]);
 const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request"]);
 const PRIORITIES_SHOWN: ReadonlySet<TaskPriority> = new Set(["P0", "P1"]);
 
@@ -308,6 +308,11 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
           </button>
         ) : (
           <header className="task-group-head">{heading}</header>
+        )}
+        {isOpen && group.hint && (
+          <p className="task-group-hint" data-testid={`task-group-hint-${group.key}`}>
+            {group.hint}
+          </p>
         )}
         {isOpen && groupedTasks.map((task) => renderCard(task, group.key))}
         {groupedTasks.length === 0 && <p className="task-column-empty">Drop here</p>}

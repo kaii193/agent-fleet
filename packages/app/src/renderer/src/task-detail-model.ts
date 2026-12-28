@@ -3,7 +3,7 @@ import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, descr
 import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { FAILURE_KIND_LABELS, summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
-import { dependencyWaitTextOf, shortNameOf, statusLineOf } from "./task-status-line";
+import { dependencyWaitTextOf, shortNameOf, statusLineOf, WRITTEN_AGAIN_TEXT } from "./task-status-line";
 
 export type StepState = "done" | "current" | "stopped" | "next";
 export type StepName = Task["steps"][number]["role"] | "gather";
@@ -46,7 +46,7 @@ function stopActionOf(task: Task): string {
   return rejectionTextOf(task) || task.needsPerson || summarizeFailure(task)?.needed || task.failureSummary || DEFAULT_STOP_ACTION;
 }
 
-const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request", "waiting-merge"]);
+const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request", "waiting-merge", "waiting-fix"]);
 
 export function pullRequestActionOf(task: Task, board: BoardContext): string | null {
   if (!PULL_REQUEST_GROUPS.has(groupKeyOf(task, board))) return null;
@@ -66,6 +66,7 @@ export function personActionOf(task: Task, board: BoardContext): string | null {
 
 function stopReasonOf(task: Task, group: GroupKey): string {
   const gaps = handoverGapsShownOf(task);
+  if (gaps.length > 0 && group === "waiting-fix") return `Task bị từ chối: ${gapReasonsText(gaps)}. ${WRITTEN_AGAIN_TEXT}.`;
   if (gaps.length > 0) return `Task bị từ chối: ${gapReasonsText(gaps)}.`;
   const reason = task.failureSummary || (task.failureKind ? `The task stopped: ${FAILURE_KIND_LABELS[task.failureKind]}.` : "The task stopped before it was finished.");
   if (group !== "retrying") return reason;

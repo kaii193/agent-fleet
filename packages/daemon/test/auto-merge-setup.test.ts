@@ -3,8 +3,9 @@ import { openSetupTodos } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openBoxesOf } from "../src/person-todo-body.ts";
 import type { OpenPullRequest } from "../src/pr-reviewer.ts";
-import { createBranch, createRepository, createScenario, createWorkFolder, EARLIER_URL, git, landingOf, LATER_URL, stackOf } from "./fixtures/done-elsewhere.ts";
+import { commitFile, createBranch, createRepository, createScenario, createWorkFolder, EARLIER_URL, git, landingOf, LATER_URL, stackOf } from "./fixtures/done-elsewhere.ts";
 
+const OLD_TEST = "price.test.ts";
 const ITEM = "[before-merge] Mở cổng 8443";
 const bodyOf = (box: "[ ]" | "[x]") => `## Cần người làm trước khi merge\n\n- ${box} ${ITEM}\n`;
 const setupTodosOf = (body: string) => openSetupTodos(openBoxesOf(body), []);
@@ -22,12 +23,20 @@ afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 describe("auto-merge of a pull request that moves to the target branch", () => {
   it.each([
-    ["stays off while a box is still open", "[ ]", "[ ]", 0],
-    ["is turned on once every box was ticked on GitHub", "[ ]", "[x]", 1],
-    ["stays off when a box was opened on GitHub after the task saved an empty list", "[x]", "[ ]", 0],
-  ] as const)("%s", async (_name, savedBox, boxOnGitHub, expectedCalls) => {
+    ["stays off while a box is still open", "[ ]", "[ ]", 0, false],
+    ["is turned on once every box was ticked on GitHub", "[ ]", "[x]", 1, false],
+    ["stays off when a box was opened on GitHub after the task saved an empty list", "[x]", "[ ]", 0, false],
+    ["stays off when a fix task deleted an old test on its branch after the task ended", "[x]", "[x]", 0, true],
+  ] as const)("%s", async (_name, savedBox, boxOnGitHub, expectedCalls, isTestDeletedLater) => {
+    commitFile(shop, OLD_TEST);
+    git(shop, "push", "-q", "origin", "main");
     const earlierHead = createBranch(shop, "earlier");
     createBranch(shop, "later");
+    if (isTestDeletedLater) {
+      git(shop, "rm", "-q", OLD_TEST);
+      git(shop, "commit", "-q", "-m", "fix the conflicts");
+      git(shop, "push", "-q", "origin", "later");
+    }
     const pullRequest = { setupTodos: setupTodosOf(bodyOf(savedBox)), isDraft: false, mergeable: "MERGEABLE" as const, checks: "passing" as const, failingChecks: [], checkedAt: "2026-12-24T00:00:00.000Z" };
     const mergeCommits: Record<string, string> = {};
     const scenario = await createScenario({

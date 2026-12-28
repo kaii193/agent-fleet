@@ -250,9 +250,9 @@ async function checkMergeGate(fleet: Fleet, check: Check): Promise<void> {
   check("6. a pull request with only after-merge work and notes is merged", merged.state === "MERGED", `state=${merged.state}\n--- description of #2 ---\n${merged.body}\n---`);
 
   const wouldMerge = fleet.notifications.flatMap((entry) => (entry.notification === "pull-request-reviews-updated" ? [entry.reviews] : [])).find((reviews) => reviews.some((review) => review.url === urlOf(2) && review.decision === "would-merge"));
-  for (const [id, what] of [["pending", "CI is still running"], ["slow", "it is being reviewed"], ["fix-ci", "a task fixes its CI"], ["fix-review", "a task fixes the review findings"], ["fix-conflict", "a task resolves its conflicts"]] as const) {
+  for (const [id, group, what] of [["pending", "waiting-merge", "CI is still running"], ["slow", "waiting-merge", "it is being reviewed"], ["fix-ci", "waiting-fix", "a task fixes its CI"], ["fix-review", "waiting-fix", "a task fixes the review findings"], ["fix-conflict", "waiting-fix", "a task resolves its conflicts"]] as const) {
     const place = placeOf(fleet, id);
-    check(`3. Waiting for merge while ${what}`, place.group === "waiting-merge" && place.action === null, JSON.stringify(place));
+    check(`3. ${group === "waiting-fix" ? "Waiting for fix" : "Waiting for merge"} while ${what}`, place.group === group && place.action === null, JSON.stringify(place));
   }
   const aboutToMerge = wouldMerge ? groupKeyOf(doneTask("after-only", 2), boardOf(fleet, wouldMerge)) : "never seen";
   check("3. Waiting for merge when the worker merges it next", aboutToMerge === "waiting-merge", aboutToMerge);

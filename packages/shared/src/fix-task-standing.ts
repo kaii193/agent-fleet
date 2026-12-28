@@ -1,5 +1,6 @@
-import type { Task } from "./domain.ts";
-import { rejectionTextOf } from "./handover-gaps.ts";
+import type { Task, TaskClosureReference } from "./domain.ts";
+import { rejectionTextOf, rewritableRefusalOf } from "./handover-gaps.ts";
+import { describeClosureReference, isDoneElsewhere } from "./task-closure.ts";
 
 export interface FixTaskFacts {
   taskId: string;
@@ -10,6 +11,10 @@ export interface FixTaskFacts {
 export interface FixTaskStanding {
   isRunning: boolean;
   stop: string | null;
+  // Why intake refused it, when writing it again could help.
+  refusal?: string[];
+  // Where a person says the problem was fixed instead.
+  doneElsewhere?: TaskClosureReference;
 }
 
 const MOVING_STAGES: ReadonlySet<Task["stage"]> = new Set(["backlog", "checking", "planning", "developing", "reviewing", "landing"]);
@@ -26,6 +31,7 @@ export function isTaskMoving(task: Task, rescuerActs: boolean): boolean {
 function whyItEnded(task: Task | undefined): string | null {
   if (!task) return "task đã bị xoá";
   if (task.stage === "done") return null;
+  if (isDoneElsewhere(task) && task.closure) return `lỗi đã được sửa ở ${describeClosureReference(task.closure.reference)}`;
   if (task.stage === "not-needed") return "agent kết luận không có gì phải sửa";
   if (task.stage === "rejected") return "task đã bị từ chối";
   if (task.stage !== "failed") return task.needsPerson ?? WAITS_FOR_PERSON;
@@ -35,5 +41,12 @@ function whyItEnded(task: Task | undefined): string | null {
 export function fixTaskStandingOf(facts: FixTaskFacts): FixTaskStanding {
   if (facts.task && isTaskMoving(facts.task, facts.rescuerActs)) return { isRunning: true, stop: null };
   const why = whyItEnded(facts.task);
-  return { isRunning: false, stop: why === null ? null : `Không agent nào đang sửa; task sửa ${facts.taskId.slice(0, 8)} đã dừng: ${why}` };
+  const refusal = facts.task ? rewritableRefusalOf(facts.task) : null;
+  const doneElsewhere = facts.task && isDoneElsewhere(facts.task) ? facts.task.closure?.reference : undefined;
+  return {
+    isRunning: false,
+    stop: why === null ? null : `Không agent nào đang sửa; task sửa ${facts.taskId.slice(0, 8)} đã dừng: ${why}`,
+    ...(refusal ? { refusal } : {}),
+    ...(doneElsewhere ? { doneElsewhere } : {}),
+  };
 }

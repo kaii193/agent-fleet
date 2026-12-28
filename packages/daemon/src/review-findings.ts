@@ -1,6 +1,5 @@
-import type { FollowUpFinding, ReviewVerdict } from "@agent-fleet/shared";
+import { isFenceLine, type FollowUpFinding, type ReviewVerdict } from "@agent-fleet/shared";
 
-const FENCE_PATTERN = /^\s*(?:```|~~~)/;
 const SECTION_PATTERN = /^##\s+(.+)$/;
 const FINDING_PATTERN = /^###\s+/;
 const IMPORTANT_PATTERN = /^[\s*]*(?:\d+[.)][\s*]*)?(?:important|blocking|quan trọng)(?![\p{L}])/iu;
@@ -27,9 +26,9 @@ interface ReportSection {
 function reportLinesOf(report: string): ReportLine[] {
   let isInFence = false;
   return report.split(/\r?\n/).map((text) => {
-    const isFenceLine = FENCE_PATTERN.test(text);
-    const isFenced = isInFence || isFenceLine;
-    if (isFenceLine) isInFence = !isInFence;
+    const isFence = isFenceLine(text, isInFence);
+    const isFenced = isInFence || isFence;
+    if (isFence) isInFence = !isInFence;
     return { text, isFenced };
   });
 }

@@ -11,6 +11,8 @@ export interface PersonTodo {
 const CHECKBOX_PATTERN = /^\s*\[[ xX]\]\s+/;
 const LABEL_PATTERN = /^\s*(\*{0,2})\s*`?\[(before|after|note)(?:[-\s]?(merge))?\]`?\s*:?\s*(\*{0,2})\s*:?\s*([\s\S]*)$/i;
 const AFTER_MERGE_PATTERN = /\b(?:after (?:the )?merg(?:e|ing)|post-merge|once (?:it is )?merged|after (?:the )?deploy(?:ing|ment)?)\b|sau (?:khi )?(?:merge|deploy)|khi deploy/i;
+const BULLET_PATTERN = /^\s*[-*•]\s+/;
+const NOTHING_TO_DO_PATTERN = /^(?:không có(?: (?:gì|việc gì|việc nào))?|không|none|n\/a)\s*[.!…]*$/iu;
 const PUNCTUATION_EXCEPT_MINUS_SIGN = /(?!-\d)[\p{P}`]/gu;
 
 function kindOfLabel(word: string, hasMerge: boolean): PersonTodoKind | null {
@@ -42,6 +44,13 @@ export function personTodoText(raw: string): string {
   return readPersonTodo(raw).text;
 }
 
+// A line that only says there is nothing to do. The whole line must say so: "Không có khoá MAP_API_KEY
+// trên staging" is real work.
+export function isNothingToDo(raw: string): boolean {
+  const text = personTodoText(raw.replace(BULLET_PATTERN, "")).normalize("NFC");
+  return NOTHING_TO_DO_PATTERN.test(text.replace(/^[*_`(]+|[*_`)]+$/g, "").trim());
+}
+
 function canonicalTodo(raw: string): string {
   const { kind, isLabelled, text } = readPersonTodo(raw);
   return isLabelled ? `[${kind}] ${text}` : text;
@@ -63,7 +72,7 @@ export function mergePersonTodos(existing: readonly string[], added: readonly st
   const byKey = new Map<string, string>();
   for (const raw of [...existing, ...added]) {
     const todo = canonicalTodo(raw);
-    if (!personTodoText(todo)) continue;
+    if (!personTodoText(todo) || isNothingToDo(todo)) continue;
     const key = duplicateKeyOf(todo);
     const kept = byKey.get(key);
     if (kept === undefined || blockingRankOf(todo) > blockingRankOf(kept)) byKey.set(key, todo);
@@ -76,5 +85,5 @@ export function personTodosOfKind(todos: readonly string[], kind: PersonTodoKind
 }
 
 export function openSetupTodos(manualChecks: readonly string[], manualChecksDone: readonly string[]): string[] {
-  return personTodosOfKind(manualChecks, "before-merge").filter((check) => readPersonTodo(check).isLabelled || !manualChecksDone.includes(check));
+  return personTodosOfKind(manualChecks, "before-merge").filter((check) => !isNothingToDo(check) && (readPersonTodo(check).isLabelled || !manualChecksDone.includes(check)));
 }

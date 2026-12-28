@@ -1,5 +1,5 @@
 import type { PullRequestReview, SuspectChange, Task } from "@agent-fleet/shared";
-import { readSuspectChange, suspectActionOf } from "@agent-fleet/shared";
+import { isExistingTestChange, readSuspectChange, suspectActionOf } from "@agent-fleet/shared";
 import type { OpenPullRequest } from "./board-pull-requests";
 
 export interface ChangedFile {
@@ -30,7 +30,10 @@ function conclusionOf(key: string, reviews: readonly PullRequestReview[]): strin
 
 export function changedFilesOf(task: Task, pullRequests: readonly OpenPullRequest[]): ChangedFile[] {
   const reviews = pullRequests.flatMap(({ review }) => (review ? [review] : []));
-  const lines = [...(task.suspectChanges ?? []), ...pullRequests.flatMap(({ setupTodos }) => setupTodos)];
+  const areTestsDue = pullRequests.length === 0 || pullRequests.some((pullRequest) => pullRequest.areTestChangesDue);
+  const ownLines = (task.suspectChanges ?? []).filter((line) => areTestsDue || !isExistingTestChange(line));
+  const laterLines = reviews.flatMap(({ headChanges, headSha }) => (headChanges?.sha === headSha ? headChanges.lines : [])).filter((line) => areTestsDue || !isExistingTestChange(line));
+  const lines = [...ownLines, ...pullRequests.flatMap(({ setupTodos }) => setupTodos), ...laterLines];
   const changes = new Map(lines.flatMap((line) => readSuspectChange(line) ?? []).map((change) => [keyOf(change), change]));
   return [...changes].map(([key, change]) => ({ key, path: change.path, repository: change.repository, action: suspectActionOf(change), conclusion: conclusionOf(key, reviews) }));
 }

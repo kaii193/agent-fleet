@@ -210,7 +210,7 @@ export function fixTasksOf({ orchestrator }: Fleet, number: number): Task[] {
 }
 
 export async function settledFixTaskOf(fleet: Fleet, number: number): Promise<Task | undefined> {
-  await waitFor(`the fix task of #${number} to pass or fail its intake`, () => fixTasksOf(fleet, number).every((task) => task.stage === "failed" || task.devRunIds.length > 0));
+  await waitFor(`the fix task of #${number} to pass or fail its intake`, () => fixTasksOf(fleet, number).every((task) => task.stage === "failed" || task.stage === "rejected" || task.devRunIds.length > 0));
   return fixTasksOf(fleet, number)[0];
 }
 

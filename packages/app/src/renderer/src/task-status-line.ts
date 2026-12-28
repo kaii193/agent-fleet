@@ -37,6 +37,8 @@ export function dependencyWaitTextOf(task: Task, tasksById: ReadonlyMap<string, 
   return parts.length > 0 ? `After ${parts.join(" and ")}` : null;
 }
 
+export const WRITTEN_AGAIN_TEXT = "The PR Reviewer Worker writes it again at its next check";
+
 function describeStop(task: Task): string {
   const failure = summarizeFailure(task);
   return rejectionTextOf(task) || task.needsPerson || failure?.needed || task.failureSummary || failure?.headline || "Stopped. Open it to resume or answer.";
@@ -69,9 +71,9 @@ function describeDevelopment(task: Task): string {
   return "Writing the code";
 }
 
-function describeResult(task: Task): string {
+function describeResult(task: Task, group: GroupKey): string {
   if (task.parentId) return "Merged into the feature branch";
-  if (task.landings.some((landing) => landing.state === "open")) return "Pull request open, waiting for a merge";
+  if (task.landings.some((landing) => landing.state === "open")) return group === "waiting-fix" ? "Pull request open, Agent Fleet is fixing it" : "Pull request open, waiting for a merge";
   if (task.landings.some((landing) => landing.state === "merged")) return "Merged";
   if (task.landings.some((landing) => landing.state === "closed")) return "Pull request closed without a merge";
   return "Finished";
@@ -97,9 +99,10 @@ export function statusLineOf(task: Task, { group, waitsFor, waitText = null, pul
     case "landing":
       return "Opening the pull request";
     case "done":
-      return describeResult(task);
+      return describeResult(task, group);
     case "failed":
       if (group === "rescue-gave-up" && task.rescueGaveUp) return task.rescueGaveUp.needed;
+      if (group === "waiting-fix") return WRITTEN_AGAIN_TEXT;
       return group === "retrying" ? describeRetry(task) : describeStop(task);
     case "rejected":
       return task.failureReason ? `Rejected: ${task.failureReason}` : "Rejected";

@@ -22,6 +22,7 @@ export const OLD_TEST_FILE = "test/cart.test.mjs";
 const CART_TEST = 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { total } from "../src/cart.mjs";\n\ntest("counts the items", () => assert.equal(total([1, 2]), 2));\n';
 const SUPERVISOR_PROOF_PATTERN = /^Proof (\d+): `<command>` \| none {3}\(for: (.*)\)$/gm;
 const CRITERION_COMMAND_PATTERN = /Proof:\s*[^`]*`([^`]+)`/;
+const FIXED_PULL_REQUEST_PATTERN = /https:\/\/fake\.invalid\/pr\/(\d+)/;
 const UNFINISHED = new Set(["on-hold", "backlog", "checking", "developing"]);
 
 export interface ReviewPrompt {
@@ -38,6 +39,8 @@ export interface ReviewScript {
   reviewEndsAfter: Map<number, Promise<void>>;
   // What happens between asking GitHub for the merge of that pull request and its answer.
   duringMerge: Map<string, () => Promise<void>>;
+  // What the developer of the fix task of that pull request does; without it that developer never ends.
+  developers: Map<number, (worktreePath: string) => void>;
   prompts: ReviewPrompt[];
   merges: Array<{ url: string; followUpsBefore: number }>;
   // Merging one of these never answers, as when the daemon dies in the middle of it.
@@ -93,6 +96,11 @@ function fakeClaude(script: ReviewScript) {
     };
     const act = async () => {
       if (role === "supervise") return complete(readinessAnswerTo(input.prompt));
+      const develop = role === "dev" ? script.developers.get(Number(FIXED_PULL_REQUEST_PATTERN.exec(input.prompt)?.[1])) : undefined;
+      if (develop) {
+        develop(input.cwd);
+        return complete("done");
+      }
       if (role !== "pr") return;
       const number = Number(/pull request #(\d+) "/.exec(input.prompt)?.[1]);
       const reportPath = /Write your report to exactly (.+?\.md)\. Name file/.exec(input.prompt)?.[1];
@@ -111,7 +119,7 @@ function fakeClaude(script: ReviewScript) {
 }
 
 export function newScript(): ReviewScript {
-  return { reports: new Map(), duringReview: new Map(), reviewEndsAfter: new Map(), duringMerge: new Map(), prompts: [], merges: [], neverMerged: new Set() };
+  return { reports: new Map(), duringReview: new Map(), reviewEndsAfter: new Map(), duringMerge: new Map(), developers: new Map(), prompts: [], merges: [], neverMerged: new Set() };
 }
 
 // Starts Agent Fleet on a data folder; called again on the same folder it is the daemon after a restart.

@@ -402,7 +402,7 @@ async function checkOldState(): Promise<void> {
   check("C9", "the mark survives a restart and the worker still leaves the task alone", JSON.stringify(restarted.task("old-used-up").rescueGaveUp) === JSON.stringify(mark) && restarted.asked.length === 0, restarted.task("old-used-up").rescueGaveUp);
   const standing = (task: Task) => standingOf({ url: "https://fake.invalid/pr/1", projectId: PROJECT_ID, review: null, landing: null, worker: null, fixTasks: [task], rescuerActs: true }).kind;
   const abandoned = restarted.task("old-used-up");
-  check("C9", "a pull request waits for a fix task that will be rescued, not for one the worker gave up on", standing({ ...abandoned, rescueGaveUp: null }) === "waiting" && standing(abandoned) === "needs-person", `waiting for rescue: ${standing({ ...abandoned, rescueGaveUp: null })}; given up: ${standing(abandoned)}`);
+  check("C9", "a pull request waits for a fix task that will be rescued, not for one the worker gave up on", standing({ ...abandoned, rescueGaveUp: null }) === "fixing" && standing(abandoned) === "needs-person", `waiting for rescue: ${standing({ ...abandoned, rescueGaveUp: null })}; given up: ${standing(abandoned)}`);
 }
 
 async function takeShots(folder: string): Promise<void> {

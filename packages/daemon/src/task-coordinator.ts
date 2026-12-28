@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/prom
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskCardNote, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
-import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, existingProofFilesOf, isDoneElsewhere, isDoneForDependents, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
+import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, existingProofFilesOf, isDoneElsewhere, isDoneForDependents, isNothingToDo, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, readSuspectChange, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
@@ -11,7 +11,7 @@ import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, RO
 import { snapshotRef } from "./snapshot.ts";
 import { criterionKey, filesNamedIn, findHandoverGaps, findProofPlanGaps, isManualCriterion, planProofs, PULL_REQUEST_BRANCH, TARGET_BRANCH, type HandoverFacts, type ProbedCommand, type ProbeOutcome } from "./handover-gate.ts";
 import { triedFrom } from "./tried.ts";
-import { classifyCheckFailure, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
+import { classifyCheckFailure, hasNoTests, isFailure, passedWithoutTests, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { COMMAND_CANNOT_RUN_TEXT, probeFailureTextOf, servicesNotReadyText } from "./intake-stop.ts";
@@ -534,7 +534,7 @@ export function manualChecksOf(...texts: string[]): string[] {
       if (/^\s*#/.test(line) || /^\S.*:\s*$/.test(line) || /^(Summary|Verdict|Refs|Liên quan)\b/i.test(line.replace(/^\**/, ""))) break;
       const item = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(line)?.[1]?.trim();
       if (item) found += 1;
-      if (item && !lines.includes(item)) lines.push(item);
+      if (item && !isNothingToDo(item) && !lines.includes(item)) lines.push(item);
     }
   }
   return lines;
@@ -592,7 +592,7 @@ function listItems(section: string): string[] {
 }
 
 function sectionItems(plan: string, pattern: RegExp): string[] {
-  return listItems(pattern.exec(plan)?.[1] ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")));
+  return listItems(pattern.exec(plan)?.[1] ?? "").filter((item) => !NONE_ITEM_PATTERN.test(item.replace(/^\**/, "")) && !isNothingToDo(item));
 }
 
 export function planDecisionsOf(plan: string): string[] {
@@ -604,7 +604,7 @@ export function planCriteriaOf(plan: string): string[] {
 }
 
 export function personTodosOf(text: string): string[] {
-  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(personTodoText(item).replace(/^\**/, "")));
+  return listItems(sectionOf(text, PERSON_TODO_HEADING_PATTERN) ?? "").filter((item) => !NONE_ITEM_PATTERN.test(personTodoText(item).replace(/^\**/, "")) && !isNothingToDo(item));
 }
 
 function todoSection(heading: string, intro: string, items: readonly string[], marker = ""): string {
@@ -840,7 +840,7 @@ export class TaskCoordinator {
     return task.checkRunId !== null && ["queued", "running"].includes(this.host.requireRun(task.checkRunId).status);
   }
 
-  async updateTask(taskId: string, draft: TaskDraft): Promise<Task> {
+  async updateTask(taskId: string, draft: TaskDraft, fixesPullRequest?: Task["fixesPullRequest"]): Promise<Task> {
     const task = this.requireTask(taskId);
     if (!EDITABLE_STAGES.has(task.stage)) throw new TaskError(`Task ${taskId} is ${task.stage}; only tasks On hold, in the backlog, waiting for input or Stopped can be edited`);
     const validated = this.validateDraft(draft, taskId);
@@ -852,7 +852,7 @@ export class TaskCoordinator {
     const isWaitingForInput = task.stage === "needs-input";
     if (wasRoundCutOff(task)) this.takeBackInterruptedRound(taskId);
     const isStoppedAtIntake = task.stage === "failed" && task.devRunIds.length === 0 && task.stopKind !== null && INTAKE_STOP_KINDS.has(task.stopKind);
-    const next = this.update(taskId, { ...validated, dependsOn, isChecked: false, preChecked: null, interruption: null, ...NO_RESCUE_GIVE_UP, ...(isWaitingForInput ? { readinessNote: null } : {}) });
+    const next = this.update(taskId, { ...validated, dependsOn, ...(fixesPullRequest ? { fixesPullRequest } : {}), isChecked: false, preChecked: null, interruption: null, ...NO_RESCUE_GIVE_UP, ...(isWaitingForInput ? { readinessNote: null } : {}) });
     this.linkToParent(taskId, task.parentId, validated.parentId);
     await this.host.persist();
     // The author fixed a task stopped at intake: it goes through intake again on its own.
@@ -998,6 +998,18 @@ export class TaskCoordinator {
       return { ...landing, agentHead: pushedHead ?? landing.agentHead, note: stack ? `Waits for ${stack.prUrl} to merge first` : personWaitingNote(pullRequest?.setupTodos.length ?? 0), pullRequest };
     });
     this.update(taskId, { stack, landings });
+    await this.host.persist();
+  }
+
+  // The PR Reviewer Worker pushed a merge of the base branch. When the head before it was not Agent
+  // Fleet's, a person had added commits, and the pull request keeps counting as changed by a person.
+  async recordBaseUpdate(url: string, { previousHead, head }: { previousHead: string; head: string }): Promise<void> {
+    const landings = this.listTasks().flatMap((task) => task.landings);
+    const branch = landings.find((landing) => landing.prUrl === url);
+    if (!branch || !landings.some((landing) => landing.projectId === branch.projectId && landing.branch === branch.branch && landing.agentHead === previousHead)) return;
+    for (const task of this.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url))) {
+      this.update(task.id, { landings: task.landings.map((landing) => (landing.prUrl === url ? { ...landing, agentHead: head } : landing)) });
+    }
     await this.host.persist();
   }
 
@@ -2613,15 +2625,19 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const parentBranch = task.fixesPullRequest?.branch ?? (task.parentId ? this.tasks.get(task.parentId)?.integrationBranch : null);
     const branch = task.integrationBranch ?? (parentBranch ? childBranchName(parentBranch, title, task.title, task.id) : branchNameFor(title, task.title, task.id));
-    const bodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
-    const body = await this.pullRequestBody(taskId);
-    await writeFile(bodyFile, body, "utf8");
-    const setupTodos = openSetupTodos(openBoxesOf(body), []);
+    const homeBodyFile = join(this.taskDirectory(taskId), PR_BODY_FILE);
+    const homeBody = await this.pullRequestBody(taskId, task.homeProjectId);
+    await writeFile(homeBodyFile, homeBody, "utf8");
     const fixedPullRequest = task.landings.filter((landing) => landing.prUrl !== null && landing.prUrl === task.fixesPullRequest?.url);
     const landings: TaskLanding[] = [];
     for (const runId of task.devRunIds) {
       const run = this.host.requireRun(runId);
       if (!this.host.landsByPullRequest(run.projectId)) continue;
+      const isHome = run.projectId === task.homeProjectId;
+      const body = isHome ? homeBody : await this.pullRequestBody(taskId, run.projectId);
+      const bodyFile = isHome ? homeBodyFile : join(this.taskDirectory(taskId), `pr-body-${run.projectId}.md`);
+      if (!isHome) await writeFile(bodyFile, body, "utf8");
+      const setupTodos = openSetupTodos(openBoxesOf(body), []);
       const outcome = await this.host.landRun(runId, { branch, title, bodyFile, isAutoMergeAllowed: mayMergeByItself(task) && setupTodos.length === 0, isDraft: task.stopKind !== null, openSetupCount: setupTodos.length });
       const at = this.host.now().toISOString();
       const pullRequest: LandingPullRequest | null = outcome.prUrl && outcome.state === "open" ? { setupTodos, isDraft: task.stopKind !== null, mergeable: "UNKNOWN", checks: "pending", failingChecks: [], checkedAt: at } : null;
@@ -2633,7 +2649,16 @@ export class TaskCoordinator {
     if (!isWaitingForAutoMerge) await this.finishLanding(taskId);
   }
 
-  private async pullRequestBody(taskId: string): Promise<string> {
+  // A suspicious change of another repository has its box on the pull request of that repository: the
+  // review of this one does not see that file.
+  private isHeldByOtherPullRequest(todo: string, task: Task, projectId: string): boolean {
+    const repository = readSuspectChange(todo)?.repository;
+    if (!repository) return false;
+    const others = task.devRunIds.map((runId) => this.host.requireRun(runId).projectId).filter((id) => id !== projectId && this.host.landsByPullRequest(id));
+    return others.some((id) => this.host.requireProject(id).name === repository);
+  }
+
+  private async pullRequestBody(taskId: string, projectId: string): Promise<string> {
     const task = this.requireTask(taskId);
     const proof = (await readOptional(join(this.taskDirectory(taskId), PROOF_FILE))) ?? "";
     const referenced = new Set<number>();
@@ -2660,7 +2685,7 @@ export class TaskCoordinator {
     const proofChecks = task.proofChecks ?? [];
     const strengthWords: Record<ProofCheck["strength"], string> = { rerun: "Agent Fleet chạy lại, pass", weak: "cần bạn kiểm", failed: "chạy lại fail" };
     const recheckSection = proofChecks.length > 0 ? `## Agent Fleet tự kiểm lại\n\nVới mỗi tiêu chí QC ghi Đạt, Agent Fleet chạy lại lệnh QC đưa ra. Tiêu chí "cần bạn kiểm" chỉ có ảnh hoặc mô tả, nên pull request này không tự merge.\n\n${proofChecks.map((check) => `- **${strengthWords[check.strength]}**: ${check.criterion}${check.command ? ` (\`${check.command}\`)` : ""}${check.files && check.files.length > 0 ? ` · bằng chứng: ${check.files.map((file) => `\`${basename(file)}\``).join(", ")} (xem trong Agent Fleet, task ${task.id.slice(0, 8)})` : ""}`).join("\n")}\n\n` : "";
-    const manual = mergePersonTodos(task.personTodos, manualChecksOf(task.description));
+    const manual = mergePersonTodos(task.personTodos.filter((todo) => !this.isHeldByOtherPullRequest(todo, task, projectId)), manualChecksOf(task.description));
     const userTest = task.reviewPath ? userTestOf((await readOptional(task.reviewPath)) ?? "") : null;
     const userTestSection = userTest ? `${USER_TEST_HEADING}\n\nCho người kiểm trên app sau khi deploy; không chặn merge.\n\n${userTest}\n\n` : "";
     const manualSection = [
@@ -3020,7 +3045,7 @@ export class TaskCoordinator {
       if (!command) return { criterion: proof.criterion, strength: "weak", command: null, files, detail: "QC không ghi lệnh nào để chạy lại; bằng chứng chỉ là ảnh hoặc mô tả." };
       const result = results.get(command);
       if (!result) return { criterion: proof.criterion, strength: "weak", command, files, detail: "lệnh của QC nằm ngoài các lệnh developer được chạy, Agent Fleet không chạy lại." };
-      if (hasNoTests(result)) return { criterion: proof.criterion, strength: "failed", command, files, detail: "lệnh không tìm thấy test nào để chạy, nên không chứng minh được gì" };
+      if (hasNoTests(result) || passedWithoutTests(result)) return { criterion: proof.criterion, strength: "failed", command, files, detail: "lệnh không tìm thấy test nào để chạy, nên không chứng minh được gì" };
       if (!isFailure(result)) return { criterion: proof.criterion, strength: "rerun", command, files, detail: "Agent Fleet chạy lại và lệnh pass." };
       const kind = classifyCheckFailure(result);
       const tail = result.tail.trim().split(/\r?\n/).slice(-3).join(" / ").slice(0, 300);
@@ -3398,6 +3423,15 @@ export class TaskCoordinator {
     await this.removeHelperWorktrees(taskId);
     await this.host.persist();
     return this.requireTask(taskId);
+  }
+
+  // A refused fix task that will not be written again: its pull request says why, on its own card.
+  async closeRefusedFixTask(taskId: string, reason: string): Promise<void> {
+    const task = this.requireStage(taskId, "failed");
+    if (task.stopKind !== "not-ready" || !task.fixesPullRequest) throw new TaskError(`Task ${taskId} is not a refused fix task`);
+    this.update(taskId, { ...SETTLED_PROGRESS, handoverGaps: undefined, stage: "rejected", failureReason: reason, failureSummary: reason });
+    await this.removeHelperWorktrees(taskId);
+    await this.host.persist();
   }
 
   async addPersonTodo(taskId: string, todo: string): Promise<void> {

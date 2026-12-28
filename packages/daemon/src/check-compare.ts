@@ -22,12 +22,19 @@ const SHELL = process.platform === "win32" ? (GIT_BASH_CANDIDATES.find((candidat
 const CHECK_COMMAND_PATTERN = /\b(test|tests|pytest|vitest|jest|lint|check|typecheck|validate)\b/i;
 const NO_TESTS_PATTERN = /no tests ran|collected 0 items|no test files found|no tests found/i;
 
+const PASSED_TESTS_PATTERN = /[1-9]\d* (?:passed|passing)|\b(?:pass|passed):? [1-9]/i;
+
 export function isCheckCommand(command: string): boolean {
   return CHECK_COMMAND_PATTERN.test(command);
 }
 
 export function hasNoTests(result: CheckResult): boolean {
   return result.exitCode !== 0 && NO_TESTS_PATTERN.test(result.tail);
+}
+
+// A runner told to accept an empty run (vitest run --passWithNoTests) exits 0 having proven nothing.
+export function passedWithoutTests(result: CheckResult): boolean {
+  return result.exitCode === 0 && NO_TESTS_PATTERN.test(result.tail) && !PASSED_TESTS_PATTERN.test(result.tail);
 }
 
 function keepTail(text: string): string {

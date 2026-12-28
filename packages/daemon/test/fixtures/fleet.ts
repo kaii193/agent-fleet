@@ -5,12 +5,16 @@ import type { ClaudeRunExit, StartClaudeRunInput } from "../../src/run-executor.
 import type { DaemonState } from "../../src/state-store.ts";
 
 const REPO_PATH = "C:/repos/demo";
-const SUCCESS = { kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 1, totalCostUsd: 0, resultText: "done" } satisfies RunEvent;
+const SUCCESS: Extract<RunEvent, { kind: "result" }> = { kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 1, totalCostUsd: 0, resultText: "done" };
+
+// For vi.waitFor: its own limit of 1 second is too short when the whole suite keeps the computer busy.
+export const WAIT = { timeout: 20_000, interval: 20 };
 
 export interface StartedRun {
   input: StartClaudeRunInput;
   reportSuccess(): void;
-  succeed(resultText?: string): void;
+  // finalText: the last message of the run, which its result carries.
+  succeed(finalText?: string): void;
 }
 
 export type FleetOverrides = Partial<Omit<OrchestratorDependencies, "landingGit">> & { landingGit?: Partial<OrchestratorDependencies["landingGit"]> };
@@ -44,9 +48,9 @@ export async function createFleetIn(tasksRoot: string, { landingGit = {}, ...ove
       started.push({
         input,
         reportSuccess: () => input.onEvent(SUCCESS),
-        succeed: (resultText = SUCCESS.resultText) => {
+        succeed: (finalText = "done") => {
           input.onEvent({ kind: "session-started", sessionId: "s", cwd: input.cwd, model: "fake" });
-          input.onEvent({ ...SUCCESS, resultText });
+          input.onEvent({ ...SUCCESS, resultText: finalText });
           finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
         },
       });

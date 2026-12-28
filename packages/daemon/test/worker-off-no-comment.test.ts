@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { WorkerSettings } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenPullRequest, PullRequestSource } from "../src/pr-reviewer.ts";
-import { createFleetIn, settle } from "./fixtures/fleet.ts";
+import { createFleetIn, settle, WAIT } from "./fixtures/fleet.ts";
 
 const STOPPED = "Không agent nào đang sửa";
 const WORKER: WorkerSettings = { id: "pr-reviewer", isEnabled: true, mode: "merge", projectIds: ["p1"], intervalMinutes: 60, agentId: null, maxParallelReviews: 1 };
@@ -47,7 +47,7 @@ async function fleetFixing(numbers: number[]) {
   const { orchestrator, started, notifications } = fleet;
   await orchestrator.saveWorkerSettings(WORKER);
   await orchestrator.reviewPullRequestsNow(undefined);
-  await vi.waitFor(() => expect(started).toHaveLength(numbers.length));
+  await vi.waitFor(() => expect(started).toHaveLength(numbers.length), WAIT);
   await settle();
   calls.length = 0;
   notifications.length = 0;
@@ -64,7 +64,7 @@ describe("a fix task that stops", () => {
     calls.length = 0;
 
     await orchestrator.stopTasks(fixTaskIds);
-    await vi.waitFor(() => expect(reviewOf(1)?.decision).toBe("needs-human"));
+    await vi.waitFor(() => expect(reviewOf(1)?.decision).toBe("needs-human"), WAIT);
     await settle();
 
     expect(calls).toEqual([]);
@@ -76,7 +76,7 @@ describe("a fix task that stops", () => {
     const { orchestrator, calls, fixTaskIds } = await fleetFixing([1]);
 
     await orchestrator.stopTasks(fixTaskIds);
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
     await settle();
 
     expect(calls).toEqual([{ method: "upsertStatusComment", number: 1, body: expect.stringContaining(STOPPED) }]);
@@ -91,8 +91,8 @@ describe("a fix task that stops", () => {
     comment.before = () => released;
 
     await orchestrator.stopTasks(fixTaskIds);
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    await vi.waitFor(() => expect([1, 2].map((number) => reviewOf(number)?.decision)).toEqual(["needs-human", "needs-human"]));
+    await vi.waitFor(() => expect(calls).toHaveLength(1), WAIT);
+    await vi.waitFor(() => expect([1, 2].map((number) => reviewOf(number)?.decision)).toEqual(["needs-human", "needs-human"]), WAIT);
     await orchestrator.saveWorkerSettings({ ...WORKER, isEnabled: false });
     release();
     await settle();

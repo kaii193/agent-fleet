@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSetupLanding, SETUP_ITEMS, SETUP_URL } from "./fixtures/setup-landing.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 let root = "";
 
@@ -10,7 +11,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "agent-fleet-note-kept-"));
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeFolder(root));
 
 describe("a landing note that is not about setup", () => {
   it.each<[string | null, boolean]>([

@@ -13,6 +13,8 @@ import { criterionKey, filesNamedIn, findHandoverGaps, findProofPlanGaps, isManu
 import { triedFrom } from "./tried.ts";
 import { classifyCheckFailure, hasNoTests, isFailure, passedWithoutTests, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
+import { asksForWholeSuite, gateCommandsProving, gatesAskedAlongside, hasTestGate, isGateCommand, leavesNamedCheckUncovered, refusesOnlyGates } from "./fleet-run-criteria.ts";
+import { insertProofBlocks, withoutProofBlocks } from "./proof-blocks.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { COMMAND_CANNOT_RUN_TEXT, probeFailureTextOf, servicesNotReadyText } from "./intake-stop.ts";
 import { budgetLine, plainStopLine, renderStopReport } from "./stop-report.ts";
@@ -86,6 +88,11 @@ function draftAsTask(draft: TaskDraft, fixesPullRequest: Task["fixesPullRequest"
   return { ...draft, criteria: [], acceptance: draft.acceptance ?? [], fixesPullRequest } as unknown as Task;
 }
 
+// The planned proofs worth trying before the change: a gate is expected to pass there already.
+function commandsToProbe(criteria: readonly string[], plan: readonly (string | null)[], allowed: readonly string[], gateLists: readonly (readonly string[])[]): string[] {
+  return plan.filter((command, index): command is string => command !== null && isCommandAllowed(command, allowed) && gateLists.every((gates) => gateCommandsProving(criteria[index] ?? "", gates).length === 0));
+}
+
 function withSetupTodos(landing: TaskLanding, setupTodos: string[]): TaskLanding {
   if (!landing.pullRequest) return landing;
   const note = noteForOpenSetup(landing.note, setupTodos.length);
@@ -104,6 +111,23 @@ function correctsDoneElsewhere(task: Task, reference: TaskClosureReference): boo
 
 export function landingTitleOf(task: Task): string {
   return task.commitTitle ?? fallbackCommitTitle(task.title);
+}
+
+// Agent Fleet runs the repository's gates only in the review step.
+function hasReviewStep(task: Task): boolean {
+  return task.steps.some((step) => step.role === "review");
+}
+
+function describeFleetRunCriterion({ number, criterion, checks }: FleetRunCriterion): string {
+  return `${number}. ${criterion} (${commandsOf([{ checks }])})`;
+}
+
+function commandsOf(criteria: readonly Pick<FleetRunCriterion, "checks">[]): string {
+  return [...new Set(criteria.flatMap(({ checks }) => checks.map(({ command }) => `\`${command}\``)))].join(", ");
+}
+
+function fleetRunProofCheck({ criterion, checks }: FleetRunCriterion): ProofCheck {
+  return { criterion, strength: "rerun", command: [...new Set(checks.map(({ command }) => command))].join(" && "), detail: "Agent Fleet tự chạy lệnh kiểm chung của repository và lệnh pass." };
 }
 
 function describeEarlierWork(task: Task, earlierTitle: string | undefined): string {
@@ -204,6 +228,21 @@ export interface NewTask extends TaskDraft {
   checked?: Task["preChecked"];
 }
 
+export interface GateCheck {
+  projectId: string;
+  command: string;
+}
+
+// A criterion the repository's own gates prove, which Agent Fleet runs and judges itself.
+interface FleetRunCriterion {
+  // Its place in the task's list of criteria, from 1.
+  number: number;
+  criterion: string;
+  checks: GateCheck[];
+}
+
+type DeveloperExit = "none" | "stopped" | "refused-gate";
+
 export interface TaskHost {
   requireProject(projectId: string): Project;
   maskSecrets(text: string): string;
@@ -239,7 +278,8 @@ export interface TaskHost {
   removeRunWorktree(runId: string): Promise<void>;
   computeRunDiff(runId: string): Promise<string>;
   compareChecks(taskId: string): Promise<string>;
-  verify(taskId: string): Promise<VerificationOutcome>;
+  // requiredGates: gates a criterion of the task asks for, which count even when they fail without its changes.
+  verify(taskId: string, requiredGates: readonly GateCheck[]): Promise<VerificationOutcome>;
   createIssue(projectId: string, title: string, body: string): Promise<number>;
   developerLogOf(taskId: string): Promise<string>;
   runEventsOf(runId: string): Promise<RunEvent[]>;
@@ -1427,7 +1467,8 @@ export class TaskCoordinator {
     const environment = await this.host.checkEnvironment(input.homeProjectId);
     if (!environment.ok) gaps.push(`${this.host.requireProject(input.homeProjectId).name} is not ready: ${environment.detail}`);
     const allowed = developer?.commandAllowlist ?? [];
-    const planned = proofs.filter((command): command is string => command !== null && isCommandAllowed(command, allowed));
+    const gateLists = this.gateListsAround(input.homeProjectId);
+    const planned = commandsToProbe(criteria, proofs, allowed, gateLists);
     const acceptance = (draft.acceptance ?? []).filter((command) => isCommandAllowed(command, allowed));
     let probed: readonly ProbedCommand[] | null = null;
     let probe: AcceptanceProbe | null = null;
@@ -1440,7 +1481,7 @@ export class TaskCoordinator {
       probed = probe?.results ?? [];
     }
     if (probe?.cannotRun) gaps.push(probe.cannotRun);
-    const { proofPlan, problems } = planProofs(criteria, proofs, probed, allowed);
+    const { proofPlan, problems } = planProofs(criteria, proofs, probed, allowed, TARGET_BRANCH, gateLists);
     gaps.push(...problems);
     return { ready: gaps.length === 0, gaps, proofPlan, needsIssue: this.host.requiresIssue(input.homeProjectId), checkedAt: this.host.now().toISOString() };
   }
@@ -1596,11 +1637,12 @@ export class TaskCoordinator {
     }
     if (run.role === "supervise") await this.finishReadinessCheck(task.id, run.id);
     if (run.role === "plan") await this.finishPlanning(task.id);
-    if (run.role === "dev" && (await this.readDeveloperExit(task.id, run))) {
+    const exit = run.role === "dev" ? await this.readDeveloperExit(task.id, run) : "none";
+    if (exit === "stopped") {
       await this.host.persist();
       return;
     }
-    if (run.role === "dev" && run.goalOutcome === "not-met") {
+    if (run.role === "dev" && run.goalOutcome === "not-met" && exit !== "refused-gate") {
       const project = this.host.requireProject(run.projectId);
       await this.recoverOrPark(task.id, "goal", `The goal was not met in ${project.name} after ${run.goalFeedbackCount} check round(s). Last check: ${run.goalFeedback ?? "no feedback"}`);
       await this.host.persist();
@@ -1687,6 +1729,7 @@ export class TaskCoordinator {
     const home = this.host.requireProject(task.homeProjectId);
     const repositories = this.host.workspaceProjectsOf(home.id);
     const others = repositories.filter((project) => project.id !== home.id);
+    const homeGates = hasReviewStep(task) ? this.host.gatesOf(home.id) : [];
     const directory = this.taskDirectory(taskId);
     const previousPlan = task.planPath ? `\nRevise the existing plan at ${task.planPath}; the user asked for these changes:\n${task.revisionNote ?? ""}\n` : "";
 
@@ -1704,6 +1747,7 @@ export class TaskCoordinator {
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding, never out of scope and never a reason to block.",
       "End the plan with these three sections:",
       "- `## Tiêu chí`: the acceptance criteria, in plain Vietnamese for the task's owner, one `- ` line each: what a user or caller sees or gets, for the exact case (who, signed in or not, which screen, which request). Cover every 'Done when' line of the task and at least one 'must not break' line, and keep every number the task gives. Never make a criterion or its proof stricter than the task: for 'no export named add', the proof lists the exports; it is never a text search of the whole repository. Everything is shown in the developer's worktree, before anything lands. The proof of one criterion is the smallest real check of its own case: only the questions or requests that case is about (three to five), run once. A whole eval suite, or any command that takes more than about 3 minutes, never proves a single criterion; it proves the 'must not break' line, run once at the end. Never write a command, a test name, a hash or a count as a criterion. End each line with ` — Bằng chứng: ` and how it will be shown: `Ảnh chụp` of the screen in that state for anything a user sees (name the page and the state); `curl` with the request and the response for an API (name the method, the path and the case); `Script` with its output for behaviour with no screen or API, such as a job, a prompt or a model's answer (say what the script runs and what its output must show).",
+      homeGates.length > 0 ? `Agent Fleet runs the repository's gates itself after the developer: ${homeGates.map((command) => `\`${command}\``).join(", ")}. By that run alone it judges only a criterion that promises nothing but that everything else still works or that the gates still pass. Such a line says only that ("Không có gì khác bị hỏng", "Toàn bộ bộ test vẫn pass"), and its proof names, in backticks, every gate that runs a check the line names (a line about lint, typecheck and tests names all three gates, a line about every check names every gate, a line that names no check names at least the gate that runs the tests), and no other command. A criterion that promises behaviour needs a proof of its own that shows that behaviour, never just a gate: a gate already passes before the change.` : "",
       "- `## Decisions`: every choice that changes what gets built or how it is proven, such as a change that never reaches the real path or criteria that contradict each other. Pick the option that keeps every acceptance criterion and number. One `- ` line each: the decision, then ` — ` and the reason. Write `- None` when there is none. Agent Fleet records them on the task and in the pull request for the owner to check.",
       "- `## Cần người làm`: only what no agent can do on this machine: a key or credential that is not in the repository's .env, a server or production change, a change under deploy/ or .github/. One `- ` line each saying exactly what the person must do, or `- None`. It never stops the task: the agents do everything else, and the pull request lists these for the person merging.",
       PERSON_TODO_LABELS_INSTRUCTION,
@@ -1835,7 +1879,7 @@ export class TaskCoordinator {
         this.describeRounds(task),
         handoffInstruction(join(directory, HANDOFF_FILE), Math.max(1, task.spent.rounds)),
         this.describeProof(task),
-        `Tests: if ${TASK_GUIDE_NAMES} exists in your working directory, read it first and follow its rules for tests and proof. Tests you write drive the real code path; when one fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. Do not run the repository's whole suites; Agent Fleet runs its gates itself. git is not available to you, so never claim anything that needs it, such as a diff or a branch name.`,
+        `Tests: if ${TASK_GUIDE_NAMES} exists in your working directory, read it first and follow its rules for tests and proof. Tests you write drive the real code path; when one fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. ${this.describeSuiteRule(task, "Do not run the repository's whole suites; Agent Fleet runs its gates itself.")} git is not available to you, so never claim anything that needs it, such as a diff or a branch name.`,
         "Do not build fake services or simulated environments to make a check look passed. The repository's .env holds real keys, so a service those keys reach (a model, an embedding API, a database URL in it) is reachable: run the real thing before you say a service is unreachable, and quote its exact error if it fails. Only a service with no key or address in .env counts as unreachable.",
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         "Do not try to run git; agent-fleet commits and gathers your work.",
@@ -1866,20 +1910,113 @@ export class TaskCoordinator {
     for (const runId of superseded) await this.host.removeRunWorktree(runId);
   }
 
+  private criteriaFor(task: Task): string[] {
+    return task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+  }
+
+  private repositoriesOf(task: Task): string[] {
+    return task.repoOrder.length > 0 ? [...new Set(task.repoOrder.flat())] : [task.homeProjectId];
+  }
+
+  // The gates of every repository a task may change; at intake the plan has not picked them yet.
+  private gateListsAround(homeProjectId: string): string[][] {
+    return [...new Set([homeProjectId, ...this.host.workspaceProjectsOf(homeProjectId).map(({ id }) => id)])].map((projectId) => this.host.gatesOf(projectId));
+  }
+
+  private criteriaWithGates(task: Task, gatesFor: (criterion: string, gates: readonly string[]) => string[]): FleetRunCriterion[] {
+    return this.criteriaFor(task).map((criterion, index) => ({
+      number: index + 1,
+      criterion,
+      checks: this.repositoriesOf(task).flatMap((projectId) => gatesFor(criterion, this.host.gatesOf(projectId)).map((command) => ({ projectId, command }))),
+    }));
+  }
+
+  // The one place that decides which criteria Agent Fleet judges by its own run of the gates. A
+  // criterion that reads the same as one somebody else proves stays with them, and so does one that
+  // names a check of any repository of the task that its proof does not run.
+  private fleetRunCriteriaOf(task: Task): FleetRunCriterion[] {
+    if (!hasReviewStep(task)) return [];
+    const gateLists = this.repositoriesOf(task).map((projectId) => this.host.gatesOf(projectId));
+    const graded = this.criteriaWithGates(task, gateCommandsProving).map((entry) => (gateLists.some((gates) => leavesNamedCheckUncovered(entry.criterion, gates)) ? { ...entry, checks: [] } : entry));
+    const othersKeys = new Set([...manualCriteriaOf(task), ...graded.filter(({ checks }) => checks.length === 0).map(({ criterion }) => criterion)].map(criterionKey));
+    return graded.filter(({ criterion, checks }) => checks.length > 0 && !othersKeys.has(criterionKey(criterion)));
+  }
+
+  // Criteria left to the developer that ask for a gate too, next to other evidence for example; with
+  // a repository, only its gates.
+  private ownCriteriaWithGates(task: Task, projectId?: string): FleetRunCriterion[] {
+    const fleetRun = new Set(this.fleetRunCriteriaOf(task).map(({ number }) => number));
+    return this.criteriaWithGates(task, (criterion, gates) => [...gateCommandsProving(criterion, gates), ...gatesAskedAlongside(criterion, gates)])
+      .map((entry) => ({ ...entry, checks: entry.checks.filter((check) => projectId === undefined || check.projectId === projectId) }))
+      .filter(({ number, checks }) => checks.length > 0 && !fleetRun.has(number));
+  }
+
+  private isFleetRun(task: Task, criterion: string): boolean {
+    return this.fleetRunCriteriaOf(task).some((entry) => criterionKey(entry.criterion) === criterionKey(criterion));
+  }
+
+  private requiredGatesOf(task: Task): GateCheck[] {
+    return [...this.fleetRunCriteriaOf(task), ...this.ownCriteriaWithGates(task)].flatMap(({ checks }) => checks);
+  }
+
+  private gradeFleetRunCriteria(task: Task): (FleetRunCriterion & { isMet: boolean })[] {
+    const passing = new Set(task.verification?.passing ?? []);
+    return this.fleetRunCriteriaOf(task).map((entry) => ({ ...entry, isMet: entry.checks.every(({ projectId, command }) => passing.has(checkName(this.host.requireProject(projectId).name, command))) }));
+  }
+
+  private failedFleetRunCriteria(task: Task): FleetRunCriterion[] {
+    return task.verification ? this.gradeFleetRunCriteria(task).filter(({ isMet }) => !isMet) : [];
+  }
+
+  private describeFailedFleetRun(task: Task): string {
+    const failed = this.failedFleetRunCriteria(task);
+    if (failed.length === 0) return "";
+    return `Agent Fleet ran the check of these criteria itself and it failed, so they are not met yet:\n${failed.map(describeFleetRunCriterion).join("\n")}\nThe commands' real output is in ${task.verification?.path ?? ""}: read it and fix what makes them fail.`;
+  }
+
+  // The rule against running whole suites gives way when a criterion left to the developer asks for one.
+  private describeSuiteRule(task: Task, rule: string): string {
+    const hasReview = hasReviewStep(task);
+    const isSuiteRunByFleet = hasReview && this.repositoriesOf(task).some((projectId) => hasTestGate(this.host.gatesOf(projectId)));
+    const fleetRun = new Set(this.fleetRunCriteriaOf(task).map(({ number }) => number));
+    const withGates = new Set(this.ownCriteriaWithGates(task).map(({ number }) => number));
+    const isLeftToDeveloper = (criterion: string, number: number) => (asksForWholeSuite(criterion) && !fleetRun.has(number) && !(isSuiteRunByFleet && withGates.has(number))) || (!hasReview && withGates.has(number));
+    const numbers = this.criteriaFor(task).flatMap((criterion, index) => (isLeftToDeveloper(criterion, index + 1) ? [index + 1] : []));
+    return numbers.length === 0 ? rule : `${rule} The exception is criterion ${numbers.join(", ")}, which asks for the whole suite or a gate that Agent Fleet does not run for this task: run that one yourself, once, at the end.`;
+  }
+
   private goalFor(task: Task, project: Project): string | null {
     if (task.criteria.length > 0) {
       const proofPath = join(this.taskDirectory(task.id), PROOF_DIRECTORY, "proof.md");
-      return fullGoal(`Every acceptance criterion in ${task.planPath ?? "the task"} that belongs to ${project.name} really works on the code path the product uses, and ${proofPath} shows each one with the evidence the criterion names, made in this session in this worktree (never the main checkout): a screenshot you opened and checked, a curl request with its response, or a script with its output. Work only a person can do is listed under Cần người làm there instead.`, task.decisions);
+      const source = task.planPath ?? "the task";
+      const fleetRun = this.fleetRunCriteriaOf(task);
+      const commands = commandsOf(fleetRun);
+      if (fleetRun.length === task.criteria.length) {
+        return fullGoal(`The work ${source} asks for in ${project.name} is done and really works on the code path the product uses, and ${proofPath} says what was tried and what it showed. The acceptance criteria themselves are not part of this goal: Agent Fleet runs ${commands} itself after this session and judges them. Work only a person can do is listed under Cần người làm there instead.`, task.decisions);
+      }
+      const except = fleetRun.length > 0 ? ` (except criterion ${fleetRun.map(({ number }) => number).join(", ")}, counted from the top of the list: Agent Fleet runs ${commands} itself after this session and judges it, so it is not part of this goal)` : "";
+      const ownGates = hasReviewStep(task) ? [] : this.ownCriteriaWithGates(task, project.id);
+      const own = ownGates.length > 0 ? ` No review follows this session, so ${commandsOf(ownGates)} is yours to run for criterion ${ownGates.map(({ number }) => number).join(", ")}, and its output in this session decides that part, whatever the rules below say about gates; the behaviour a criterion promises must be shown too.` : "";
+      return fullGoal(`Every acceptance criterion in ${source} that belongs to ${project.name}${except} really works on the code path the product uses, and ${proofPath} shows each one with the evidence the criterion names, made in this session in this worktree (never the main checkout): a screenshot you opened and checked, a curl request with its response, or a script with its output. Work only a person can do is listed under Cần người làm there instead.${own}`, task.decisions);
     }
     return task.goal && project.id === task.homeProjectId ? fullGoal(task.goal.condition, task.decisions) : null;
   }
 
   private describeProof(task: Task): string {
-    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    const criteria = this.criteriaFor(task);
     if (criteria.length === 0) return "";
     const proofDirectory = join(this.taskDirectory(task.id), PROOF_DIRECTORY);
+    const fleetRun = new Set(this.fleetRunCriteriaOf(task).map(({ number }) => number));
+    const own = criteria.map((criterion, index) => `${index + 1}. ${criterion}`).filter((_line, index) => !fleetRun.has(index + 1));
+    if (own.length === 0) {
+      return [
+        `Agent Fleet judges every acceptance criterion of this task itself, so none is yours to prove. Do the work the task asks for, see it work on the code path the product uses, and write ${join(proofDirectory, "proof.md")}: in plain Vietnamese, what you tried and what it showed. Stop every server you started before you finish.`,
+        "What only a person can do (a key that is not in .env, a change under deploy/ or .github/, a production server) never stops you: do everything else, and list it under `## Cần người làm` in proof.md with exactly what the person must do.",
+        PERSON_TODO_LABELS_INSTRUCTION,
+      ].join("\n");
+    }
     return [
-      `The acceptance criteria:\n${criteria.map((criterion, index) => `${index + 1}. ${criterion}`).join("\n")}`,
+      `The acceptance criteria${fleetRun.size > 0 ? " you must prove" : ""}:\n${own.join("\n")}`,
       `Work until every criterion really works on the code path the product uses. While you work, run only the quick check of the criterion you are changing: its own cases, one run. Run a whole eval suite, or any command that takes more than about 3 minutes, at most once, at the end; an independent verifier runs the acceptance commands itself afterwards, so never repeat a slow command in a loop. A model's answers vary from run to run: a difference within the spread an eval itself reports across runs (for example 'chênh 1' with --runs 3), or of one case in a suite of dozens, is noise, not a regression; do not chase it. Then prove each criterion with real evidence saved in ${proofDirectory}, the way the criterion says:`,
       `- Ảnh chụp (anything a user sees): start the app yourself in the background on a free port, open the page in the exact state the criterion describes, and save a screenshot \`<n>-<short-name>.png\`. Use the repository's own Playwright when it has one (for example \`pnpm exec playwright screenshot --full-page <url> <file>\`, or a short Playwright script for clicking, typing or signing in); otherwise Edge headless: \`"${EDGE_PATH}" --headless=new --screenshot=<file> --window-size=1280,900 <url>\`. Open the image with Read and check it really shows the criterion before you count it.`,
       "- curl (an API): call the running server with curl and save the exact command, the request body and the full response (status line and body) in `<n>-<short-name>.txt`.",
@@ -1903,10 +2040,23 @@ export class TaskCoordinator {
     const gates = this.host.gatesOf(projectId);
     const acceptance = projectId === task.homeProjectId ? task.acceptance : [];
     const lines: string[] = [];
+    const hasReview = hasReviewStep(task);
+    const ownCommands = hasReview ? acceptance.filter((command) => !isGateCommand(command, gates)) : acceptance;
+    const runOnce = ownCommands.length === 0 ? "Agent Fleet runs these as gates too, so do not run them yourself." : `Run ${ownCommands.length === acceptance.length ? "them" : ownCommands.map((command) => `\`${command}\``).join(", ")} yourself once, at the end, not after every change; each must finish within ${CHECK_TIME_LIMIT}.`;
     if (acceptance.length > 0) {
-      lines.push(`When you finish, a verifier that knows nothing of your run reproduces every criterion and runs the task's acceptance commands itself in this worktree, with the repository's real .env, and the work comes back to you if any fails, whatever you report: ${acceptance.map((command) => `\`${command}\``).join(", ")}. Run them yourself once, at the end, not after every change; each must finish within ${CHECK_TIME_LIMIT}.`);
+      lines.push(`When you finish, a verifier that knows nothing of your run reproduces every criterion and runs the task's acceptance commands itself in this worktree, with the repository's real .env, and the work comes back to you if any fails, whatever you report: ${acceptance.map((command) => `\`${command}\``).join(", ")}. ${runOnce}`);
     }
-    if (gates.length > 0) lines.push(`Agent Fleet also runs the repository's gates itself: ${gates.map((command) => `\`${command}\``).join(", ")}. Do not run them yourself and do not report on them: they are not part of your goal.`);
+    const withGates = this.ownCriteriaWithGates(task);
+    const ownGates = hasReview ? [] : this.ownCriteriaWithGates(task, projectId);
+    if (ownGates.length > 0) lines.push(`This workflow has no review step, so Agent Fleet does not run the repository's gates and nobody else proves these criteria:\n${ownGates.map(describeFleetRunCriterion).join("\n")}\nRun ${commandsOf(ownGates)} yourself, once, at the end, and fix what makes it fail. A passing gate does not show new behaviour: when a criterion promises some, show that it works too.`);
+    else if (gates.length > 0) lines.push(`Agent Fleet also runs the repository's gates itself: ${gates.map((command) => `\`${command}\``).join(", ")}. Do not run them yourself and do not report on them: they are not part of your goal.`);
+    const fleetRun = this.fleetRunCriteriaOf(task);
+    if (fleetRun.length > 0) {
+      lines.push(`Agent Fleet runs and judges these acceptance criteria itself, after you finish:\n${fleetRun.map(describeFleetRunCriterion).join("\n")}\nThey are not part of your goal: do not run their commands, do not prove them, and never report the work as blocked because of them. When one fails, the work comes back to you with the command's output to fix.`);
+    }
+    if (hasReview && withGates.length > 0) {
+      lines.push(`These criteria are yours, and also ask for a gate. Agent Fleet runs that gate itself after you finish, so do not run it and never report the work as blocked because of it. A passing gate does not show new behaviour, so show that what each criterion promises really works, and prove everything else they ask for:\n${withGates.map(describeFleetRunCriterion).join("\n")}`);
+    }
     if (lines.length > 0) lines.push("A command that takes longer than a foreground command may run in the background: wait for it to finish, then continue. Agent Fleet waits up to 60 minutes for a background command or a scheduled wake-up before it treats the run as stuck.");
     return lines.join("\n");
   }
@@ -1919,7 +2069,7 @@ export class TaskCoordinator {
   }
 
   private async verify(taskId: string): Promise<boolean> {
-    const outcome = await this.host.verify(taskId);
+    const outcome = await this.host.verify(taskId, this.requiredGatesOf(this.requireTask(taskId)));
     const path = await this.writeVerification(taskId, outcome);
     if (!path) {
       this.update(taskId, { verification: null });
@@ -1973,10 +2123,18 @@ export class TaskCoordinator {
       await this.skipQc(taskId, reviewPath);
       return;
     }
-    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    const criteria = this.criteriaFor(task);
+    const fleetRun = this.fleetRunCriteriaOf(task);
+    const fleetNumbers = new Set(fleetRun.map(({ number }) => number));
+    // Acceptance commands belong to the home repository, so only its own gates stand in for them.
+    const fleetCommands = new Set(fleetRun.flatMap(({ checks }) => checks.filter(({ projectId }) => projectId === task.homeProjectId).map(({ command }) => command)));
+    const withGates = this.ownCriteriaWithGates(task).map(({ number }) => number);
+    const forQc = criteria.map((criterion, index) => ({ number: index + 1, criterion })).filter(({ number }) => !fleetNumbers.has(number));
+    const acceptance = task.acceptance.filter((command) => !fleetCommands.has(command));
+    const plannedProofs = (task.proofPlan ?? []).filter((proof) => proof.command && !this.isFleetRun(task, proof.criterion) && proof.status !== "gate" && proof.status !== "passes");
     let carried = this.isEnforcing(task) && !task.qcFinalPass ? await this.carriedCriteria(taskId) : [];
     // Nothing left to test but what still passes: this is the last full pass already.
-    const isAllCarried = criteria.length > 0 && carried.length >= criteria.length;
+    const isAllCarried = forQc.length > 0 && carried.length >= forQc.length;
     if (isAllCarried) carried = [];
     this.update(taskId, { qcCarried: carried, ...(isAllCarried ? { qcFinalPass: true } : {}) });
     // The old report goes aside: a QC run that writes nothing must not be judged by it.
@@ -1989,13 +2147,16 @@ export class TaskCoordinator {
         ? `You are the verifier for agent-fleet task "${task.title}". You know nothing of how the work was done, and you must keep it that way: you get the task and the code, and you pass the task only when you reproduced every completion criterion yourself. Do not read the developer's notes or evidence (proof/, ${ROUNDS_FILE}, ${HANDOFF_FILE}), the plan, an earlier report or any diff; anything you did not see happen yourself does not count.`
         : `You are QC for agent-fleet task "${task.title}". You test the feature yourself, the way a tester does, and pass it only when every acceptance criterion really works.`,
       isVerifier || !task.planPath ? `The intent is the task:\n${task.description || task.title}` : `The intent is the plan at ${task.planPath}.`,
-      task.acceptance.length > 0 ? `The task names these commands as part of its proof. Run each one yourself, once, in the developer's worktree, and quote its summary line; a command that fails or cannot run makes the verdict blocking: ${task.acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
+      acceptance.length > 0 ? `The task names these commands as part of its proof. Run each one yourself, once, in the developer's worktree, and quote its summary line; a command that fails or cannot run makes the verdict blocking: ${acceptance.map((command) => `\`${command}\``).join(", ")}.` : "",
       task.todayCheck ? `Before this task, Agent Fleet ran the acceptance commands on the target branch: ${task.todayCheck} A command that already passed there does not show this change on its own; pass a criterion only on evidence of the new behaviour.` : "",
       task.reopenNote ? `A person reopened this task after it was marked done, because:\n${task.reopenNote}\nThe diffs show only the work since then. Block if the note is not dealt with.` : "",
       task.decisions.length > 0 ? `${describeDecisions(task)}\nJudge the work against these decisions; following one is never a finding.` : "",
       task.verification
         ? `Agent Fleet ran the repository's gates and the task's acceptance commands itself, in the worktrees with the real .env. Their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed: ${task.verification.failures.join("; ")}. A failed check is always blocking.`}`
         : "",
+      fleetRun.length > 0 ? `Agent Fleet judges these criteria itself, from its own run of the repository's gates, and writes their result into your report: do not test them, do not judge them and write no section for them anywhere in the report:\n${fleetRun.map(describeFleetRunCriterion).join("\n")}` : "",
+      withGates.length > 0 ? `Criterion ${withGates.join(", ")} also asks for a gate: take that part from Agent Fleet's run above, and test everything else it asks for yourself. A green gate alone never passes it: test the behaviour it promises, and give as its Lệnh a command that shows that behaviour, not the gate.` : "",
+      criteria.length > 0 && forQc.length === 0 ? `No other criterion is left for you. Check instead that what the task description asks for really works, write what you tried and saw, and block when it does not work.` : "",
       `Judge by this repository's own rules in ${TASK_GUIDE_NAMES} (inside the worktrees) when that file exists.`,
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding and never a reason to block.",
       isVerifier
@@ -2011,7 +2172,7 @@ export class TaskCoordinator {
       ...task.devRunIds.map((runId) => this.host.requireRun(runId).projectId).filter((projectId, index, all) => all.indexOf(projectId) === index).map((projectId) => describeTestAccounts(this.host.requireProject(projectId).name, this.host.testAccountsOf(projectId))),
       isVerifier ? describeAgent({ ...agent, skills: [] }, []) : describeAgent(agent, this.host.sharedSkillsOf(task.homeProjectId)),
       isVerifier ? "" : "Also check that the repositories still agree with each other (API contracts, shared types, env keys).",
-      criteria.length > 0
+      forQc.length > 0
         ? [
             `Start the report with a \`${PROOF_SECTION_HEADING}\` section, written in Vietnamese for the task's owner, who reads it first and must see at a glance what was promised and what really happened. For each criterion below, in this order:`,
             "`### <n>. <the criterion, word for word>`",
@@ -2020,13 +2181,13 @@ export class TaskCoordinator {
             "`**Bằng chứng:**` what you saw. For a screen: the screenshot as `![<what it shows>](qc/<file>.png)` and one sentence on what is visible in it. For an API: a ```http block with the request and the response you got (shorten a long body, keep what the criterion needs). For a script: a ``` block with the input and the output, three to fifteen lines copied word for word, never written by you.",
             "`**Tệp:**` the file of your own output for this criterion, saved in the qc folder: `qc/<n>-<name>.json` for a response, `.txt` for a script's or command's output, `.png` for a screen (the screenshot above counts). Write the label and the path on a line of its own: the path is relative to the task folder, starting with `qc/`, never an absolute path; separate several with commas; backticks are optional. Copy the output into it as it came, never write it yourself. Your Bằng chứng quotes lines of this file only. A criterion with no such file is counted as not met, whatever you write. Example: **Tệp:** qc/1-check.txt",
             "Last, a small line: <sub>Lệnh: `<command>`</sub>: one command Agent Fleet runs again itself, from the worktree, to check your proof. It must need nothing you started by hand (it starts and stops any server it needs itself) and exit non-zero when the criterion does not work. For a screen, the repository's own Playwright test or script that opens it and asserts what the criterion shows. When no such command can exist, write <sub>Lệnh: không có</sub>: the person then checks your evidence before merging. Leave a blank line between the heading, Kết quả, Đã thử, Bằng chứng and Lệnh.",
-            ...(task.proofPlan && task.proofPlan.some((proof) => proof.command) ? [`At intake, Agent Fleet planned these commands, which failed on the target branch before the change; use each as your Lệnh when it checks its criterion, or give a better one: ${task.proofPlan.filter((proof) => proof.command).map((proof) => `${proof.criterion} → \`${proof.command}\``).join("; ")}`] : []),
+            ...(plannedProofs.length > 0 ? [`At intake, Agent Fleet planned these commands, which failed on the target branch before the change; use each as your Lệnh when it checks its criterion, or give a better one: ${plannedProofs.map((proof) => `${proof.criterion} → \`${proof.command}\``).join("; ")}`] : []),
             "Any `Chưa đạt` makes the verdict blocking; say right under it what the developer must make work. The criteria:",
-            ...criteria.map((criterion, index) => `${index + 1}. ${criterion}`).filter((_line, index) => !carried.includes(criteria[index] ?? "")),
+            ...forQc.filter(({ criterion }) => !carried.includes(criterion)).map(({ number, criterion }) => `${number}. ${criterion}`),
             ...(carried.length > 0 ? [`Do not test these again and write no section for them: Agent Fleet ran their proof from the last round again and it still passes, so their earlier sections are kept: ${carried.join("; ")}`] : []),
           ].join("\n")
         : "",
-      criteria.length > 0
+      forQc.length > 0
         ? [
             `Then a \`${USER_TEST_HEADING}\` section, in plain Vietnamese for a product owner or tester who will check the feature on the deployed app after it merges, without any command. For each criterion, in the same order: \`### <n>. <the criterion in a few words>\`, then these lines:`,
             "- `Ở đâu:` the environment (dev or staging after deploy), the app or screen, and whether the user is signed in;",
@@ -2068,6 +2229,7 @@ export class TaskCoordinator {
   private async skipQc(taskId: string, reviewPath: string): Promise<void> {
     const task = this.requireTask(taskId);
     const failures = task.verification?.failures ?? [];
+    const failedCriteria = this.failedFleetRunCriteria(task);
     await this.setReviewAside(taskId);
     await writeFile(reviewPath, [
       QC_SKIPPED_MARKER,
@@ -2075,6 +2237,7 @@ export class TaskCoordinator {
       "",
       `Agent Fleet tự chạy gate và lệnh nghiệm thu, và chúng fail, nên việc chưa xong dù QC có thấy gì; QC sẽ kiểm khi chúng pass. Lỗi: ${failures.join("; ")}`,
       `Output đầy đủ: ${task.verification?.path ?? ""}`,
+      ...(failedCriteria.length > 0 ? ["", "Tiêu chí Agent Fleet tự chạy và chưa đạt:", "", ...failedCriteria.map(({ number, criterion }) => `- Tiêu chí ${number}: ${criterion}`)] : []),
       "",
       `Summary: Kiểm thật của Agent Fleet fail: ${failures.join("; ")}.`,
       "Verdict: blocking",
@@ -2096,7 +2259,7 @@ export class TaskCoordinator {
     const results = new Map((await this.host.runInHomeWorktree(taskId, toRun).catch(() => [])).map((result) => [result.command, result]));
     const stillPassing = new Set(strong.filter((check) => ranThisRound.has(check.command ?? "") || isCleanPass(results.get(check.command ?? ""))).map((check) => criterionKey(check.criterion)));
     // By the task's own wording: QC may have shortened a criterion in its heading.
-    return (task.criteria.length > 0 ? task.criteria : criteriaOf(task.description)).filter((criterion) => stillPassing.has(criterionKey(criterion)));
+    return this.criteriaFor(task).filter((criterion) => stillPassing.has(criterionKey(criterion)) && !this.isFleetRun(task, criterion));
   }
 
   // QC wrote sections only for the criteria it tested; the kept ones come back from its last report.
@@ -2109,18 +2272,30 @@ export class TaskCoordinator {
     const keptKeys = new Set(carried.map(criterionKey));
     const blocks = (acceptanceProofOf(previous) ?? "").split(/^(?=###\s)/m).filter((block) => keptKeys.has(criterionKey((block.split("\n")[0] ?? "").replace(/^###\s*/, ""))));
     if (blocks.length === 0) return;
-    const kept = blocks.map((block) => `${block.trimEnd()}\n\n_(giữ từ vòng trước: Agent Fleet chạy lại lệnh của QC và vẫn pass)_\n`).join("\n");
-    const heading = current.indexOf(PROOF_SECTION_HEADING);
-    if (heading < 0) {
-      // QC left the section out: put it in before its summary, so what was kept is not lost.
-      const end = current.search(/^\s*\**(?:Summary|Verdict)\s*:/m);
-      const before = end < 0 ? current.length : end;
-      await writeFile(reviewPath, `${current.slice(0, before).trimEnd()}\n\n${PROOF_SECTION_HEADING}\n\n${kept}\n${current.slice(before)}`, "utf8");
-      return;
-    }
-    const next = current.slice(heading + PROOF_SECTION_HEADING.length).search(/^## /m);
-    const at = next < 0 ? current.length : heading + PROOF_SECTION_HEADING.length + next;
-    await writeFile(reviewPath, `${current.slice(0, at).trimEnd()}\n\n${kept}\n${current.slice(at)}`, "utf8");
+    const kept = blocks.map((block) => `${block.trimEnd()}\n\n_(giữ từ vòng trước: Agent Fleet chạy lại lệnh của QC và vẫn pass)_`);
+    await writeFile(reviewPath, insertProofBlocks(current, kept), "utf8");
+  }
+
+  // The criteria the gates prove get their section from Agent Fleet's own run, never from QC's word.
+  private async writeFleetRunProof(taskId: string, reviewPath: string): Promise<void> {
+    const task = this.requireTask(taskId);
+    const graded = this.gradeFleetRunCriteria(task);
+    if (graded.length === 0) return;
+    const report = await readOptional(reviewPath);
+    if (!report?.trim() || report.includes(QC_SKIPPED_MARKER)) return;
+    const passing = new Set(task.verification?.passing ?? []);
+    const blocks = graded.map(({ number, criterion, checks, isMet }) => {
+      const results = checks.map(({ projectId, command }) => ({ repository: this.host.requireProject(projectId).name, command })).map(({ repository, command }) => `- ${repository}: \`${command}\`: ${passing.has(checkName(repository, command)) ? "pass" : "không pass"}`);
+      return [`### ${number}. ${criterion}`, `**Kết quả:** ${isMet ? "Đạt" : "Chưa đạt"}`, "**Đã thử:** Agent Fleet tự chạy lệnh kiểm chung của repository sau khi developer làm xong.", `**Bằng chứng:**\n\n${results.join("\n")}`, `Output đầy đủ nằm trong \`${VERIFICATION_FILE}\` của task.`].join("\n\n");
+    });
+    await writeFile(reviewPath, insertProofBlocks(withoutProofBlocks(report, graded.map(({ criterion }) => criterion)), blocks), "utf8");
+  }
+
+  // QC did not run, so what it found last round still stands; the gates did run, so theirs is new.
+  private proofChecksWithoutQc(task: Task): ProofCheck[] {
+    const graded = this.gradeFleetRunCriteria(task);
+    const keys = new Set(graded.map(({ criterion }) => criterionKey(criterion)));
+    return [...(task.proofChecks ?? []).filter((check) => !keys.has(criterionKey(check.criterion))), ...graded.filter(({ isMet }) => isMet).map(fleetRunProofCheck)];
   }
 
   // QC proved the behaviour; one code review of the diff, on another model when set, looks at what
@@ -2228,6 +2403,7 @@ export class TaskCoordinator {
   private async finishReview(taskId: string): Promise<void> {
     const reviewPath = join(this.taskDirectory(taskId), REVIEW_FILE);
     await this.mergeCarried(taskId, reviewPath);
+    await this.writeFleetRunProof(taskId, reviewPath);
     const review = await this.readMasked(reviewPath);
     if (!review?.trim() && this.isEnforcing(this.requireTask(taskId))) {
       const missing = this.requireTask(taskId).missingReports ?? { codeReview: 0, qc: 0 };
@@ -2246,7 +2422,7 @@ export class TaskCoordinator {
     const task0 = this.requireTask(taskId);
     const proofGap = review ? proofGapOf(review, task0.criteria.length > 0 ? task0.criteria : criteriaOf(task0.description)) : null;
     const isQcSkipped = review?.includes(QC_SKIPPED_MARKER) === true;
-    const proofChecks = isQcSkipped ? (task0.proofChecks ?? []) : review ? await this.checkProofs(taskId, review) : [];
+    const proofChecks = isQcSkipped ? this.proofChecksWithoutQc(task0) : review ? await this.checkProofs(taskId, review) : [];
     const rerunFailed = proofChecks.filter((check) => check.strength === "failed");
     if (rerunFailed.length > 0 && review) await appendFile(reviewPath, `\n\n## Agent Fleet chạy lại\n\nQC ghi Đạt, nhưng Agent Fleet chạy lại lệnh của QC thì fail, nên các tiêu chí này chưa đạt:\n\n${rerunFailed.map((check) => `- ${check.criterion}: \`${check.command ?? ""}\` — ${check.detail}`).join("\n")}\n`, "utf8");
     const verdict = isCheckFailing || proofGap || rerunFailed.length > 0 ? "blocking" : reviewVerdict;
@@ -2328,6 +2504,7 @@ export class TaskCoordinator {
         `QC tested the feature and found problems. Their report is ${reviewPath}: make every criterion marked Chưa đạt work, and fix every finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories. Then make fresh evidence for the criteria you touched in ${join(directory, PROOF_DIRECTORY)} and update proof.md there.`,
         "Your earlier work is already in this worktree; build on it rather than starting over.",
         task.verification ? `Agent Fleet ran the repository's gates itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
+        this.describeFailedFleetRun(task),
         this.describeRounds(this.requireTask(taskId)),
         handoffInstruction(join(directory, HANDOFF_FILE), round),
         describeDecisions(task),
@@ -2389,7 +2566,7 @@ export class TaskCoordinator {
     const devWorktrees = task.devRunIds.map((runId) => this.host.requireRun(runId).worktreePath).filter((path): path is string => path !== null);
     const diagnosisPath = join(directory, DIAGNOSIS_FILE);
     await rm(diagnosisPath, { force: true });
-    const verificationPath = await this.writeVerification(taskId, await this.host.verify(taskId));
+    const verificationPath = await this.writeVerification(taskId, await this.host.verify(taskId, this.requiredGatesOf(this.requireTask(taskId))));
     const developerLogPath = join(directory, DEVELOPER_LOG_FILE);
     await writeFile(developerLogPath, `# What the developer's last run did, newest last\n\n${this.host.maskSecrets(await this.host.developerLogOf(taskId))}\n`, "utf8");
     const prompt = [
@@ -2486,12 +2663,13 @@ export class TaskCoordinator {
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}. Earlier attempts stopped: ${recovery.reason}`,
         `A diagnosis found the root cause and a new approach: ${diagnosisPath}. Follow its "Next approach"; do not repeat what already failed.`,
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
+        this.describeFailedFleetRun(task),
         describeFeatureWorktree(task),
         describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
         describeDecisions(task),
         this.describeChecks(task, project.id),
         describeAgent(agent, this.host.sharedSkillsOf(project.id)),
-        `Prove the change the way this repository's own rules say: if ${TASK_GUIDE_NAMES} exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. Run those tests and the task's acceptance commands; do not run the repository's whole suites, Agent Fleet runs its gates itself. Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); passing them is part of done. When a test fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. Make every check you add print what it proves, so a person can read it: for anything a user asks or sees, print the exact input and the output the feature gave (the question asked and the answer or block returned). Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.`,
+        `Prove the change the way this repository's own rules say: if ${TASK_GUIDE_NAMES} exists in your working directory, read it first and follow its rules for acceptance criteria, proof and tests. Where it says nothing, write tests for the feature itself: tests that drive the behaviour this task is about through the code path the product really uses and check its result (for a journey question, ask that question and check the journey block or answer it produces), not tests of internal helpers or of unrelated code. ${this.describeSuiteRule(task, "Run those tests and the task's acceptance commands that are not gates; do not run the repository's whole suites, Agent Fleet runs its gates itself.")} Quote the summary line each command prints, not the full output. git is not available to you, so never claim anything that needs it, such as a diff, an unchanged file or a branch name. Write the tests from the task's acceptance criteria, one or more per criterion, each checking what that criterion promises (for a UI change, render the real component or page and assert what the user sees and can do); passing them is part of done. When a test fails, fix the code, not the test. Whether a test stays in the repository afterwards is up to the task or a repository rule you can quote; when neither says, delete the tests you wrote only to check your work once they pass. Make every check you add print what it proves, so a person can read it: for anything a user asks or sees, print the exact input and the output the feature gave (the question asked and the answer or block returned). Do not build fake services or simulated environments to make an integration or live check look passed. A real model that one of your allowed commands calls, such as an eval script, is reachable: when the task's result comes from a model, run that command and quote its summary lines; a threshold it misses is a failure to fix, not an environment problem.`,
         "The repository's .env is in place for the code to load; never read, print or copy it.",
         this.describeRounds(this.requireTask(taskId)),
         handoffInstruction(join(directory, HANDOFF_FILE), round),
@@ -2957,6 +3135,8 @@ export class TaskCoordinator {
     const proofs = isQcSkipped ? [] : criterionProofsOf(acceptanceProofOf(review) ?? "");
     const handoff = (await readOptional(join(directory, HANDOFF_FILE))) ?? "";
     const verification = task.verification;
+    const graded = this.gradeFleetRunCriteria(task);
+    const withoutQc = (earlier: readonly string[] | undefined, isMet: boolean) => [...(earlier ?? []).filter((criterion) => !this.isFleetRun(task, criterion)), ...graded.filter((entry) => entry.isMet === isMet).map(({ criterion }) => criterion)];
     const entry: LedgerRound = {
       round: task.spent.rounds,
       at: this.host.now().toISOString(),
@@ -2964,8 +3144,8 @@ export class TaskCoordinator {
       files,
       failures: verification && !verification.passed ? (verification.fingerprints && verification.fingerprints.length > 0 ? verification.fingerprints : verification.failures) : [],
       passing: verification?.passing ?? [],
-      met: isQcSkipped ? (task.ledger.at(-1)?.met ?? []) : proofs.filter((proof) => proof.result === "met" && !rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
-      notMet: isQcSkipped ? (task.ledger.at(-1)?.notMet ?? []) : proofs.filter((proof) => proof.result === "not-met" || rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
+      met: isQcSkipped ? withoutQc(task.ledger.at(-1)?.met, true) : proofs.filter((proof) => proof.result === "met" && !rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
+      notMet: isQcSkipped ? withoutQc(task.ledger.at(-1)?.notMet, false) : proofs.filter((proof) => proof.result === "not-met" || rerunFailed.has(proof.criterion)).map((proof) => proof.criterion),
       verdict,
       snapshots: task.pendingSnapshots,
       hasHandoff: hasHandoffFor(handoff, task.spent.rounds),
@@ -3027,6 +3207,7 @@ export class TaskCoordinator {
     const ranThisRound = this.homeChecksPassed(task);
     const carried = new Set((task.qcCarried ?? []).map(criterionKey));
     const manual = new Set(manualCriteriaOf(task).map(criterionKey));
+    const fleetRun = new Map(this.fleetRunCriteriaOf(task).map((entry) => [criterionKey(entry.criterion), entry]));
     const earlier = new Map((task.proofChecks ?? []).map((check) => [criterionKey(check.criterion), check]));
     const runnable = [...new Set(proofs.filter((proof) => !carried.has(criterionKey(proof.criterion))).map((proof) => proof.command).filter((command): command is string => Boolean(command) && isCommandAllowed(command ?? "", allowed) && !ranThisRound.has(command ?? "")))];
     const results = new Map((await this.host.runInHomeWorktree(taskId, runnable).catch(() => [])).map((result) => [result.command, result]));
@@ -3035,6 +3216,8 @@ export class TaskCoordinator {
     const directory = this.taskDirectory(taskId);
     return proofs.map((proof): ProofCheck => {
       const key = criterionKey(proof.criterion);
+      const byGates = fleetRun.get(key);
+      if (byGates) return fleetRunProofCheck(byGates);
       const kept = carried.has(key) ? earlier.get(key) : undefined;
       if (kept) return kept;
       const command = proof.command ?? null;
@@ -3278,19 +3461,22 @@ export class TaskCoordinator {
     this.update(taskId, patch);
   }
 
-  private async readDeveloperExit(taskId: string, run: Run): Promise<boolean> {
+  private async readDeveloperExit(taskId: string, run: Run): Promise<DeveloperExit> {
     const message = await this.host.finalMessageOf(run.id);
     this.recordQuestions(taskId, message);
     const blocked = readBlocked(message);
-    if (!blocked) return false;
+    if (!blocked) return "none";
+    // Agent Fleet runs the gates itself in the review step, so not being allowed to run one never
+    // holds the work up there. With no review step nobody else runs it, and it is a real block.
+    if (blocked.kind === "permission" && hasReviewStep(this.requireTask(taskId)) && refusesOnlyGates(blocked.reason, this.host.gatesOf(run.projectId))) return "refused-gate";
     const project = this.host.requireProject(run.projectId);
     const reason = `The developer in ${project.name} reported the work cannot be done here: ${blocked.kind}: ${blocked.reason}`;
     if (!this.isEnforcing(this.requireTask(taskId))) {
       await this.noteShadow(taskId, `would stop: ${reason}`);
-      return false;
+      return "none";
     }
     await this.waitAndRetry(taskId, "blocked", reason, blocked.kind);
-    return true;
+    return "stopped";
   }
 
   private recordQuestions(taskId: string, message: string): void {
@@ -3310,7 +3496,7 @@ export class TaskCoordinator {
     const isProbing = this.antiStuckOf(task).probeAcceptance;
     // Only commands the developer may run are run here: planProofs refuses the others by name.
     const allowed = this.developerOf(task)?.commandAllowlist ?? [];
-    const planned = (plan ?? []).filter((command): command is string => command !== null && isCommandAllowed(command, allowed));
+    const planned = commandsToProbe(this.criteriaFor(task), plan ?? [], allowed, this.gateListsAround(task.homeProjectId));
     if (!isProbing || (task.acceptance.length === 0 && planned.length === 0)) {
       if (plan) await this.judgeProofPlan(taskId, plan, isProbing ? [] : null);
       return;
@@ -3344,14 +3530,14 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
     if (criteria.length === 0) return;
-    const { proofPlan, problems } = planProofs(criteria, plan, probed, this.developerOf(task)?.commandAllowlist ?? [], task.fixesPullRequest ? PULL_REQUEST_BRANCH : TARGET_BRANCH);
+    const { proofPlan, problems } = planProofs(criteria, plan, probed, this.developerOf(task)?.commandAllowlist ?? [], task.fixesPullRequest ? PULL_REQUEST_BRANCH : TARGET_BRANCH, this.gateListsAround(task.homeProjectId));
     this.update(taskId, { proofPlan });
     if (!this.antiStuckOf(task).handoverGate || !this.isEnforcing(task) || problems.length === 0) return;
     await this.stopEarly(taskId, "not-ready", `The task was not queued, because some criteria cannot be proven by Agent Fleet:\n${problems.map((line) => `- ${line}`).join("\n")}`, "spec", true, rejectionOf(findProofPlanGaps(proofPlan)));
   }
 
   private describeProofPlan(task: Task): string {
-    const plan = (task.proofPlan ?? []).filter((proof) => proof.command && (proof.status === "fails" || proof.status === "unwritten"));
+    const plan = (task.proofPlan ?? []).filter((proof) => proof.command && (proof.status === "fails" || proof.status === "unwritten") && !this.isFleetRun(task, proof.criterion));
     if (plan.length === 0) return "";
     return `At intake, Agent Fleet planned one command to prove each of these criteria, and ran it on the target branch, where it fails as it should before the change. Make each pass by making the criterion work (write the test it runs if it does not exist yet, testing the real behaviour); QC gives these as its Lệnh unless it finds a better check:\n${plan.map((proof) => `- ${proof.criterion}: \`${proof.command}\``).join("\n")}`;
   }

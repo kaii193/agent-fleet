@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { restoreSnapshot, snapshotWorktree } from "../src/snapshot.ts";
 import { suspectChangesOf } from "../src/suspect-changes.ts";
 import { systemLandingGit } from "../src/task-landing.ts";
 import { computeWorktreeDiff } from "../src/worktree-diff.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const NOTES = "tài liệu/ghi chú.txt";
 const OLD_TEST = "test/giỏ hàng.test.mjs";
@@ -50,7 +51,7 @@ beforeEach(() => {
   git(repo, "push", "-q", "origin", "main");
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeFolder(root));
 
 describe("files with accented names", () => {
   it("are left with their markers, and staged, when the base branch is merged in", async () => {

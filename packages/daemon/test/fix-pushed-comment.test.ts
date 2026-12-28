@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import type { Task, TaskLanding } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fixTaskStandingOf } from "../src/fix-task-standing.ts";
 import { PullRequestReviewer, type OpenPullRequest, type PullRequestReviewerHost, type PullRequestSource } from "../src/pr-reviewer.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const NO_COMMIT = "ended, no new commit on the pull request yet";
 const PUSHED = "Agent Fleet fix task 12345678 pushed its fix to the pull request, waiting for the next check";
@@ -19,7 +20,7 @@ let dataDir: string;
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "agent-fleet-fix-pushed-"));
 });
-afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+afterEach(() => removeFolder(dataDir));
 
 async function blockedWithFixTask(pullRequest: OpenPullRequest) {
   const worker = { isEnabled: true };

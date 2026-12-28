@@ -1,10 +1,11 @@
 import type { Task, TaskPriority } from "@agent-fleet/shared";
+import { comingFixOf } from "@agent-fleet/shared";
 import { deadDependenciesOf } from "./blocked-dependency";
 import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "./board-pull-requests";
 import { isArchived } from "./task-archive";
 
 export type ColumnKey = "needs-you" | "waiting" | "working" | "finished";
-export type GroupKey = "decide" | "rescue-gave-up" | "setup" | "pull-request" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
+export type GroupKey = "decide" | "rescue-gave-up" | "setup" | "pull-request" | "queued" | "waiting-fix" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
 export type GroupOrder = "priority" | "recent";
 
 export interface ColumnExplanation {
@@ -17,6 +18,7 @@ export interface BoardGroup {
   title: string;
   info: string;
   order: GroupOrder;
+  hint?: string;
   startsCollapsed?: boolean;
 }
 
@@ -60,6 +62,7 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
       action: "Bạn không cần làm gì, task nào cần bạn sẽ tự chuyển sang cột Needs you.",
     },
     groups: [
+      { key: "waiting-fix", title: "Waiting for fix", info: "Pull request đang được Agent Fleet tự sửa, sửa xong thì tự đi tiếp.", order: "recent", hint: "Agent Fleet is fixing these pull requests. You do not have to do anything." },
       { key: "queued", title: "Queued", info: "Task đang được xem trước, xếp hàng hoặc chờ task khác, tới lượt thì tự chạy.", order: "priority" },
       { key: "on-hold", title: "On hold", info: "Task đang được giữ lại, khi nào muốn làm thì bạn bấm Start.", order: "priority" },
     ],
@@ -129,10 +132,22 @@ export function pullRequestsOf(task: Task, context: BoardContext): OpenPullReque
 function openPullRequestGroupOf(task: Task, context: BoardContext): GroupKey {
   const mostUrgent = pullRequestsOf(task, context)[0]?.standing.kind;
   if (mostUrgent === "setup") return "setup";
+  if (mostUrgent === "fixing") return "waiting-fix";
   return mostUrgent === "needs-person" ? "pull-request" : "waiting-merge";
 }
 
+// A fix task the PR Reviewer Worker wrote, while intake checks it or the worker writes it again:
+// no agent works on it yet, and no person has to.
+function isFixBeingPrepared(task: Task, { pullRequests }: BoardContext): boolean {
+  const review = pullRequests?.reviewsByUrl.get(task.fixesPullRequest?.url ?? "");
+  const fixTaskIds = review?.fixTaskIds ?? [];
+  if (!fixTaskIds.includes(task.id)) return false;
+  if (task.stage === "failed") return comingFixOf(review ?? null, pullRequests?.worker ?? null) === "rewrite" && fixTaskIds.at(-1) === task.id && task.stopKind === "not-ready";
+  return task.stage === "checking" || (!task.isChecked && (task.stage === "backlog" || (task.stage === "on-hold" && task.checkRunId !== null)));
+}
+
 export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
+  if (isFixBeingPrepared(task, context)) return "waiting-fix";
   switch (task.stage) {
     case "needs-input":
     case "awaiting-approval":

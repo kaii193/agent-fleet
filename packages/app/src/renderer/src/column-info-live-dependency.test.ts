@@ -19,7 +19,7 @@ describe("the Waiting explanation for a task whose dependency can still be done"
   });
 
   it("says nowhere in Waiting that a rejected or closed task is waited for there", () => {
-    expect(waitingTexts).toHaveLength(4);
+    expect(waitingTexts).toHaveLength(5);
     expect(waitingTexts.filter((text) => /từ chối|đóng/i.test(text))).toEqual([]);
   });
 

@@ -27,6 +27,12 @@ describe("a late round report", () => {
     expect(followUpsOf(reportOf("None", "None"))).toEqual([]);
   });
 
+  it("keeps the follow-ups after a finding whose code block opens on the line of its label", () => {
+    const finding = "### 1. Orders are lost\n`a.ts:1`\n\n**Bằng chứng:** ```\n## output\n```";
+    expect(followUpsOf(reportOf(finding, FOLLOW_UP, "blocking"))).toMatchObject([{ title: "Rounding is wrong" }]);
+    expect(lateRoundProblemOf(reportOf(finding, FOLLOW_UP, "blocking"))).toBeNull();
+  });
+
   it("does not drop a follow-up written without a heading", () => {
     expect(followUpsOf(reportOf("None", "- Rounding is wrong in src/price.ts:12"))).toMatchObject([{ locations: ["src/price.ts:12"] }]);
   });

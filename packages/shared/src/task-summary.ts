@@ -1,3 +1,5 @@
+import { isFenceAfterLabel } from "./code-fence.ts";
+
 const FENCE_PATTERN = /^\s*(?:```|~~~)/;
 const DATA_START_PATTERN = /^\s*<<<\s*$/;
 const DATA_END_PATTERN = /^\s*>>>\s*$/;
@@ -63,6 +65,10 @@ export function quotedLinesOf(lines: readonly string[]): boolean[] {
     if (quoteEnd) {
       if (quoteEnd.test(line)) quoteEnd = null;
       return true;
+    }
+    if (isFenceAfterLabel(line)) {
+      quoteEnd = FENCE_PATTERN;
+      return false;
     }
     if (FENCE_PATTERN.test(line)) quoteEnd = FENCE_PATTERN;
     else if (DATA_START_PATTERN.test(line)) quoteEnd = DATA_END_PATTERN;

@@ -18,7 +18,7 @@ export interface ProofMeans {
 }
 
 export interface FailedPullRequest extends FixedPullRequest {
-  problem: FixProblem;
+  problem: Exclude<FixProblem, "conflict">;
   failingChecks: readonly string[];
   reviewSummary: string | null;
   log: string;

@@ -64,7 +64,7 @@ function formatWhen(iso: string | null, now: Date): string {
   return isSameDay(iso, now) ? `today ${time}` : `${date.toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${time}`;
 }
 
-const STANDING_LABELS: Record<OpenPullRequest["standing"]["kind"], string> = { setup: "Waiting for setup", "needs-person": "Needs you", waiting: "Not merged yet" };
+const STANDING_LABELS: Record<OpenPullRequest["standing"]["kind"], string> = { setup: "Waiting for setup", "needs-person": "Needs you", fixing: "Waiting for fix", waiting: "Not merged yet" };
 
 interface RowSources {
   tasks: readonly Task[];

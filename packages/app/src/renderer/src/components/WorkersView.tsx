@@ -22,6 +22,8 @@ const ACTIVITY_LABELS: Record<WorkerActivityKind, string> = {
   merged: "Merged",
   "merge-failed": "Merge failed",
   "fix-task-created": "Fix task created",
+  "fix-task-rewritten": "Fix task written again",
+  "base-updated": "Base branch merged in",
   "needs-person": "Needs you",
   "task-rescued": "Proof rewritten, resumed",
   "task-retried": "Resumed",

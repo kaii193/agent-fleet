@@ -1,4 +1,4 @@
-import { personTodoText } from "@agent-fleet/shared";
+import { isNothingToDo, personTodoText } from "@agent-fleet/shared";
 
 export const AFTER_MERGE_HEADING = "## Làm sau khi merge (không chặn merge)";
 export const NOTES_HEADING = "## Ghi chú của agent";
@@ -42,7 +42,7 @@ export function openBoxesOf(body: string): string[] {
   const areInside = linesInSections(lines, BOX_SECTION_PATTERN);
   return lines.flatMap((line, index) => {
     const box = areInside[index] ? boxOf(line) : null;
-    return box && !box.isTicked ? [box.text] : [];
+    return box && !box.isTicked && !isNothingToDo(box.text) ? [box.text] : [];
   });
 }
 
@@ -51,7 +51,7 @@ export function afterMergeTodosOf(body: string): string[] {
   const areInside = linesInSections(lines, AFTER_MERGE_SECTION_PATTERN);
   return lines.flatMap((line, index) => {
     const item = areInside[index] ? BULLET_PATTERN.exec(line.replace(LINE_ENDING_PATTERN, ""))?.[1] : null;
-    return item ? [personTodoText(item)] : [];
+    return item && !isNothingToDo(item) ? [personTodoText(item)] : [];
   });
 }
 

@@ -7,7 +7,7 @@ export interface MergeReason {
   text: string;
 }
 
-export type SuspectKind = "test" | "config" | "acceptance" | "mock";
+export type SuspectKind = "test" | "support" | "config" | "acceptance" | "mock";
 export type SuspectVerb = "changed" | "deleted" | "added";
 
 export interface SuspectChange {
@@ -21,14 +21,20 @@ const SUSPECT_TODO_START = "Xem thay đổi này trước khi merge, vì nó có
 const SUSPECT_LINE_PATTERN = /^([^`]+): `([^`]+)` \((.+)\)$/;
 const MANUAL_TODO_START = 'Kiểm tay tiêu chí "';
 const PERSON_MERGES = "Cần bạn xem rồi merge";
+// The names test runners look for. A name that is not known here is not taken for a test.
+const TEST_FILE_PATTERN = /(?:^|\/)(?:[^/]+\.(?:[\w-]+-)?(?:test|spec|cy)\.[cm]?[jt]sx?|test_[^/]+\.py|[^/]+_test\.(?:py|go)|[^/]+_spec\.rb)$/i;
+// What tests read or replace, whatever the file is called.
+const TEST_DATA_FOLDER_PATTERN = /(?:^|\/)(?:(?:__)?(?:fixtures?|snapshots?|mocks?)(?:__)?|testdata|fakes?|stubs?)\//i;
 const KIND_WORDS: ReadonlyArray<readonly [string, SuspectKind]> = [
   ["CI or test config", "config"],
   ["existing test", "test"],
+  ["test support file", "support"],
   ["run by the task's acceptance command", "acceptance"],
   ["mock, fake or stub", "mock"],
 ];
 const KIND_NAMES: Record<SuspectKind, string> = {
   test: "file test cũ",
+  support: "file hỗ trợ test (dữ liệu mẫu, snapshot, thiết lập)",
   config: "file cấu hình CI hoặc test",
   acceptance: "file do lệnh nghiệm thu chạy",
   mock: "file giả lập ngoài phần test",
@@ -50,6 +56,39 @@ export function readSuspectChange(line: string): SuspectChange | null {
   const [, repository = "", path = "", description = ""] = SUSPECT_LINE_PATTERN.exec(text.trim()) ?? [];
   const kind = KIND_WORDS.find(([words]) => description.startsWith(words))?.[1];
   return kind ? { repository, path, kind, verb: verbOf(kind, description) } : null;
+}
+
+export function isTestFile(path: string): boolean {
+  return TEST_FILE_PATTERN.test(path) && !TEST_DATA_FOLDER_PATTERN.test(path);
+}
+
+// The one kind of change an agent review may confirm instead of a person. The path is checked too: a
+// line saved by an older version calls every file of a test folder an existing test.
+export function isExistingTestChange(line: string): boolean {
+  const change = readSuspectChange(line);
+  return change?.kind === "test" && change.verb === "changed" && isTestFile(change.path);
+}
+
+function changeKeyOf(line: string): string | null {
+  const change = readSuspectChange(line);
+  return change ? JSON.stringify([change.repository, change.path, change.kind, change.verb]) : null;
+}
+
+function changedFileOf(line: string): string {
+  const change = readSuspectChange(line);
+  return change ? JSON.stringify([change.repository, change.path]) : line;
+}
+
+// What the pull request holds now says more about a file than what was recorded before; a recorded
+// file it no longer changes stays, because its box is still open.
+export function withHeadChanges(recorded: readonly string[], atHead: readonly string[]): string[] {
+  const files = new Set(atHead.map(changedFileOf));
+  return [...recorded.filter((line) => !files.has(changedFileOf(line))), ...atHead];
+}
+
+export function areTestChangesConfirmed(lines: readonly string[], confirmed: readonly string[]): boolean {
+  const confirmedKeys = new Set(confirmed.map(changeKeyOf));
+  return lines.length > 0 && lines.every((line) => isExistingTestChange(line) && confirmedKeys.has(changeKeyOf(line)));
 }
 
 export function suspectActionOf({ kind, verb }: SuspectChange): string {

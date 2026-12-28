@@ -1,6 +1,6 @@
 import type { PullRequestReview, Task, TaskStage } from "@agent-fleet/shared";
 import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
-import { describePullRequest, type OpenPullRequest } from "./board-pull-requests";
+import { describePullRequest, needsPerson, type OpenPullRequest } from "./board-pull-requests";
 import { personActionOf } from "./task-detail-model";
 import { statusLineOf } from "./task-status-line";
 import { readItem, saveItem } from "./view-memory";
@@ -44,7 +44,7 @@ function isFixTaskWaitingForPerson(url: string, board: BoardContext): boolean {
 }
 
 function attentionCausesOf(pullRequests: readonly OpenPullRequest[], board: BoardContext): Pick<AttentionItem, "pullRequestUrls" | "isCoveredByFixTask"> {
-  const causes = pullRequests.filter(({ standing }) => standing.kind !== "waiting");
+  const causes = pullRequests.filter(needsPerson);
   const isCoveredByFixTask = causes.length > 0 && causes.every(({ url, standing }) => standing.kind === "needs-person" && isFixTaskWaitingForPerson(url, board));
   return { pullRequestUrls: causes.map(({ url }) => url), isCoveredByFixTask };
 }
@@ -59,7 +59,7 @@ function attentionOfTask(task: Task, board: BoardContext): AttentionItem[] {
 function attentionOfReview(review: PullRequestReview, board: BoardContext): AttentionItem[] {
   if (!board.pullRequests) return [];
   const pullRequest = describePullRequest({ url: review.url, projectId: review.projectId, landing: null }, board.pullRequests, board.rescuerActs);
-  if (pullRequest.standing.kind === "waiting") return [];
+  if (!needsPerson(pullRequest)) return [];
   return [{ key: pullRequestKeyOf(review.url), taskId: null, title: `${review.repository} #${review.number} ${review.title}`, action: pullRequest.standing.action, ...attentionCausesOf([pullRequest], board) }];
 }
 

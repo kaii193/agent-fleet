@@ -28,7 +28,7 @@ function doneTask(overrides: Partial<Task> = {}, setupTodos: string[] = []): Tas
 
 const setupCard = (todos: string[], cardSummary: Task["cardSummary"] = null) => {
   const task = doneTask({ cardSummary }, todos);
-  return needsYouCardOf(task, boardOf(task));
+  return needsYouCardOf(task, boardOf(task, { manualChecks: todos, headSha: "a", reviewedSha: "a" }));
 };
 const setupNote = (...todos: string[]): TaskCardNote => ({ kind: "setup", items: todos.map((todo) => todo.replace("[before-merge] ", "").replaceAll("**", "")) });
 const refused = (...codes: HandoverGapFacts["code"][]) => makeTask({ stage: "failed", stopKind: "not-ready", handoverGaps: codes.map((code) => handoverGapOf({ code, detail: "The English detail", items: ["a", "b"] })) });

@@ -1,9 +1,10 @@
 import type { HandoverGap, PlannedProof, Task } from "@agent-fleet/shared";
-import { classifyCheckFailure, firstMatchingLine, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
-import { criteriaOf, criteriaWithoutProof, criterionKey, handoverGapOf, splitCriterion } from "@agent-fleet/shared";
+import { classifyCheckFailure, firstMatchingLine, hasNoTests, isFailure, passedWithoutTests, type CheckResult } from "./check-compare.ts";
+import { criteriaOf, criteriaWithoutProof, criterionKey, DEVELOPER_MAY_NOT_RUN, handoverGapOf, splitCriterion } from "@agent-fleet/shared";
 import { parseCommand } from "./command-parts.ts";
 import { ANY_COMMAND } from "./command-rules.ts";
 import { gateCommandsProving } from "./fleet-run-criteria.ts";
+import { testNamesIn } from "./test-selectors.ts";
 
 export { criteriaWithoutProof, criterionKey };
 
@@ -91,11 +92,24 @@ const BROKEN_COMMAND_PATTERN = /\[eval\d*\][\s\S]*SyntaxError(?!: The requested 
 const MISSING_PACKAGE_PATTERN = /Cannot find (?:module|package) '(?:@[\w.-]+\/)?[\w][\w.-]*'/;
 const SCRIPT_FILE_PATTERN = /\.(?:mjs|cjs|jsx?|mts|cts|tsx?|py|sh|rb|go|php|ps1|spec|test)$/i;
 
+const TEST_FILE_PATTERN = /\.(?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$/i;
+// Looks at a file without running it, so naming a missing one is what the command is about.
+const FILE_CHECK_PATTERN = /^(?:!\s*)?(?:test|\[\[?)\s/;
+
+// The test files a command runs that are nowhere in the repository. isInRepository also finds a file
+// under a package's folder, because a command may run there.
+function missingTestsOf(command: string, isInRepository: (file: string) => boolean): string[] {
+  const running = parseCommand(command).parts.filter((part) => !FILE_CHECK_PATTERN.test(part));
+  return running.flatMap(wordsOf).filter((word) => TEST_FILE_PATTERN.test(word) && !/[*?{]/.test(word) && !isInRepository(word));
+}
+
 // What a proof command did on the target branch, before the change. Only a command that ran and
 // failed because the feature is missing proves anything later.
-export function probeOutcomeOf(result: CheckResult, fileExists: (file: string) => boolean): { outcome: ProbeOutcome; detail: string } {
+export function probeOutcomeOf(result: CheckResult, fileExists: (file: string) => boolean, isInRepository: (file: string) => boolean = fileExists): { outcome: ProbeOutcome; detail: string } {
   const missing = commandWords(result.command).filter((word) => SCRIPT_FILE_PATTERN.test(word) && !/[*?{]/.test(word) && !fileExists(word));
-  if (hasNoTests(result)) return { outcome: "unwritten", detail: missing.length > 0 ? `chưa có ${missing.join(", ")}` : "chưa có test nào khớp với lệnh" };
+  const missingTests = result.exitCode === 0 ? missingTestsOf(result.command, isInRepository) : [];
+  if (missingTests.length > 0) return { outcome: "unwritten", detail: `chưa có ${missingTests.join(", ")}` };
+  if (hasNoTests(result) || passedWithoutTests(result)) return { outcome: "unwritten", detail: missing.length > 0 ? `chưa có ${missing.join(", ")}` : "chưa có test nào khớp với lệnh" };
   if (!isFailure(result)) return { outcome: "passes", detail: "" };
   if (missing.length > 0) return { outcome: "unwritten", detail: `chưa có ${missing.join(", ")}` };
   const line = firstMatchingLine(result);
@@ -108,16 +122,19 @@ export function probeOutcomeOf(result: CheckResult, fileExists: (file: string) =
   return { outcome: "fails", detail: line };
 }
 
-function commandWords(command: string): string[] {
-  return parseCommand(command)
-    .parts.flatMap((part) => part.match(/"[^"]*"|'[^']*'|\S+/g) ?? [])
+function wordsOf(part: string): string[] {
+  return (part.match(/"[^"]*"|'[^']*'|\S+/g) ?? [])
     .filter((word) => !/\s/.test(word) && !word.startsWith("-"))
     .map((word) => word.replace(/^["']|["']$/g, "").replaceAll("\\", "/"));
 }
 
-// The script and test files a command names.
+function commandWords(command: string): string[] {
+  return parseCommand(command).parts.flatMap(wordsOf);
+}
+
+// The script and test files a command names, and the names it picks its tests with.
 export function filesNamedIn(command: string): string[] {
-  return commandWords(command).filter((word) => SCRIPT_FILE_PATTERN.test(word));
+  return [...new Set([...commandWords(command).filter((word) => SCRIPT_FILE_PATTERN.test(word)), ...testNamesIn(command)])];
 }
 
 export interface ProbedCommand {
@@ -142,7 +159,7 @@ export function planProofs(criteria: readonly string[], plan: readonly (string |
     const proving = [...new Set(gateLists.flatMap((gates) => gateCommandsProving(criterion, gates)))];
     if (proving.length > 0) return { criterion, command: proving.join(" && "), status: "gate", detail: "lệnh kiểm chung của repository: Agent Fleet tự chạy và tự chấm sau khi developer làm xong; workflow không có bước review thì developer chạy" };
     if (!command) return { criterion, command: null, status: "none", detail: "chưa có lệnh nào để Agent Fleet tự kiểm tiêu chí này" };
-    if (!isCommandAllowed(command, allowed)) return { criterion, command, status: "cannot-run", detail: "developer không được chạy lệnh này" };
+    if (!isCommandAllowed(command, allowed)) return { criterion, command, status: "cannot-run", detail: DEVELOPER_MAY_NOT_RUN };
     if (!probed) return { criterion, command, status: "fails", detail: "repo tắt chạy thử (probeAcceptance), nên lệnh chưa được chạy" };
     const result = results.get(command);
     if (!result) return { criterion, command, status: "cannot-run", detail: `chưa chạy thử được trên ${place}` };

@@ -1,10 +1,10 @@
-import type { LandingPullRequest, PullRequestChecks, PullRequestReview, Task, TaskLanding } from "./domain.ts";
+import type { LandingPullRequest, PendingFix, PullRequestChecks, PullRequestReview, Task, TaskLanding } from "./domain.ts";
 import { fixTaskStandingOf, isTaskMoving } from "./fix-task-standing.ts";
-import { shortSetupTextsOf } from "./merge-reasons.ts";
+import { isExistingTestChange, shortSetupTextsOf } from "./merge-reasons.ts";
 import { openSetupTodos, personTodoText } from "./person-todo.ts";
 import type { WorkerInfo } from "./protocol.ts";
 
-export type PullRequestStandingKind = "setup" | "needs-person" | "waiting";
+export type PullRequestStandingKind = "setup" | "needs-person" | "fixing" | "waiting";
 
 export interface PullRequestStanding {
   kind: PullRequestStandingKind;
@@ -35,6 +35,10 @@ const SETTLED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "r
 const UNLISTED_AFTER_CHECKS = 2;
 const MS_PER_MINUTE = 60_000;
 const SAYS_WHAT_TO_DO = /bạn cần|cần bạn/iu;
+const PENDING_FIX_ACTIONS: Record<PendingFix, string> = {
+  rewrite: "Its fix task was refused; the PR Reviewer Worker writes it again at its next check",
+  "update-base": "It was fixed elsewhere; the PR Reviewer Worker brings the base branch into it at its next check",
+};
 const FIX_IT_YOURSELF = "Bạn cần tự sửa pull request này, hoặc xử lý lý do trên để Agent Fleet sửa tiếp.";
 
 function isReviewNewer(review: PullRequestReview | null, facts: LandingPullRequest | null | undefined): review is PullRequestReview {
@@ -42,9 +46,41 @@ function isReviewNewer(review: PullRequestReview | null, facts: LandingPullReque
   return !facts || Date.parse(review.checkedAt) >= Date.parse(facts.checkedAt);
 }
 
-export function setupTodosOf({ review, landing }: Pick<PullRequestStandingInput, "review" | "landing">): string[] {
+function areFactsOfReviewedCommit({ review, landing }: Pick<PullRequestStandingInput, "review" | "landing">): boolean {
+  return review !== null && landing?.agentHead === review.headSha;
+}
+
+function openTodosOf({ review, landing }: Pick<PullRequestStandingInput, "review" | "landing">): string[] {
+  const doneOnSameCommit = areFactsOfReviewedCommit({ review, landing }) ? (review?.manualChecksDone ?? []) : [];
   if (isReviewNewer(review, landing?.pullRequest)) return openSetupTodos(review.manualChecks, review.manualChecksDone);
-  return landing?.pullRequest?.setupTodos ?? [];
+  return openSetupTodos(landing?.pullRequest?.setupTodos ?? [], doneOnSameCommit);
+}
+
+// The agent review of the head commit is over, found nothing blocking, and no fix is needed that
+// would bring another commit: what it left open is now up to a person.
+export function isAgentReviewSettled(review: PullRequestReview): boolean {
+  const isReviewed = review.reviewedSha === review.headSha && review.reviewVerdict === "clear" && !review.reviewRunId;
+  return isReviewed && review.checks !== "pending" && !conflictsOrFailsCi(review);
+}
+
+function willAgentReview({ review, landing, worker, projectId }: PullRequestStandingInput): boolean {
+  if (!worker?.isEnabled || !worker.projectIds.includes(projectId)) return false;
+  if (knownStateOf({ review, landing })?.isDraft || review?.decision === "skipped") return false;
+  return review !== null || !isLongUnlisted(worker, landing?.openedAt ?? null);
+}
+
+// A changed old test is first for the agent review, which confirms most of them. It becomes a
+// person's work only when that review ended and left it open, or when no such review will come.
+export function areTestChangesDue(input: PullRequestStandingInput): boolean {
+  if (!willAgentReview(input)) return true;
+  const { review, landing, fixTasks, rescuerActs } = input;
+  if (!review || !isAgentReviewSettled(review) || fixTasks.some((task) => isTaskMoving(task, rescuerActs))) return false;
+  return areFactsOfReviewedCommit(input) || isReviewNewer(review, landing?.pullRequest);
+}
+
+export function setupTodosOf(input: PullRequestStandingInput): string[] {
+  const todos = openTodosOf(input);
+  return todos.some(isExistingTestChange) && !areTestChangesDue(input) ? todos.filter((todo) => !isExistingTestChange(todo)) : todos;
 }
 
 function knownStateOf({ review, landing }: Pick<PullRequestStandingInput, "review" | "landing">): KnownState | null {
@@ -57,6 +93,13 @@ function whyWorkerDoesNotAct(worker: WorkerInfo | null, projectId: string): stri
   if (!worker.projectIds.includes(projectId)) return "the PR Reviewer Worker does not cover this repository";
   if (worker.mode === "shadow") return "the PR Reviewer Worker is in shadow mode and never merges";
   return null;
+}
+
+// What the worker will still do by itself about a fix that stopped. The saved value outlives a
+// change of the worker's settings, so it only counts while the worker acts on this pull request.
+export function comingFixOf(review: PullRequestReview | null, worker: WorkerInfo | null): PendingFix | null {
+  if (!review?.pendingFix || review.decision === "skipped") return null;
+  return whyWorkerDoesNotAct(worker, review.projectId) === null ? review.pendingFix : null;
 }
 
 function problemsOf(state: KnownState | null): string[] {
@@ -122,7 +165,7 @@ function stopOfNewestFixTask({ fixTasks, rescuerActs }: PullRequestStandingInput
 
 function whyNoAgentFixesIt(input: PullRequestStandingInput): string | null {
   const { review, worker, projectId, fixTasks, rescuerActs } = input;
-  if (fixTasks.some((task) => isTaskMoving(task, rescuerActs))) return null;
+  if (comingFixOf(review, worker) || fixTasks.some((task) => isTaskMoving(task, rescuerActs))) return null;
   if (!conflictsOrFailsCi(knownStateOf(input)) && !isBlockedByReview(review)) return null;
   if (review?.decision === "needs-human" && hasFixableProblem(review)) return review.reasons[0] ?? null;
   if (review?.fixError) return fixNotCreatedText(review.fixError);
@@ -140,8 +183,9 @@ function didFixSettleSinceCheck(review: PullRequestReview, fixTasks: readonly Ta
 }
 
 function blockedStanding(review: PullRequestReview, fixTasks: readonly Task[]): PullRequestStanding {
-  if (isFixStillToBeRequested(review)) return { kind: "waiting", action: "Agent Fleet creates a task to fix it at its next check", reasons: review.reasons };
-  if (didFixSettleSinceCheck(review, fixTasks)) return { kind: "waiting", action: "A fix just ended; the PR Reviewer Worker looks at it again at its next check", reasons: review.reasons };
+  if (review.pendingFix) return { kind: "fixing", action: PENDING_FIX_ACTIONS[review.pendingFix], reasons: review.reasons };
+  if (isFixStillToBeRequested(review)) return { kind: "fixing", action: "Agent Fleet creates a task to fix it at its next check", reasons: review.reasons };
+  if (didFixSettleSinceCheck(review, fixTasks)) return { kind: "fixing", action: "A fix just ended; the PR Reviewer Worker looks at it again at its next check", reasons: review.reasons };
   const failure = review.fixError ? [fixNotCreatedText(review.fixError)] : [];
   const reasons = [...failure, ...review.reasons];
   return { kind: "needs-person", action: `Fix it yourself, no agent is working on it. ${reasons.join(" · ")}`, reasons };
@@ -188,7 +232,7 @@ export function standingOf(input: PullRequestStandingInput): PullRequestStanding
   const setup = setupTodosOf(input).map(personTodoText);
   if (setup.length > 0) return setupStanding(input, setup);
   const moving = fixTasks.find((task) => isTaskMoving(task, input.rescuerActs));
-  if (moving) return { kind: "waiting", action: `A task is fixing it: ${moving.title}`, reasons: review?.reasons ?? [`A task is fixing it: ${moving.title}`] };
+  if (moving) return { kind: "fixing", action: `A task is fixing it: ${moving.title}`, reasons: review?.reasons ?? [`A task is fixing it: ${moving.title}`] };
   const behindEarlier = input.waitsFor ? standingBehindEarlier(input, input.waitsFor) : null;
   if (behindEarlier) return behindEarlier;
   const whyNotActing = whyWorkerDoesNotAct(worker, input.projectId);

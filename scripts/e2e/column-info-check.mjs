@@ -14,7 +14,7 @@ const TWO_COLUMNS = { width: 880, height: 600 };
 const NOTHING_TO_DO = "Bạn không cần làm gì";
 const COLUMNS = [
   { key: "needs-you", title: "Needs you", action: "Cần bạn quyết hoặc làm", groups: ["Decide or approve", "Rescue gave up", "Waiting for setup", "Pull request needs you"] },
-  { key: "waiting", title: "Waiting", action: NOTHING_TO_DO, groups: ["Queued", "On hold"] },
+  { key: "waiting", title: "Waiting", action: NOTHING_TO_DO, groups: ["Waiting for fix", "Queued", "On hold"] },
   { key: "working", title: "Agents working", action: NOTHING_TO_DO, groups: ["Planning", "Developing", "Checking", "Reviewing", "Retrying or waiting for rescue"] },
   { key: "finished", title: "Finished", action: NOTHING_TO_DO, groups: ["Waiting for merge", "Done", "Rejected", "No longer needed", "Archived"] },
 ];

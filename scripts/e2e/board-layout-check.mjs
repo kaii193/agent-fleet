@@ -160,6 +160,7 @@ const COLUMN_OF_GROUP = {
   "pull-request": "needs-you",
   queued: "waiting",
   "on-hold": "waiting",
+  "waiting-fix": "waiting",
   planning: "working",
   developing: "working",
   checking: "working",

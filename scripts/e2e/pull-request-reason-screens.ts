@@ -23,12 +23,13 @@ interface Sample {
   title: string;
   number: number;
   conclusions: (index: number) => string;
+  countsFiles: boolean;
   detailShot: string;
 }
 
 const SAMPLES: Sample[] = [
-  { id: "looked-at", title: "Tính giảm giá theo hạng thẻ", number: 1, conclusions: conclusionFor, detailShot: "12-detail" },
-  { id: "boxes-open", title: "Gộp mã giảm giá", number: 2, conclusions: () => "Chưa có kết luận của agent review", detailShot: "12-detail-setup" },
+  { id: "looked-at", title: "Tính giảm giá theo hạng thẻ", number: 1, conclusions: conclusionFor, countsFiles: false, detailShot: "12-detail" },
+  { id: "boxes-open", title: "Gộp mã giảm giá", number: 2, conclusions: () => "Chưa có kết luận của agent review", countsFiles: true, detailShot: "12-detail-setup" },
 ];
 
 const shotsDir = process.argv[2] ? resolve(process.argv[2]) : mkdtempSync(join(tmpdir(), "agent-fleet-pr-reason-shots-"));
@@ -64,7 +65,8 @@ function createState({ work, dataDir }: { work: string; dataDir: string }): obje
     reviewOf(lookedAt, open(lookedAt), { manualChecksDone: BOXES, manualCheckNotes: notes, reasons }),
     reviewOf(boxesOpen, open(boxesOpen), {}),
   ]));
-  return { runs: [], tasks, workerSettings: [{ id: "pr-reviewer", isEnabled: true, mode: "merge", projectIds: [SHOP], intervalMinutes: 60, agentId: null, maxParallelReviews: 1 }] };
+  // In merge mode the worker merges the first pull request while its page is read: its old tests are all confirmed.
+  return { runs: [], tasks, workerSettings: [{ id: "pr-reviewer", isEnabled: true, mode: "shadow", projectIds: [SHOP], intervalMinutes: 60, agentId: null, maxParallelReviews: 1 }] };
 }
 
 const linesOf = (selector: string): string => `(() => {
@@ -74,12 +76,12 @@ const linesOf = (selector: string): string => `(() => {
   return { text: box.innerText, lines: Math.round(range.getBoundingClientRect().height / parseFloat(getComputedStyle(box).lineHeight)), hidden: box.scrollHeight > box.clientHeight + 1 };
 })()`;
 
-async function checkCard(page: any, { id, title, number }: Sample): Promise<void> {
+async function checkCard(page: any, { id, title, number, countsFiles }: Sample): Promise<void> {
   const card = `[data-task-id="${id}"]`;
   await waitUntil(`the card of ${title}`, () => page.evaluate(`Boolean(document.querySelector(${JSON.stringify(`${card} [data-testid="task-review-result"]`)}))`));
   const reason = await page.evaluate(linesOf(`${card} [data-testid="task-status-line"]`));
   check(`${id}: the reason on the card is at most ${MAX_REASON_LINES} lines`, reason.lines >= 1 && reason.lines <= MAX_REASON_LINES && !reason.hidden, `${reason.lines} lines: ${reason.text}`);
-  check(`${id}: it counts the 11 old tests and names no file or missing criterion`, reason.text.includes("11 file test cũ") && !reason.text.includes("old-case") && !reason.text.includes("tiêu chí"));
+  check(`${id}: it ${countsFiles ? "counts the 11 old tests and " : ""}names no file or missing criterion`, reason.text.includes("11 file test cũ") === countsFiles && !reason.text.includes("old-case") && !reason.text.includes("tiêu chí"));
   const result: string = await page.evaluate(`document.querySelector(${JSON.stringify(`${card} [data-testid="task-review-result"]`)}).innerText`);
   check(`${id}: the card shows the review result`, result.includes("Review: không thấy lỗi"), result);
   const link: string = await page.evaluate(`document.querySelector(${JSON.stringify(`${card} [data-testid="pr-chip"]`)})?.title ?? ""`);

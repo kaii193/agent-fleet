@@ -45,7 +45,7 @@ import type {
   WorkspaceContext,
   WorktreeDeletionResult,
 } from "@agent-fleet/shared";
-import { DEFAULT_ANTI_STUCK, type AntiStuckSettings } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK, isExistingTestChange, readSuspectChange, withHeadChanges, type AntiStuckSettings } from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
 import { describeRunActivity, describeRunEnd } from "./run-activity.ts";
@@ -64,9 +64,11 @@ import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest
 import { isAncestor, LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
 import { runGit } from "./git.ts";
 import { prepareRunWorktree, runWorktreePath, WorktreePrepError } from "./worktree-prep.ts";
-import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
+import { classifyCheckFailure, describeComparisons, describeResult, firstMatchingLine, isCheckCommand, isFailure, passedWithoutTests, runCheck, runChecks, startDetached, UTF8_ENV, type CheckComparison, type CheckResult } from "./check-compare.ts";
 import { checkName, fingerprintFailure, matchingPaths } from "./progress.ts";
-import { isCommandAllowed, probeOutcomeOf } from "./handover-gate.ts";
+import { filesNamedIn, isCommandAllowed, probeOutcomeOf } from "./handover-gate.ts";
+import { updateFromBase } from "./base-update.ts";
+import { isMeasured, isRunByAcceptance, suspectChangesOf } from "./suspect-changes.ts";
 import { runProbeStep } from "./intake-stop.ts";
 import { pruneSnapshots, restoreSnapshot, snapshotWorktree } from "./snapshot.ts";
 import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
@@ -97,7 +99,7 @@ import { conflictFixText } from "./fix-task-text.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
 import { fixTaskStandingOf } from "./fix-task-standing.ts";
-import { PullRequestReviewer, type FixTaskSpec, type FollowUpTasks, type FollowUpTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
+import { PullRequestReviewer, type FixTaskSpec, type FollowUpTasks, type FollowUpTaskSpec, type HeadChangesRequest, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
 import { metadataProblems } from "./pr-metadata.ts";
 import { BackgroundWork } from "./background-work.ts";
@@ -186,6 +188,10 @@ function fixedPullRequestOf({ url, branch, mergeBase, previousHead }: FixTaskSpe
 
 function followUpDraftOf({ projectId, title, description, targetBranch }: FollowUpTaskSpec): TaskDraft & { homeProjectId: string } {
   return { homeProjectId: projectId, title, description, goal: null, mode: { kind: "auto" }, priority: "P2", risk: null, dependsOn: [], targetBranch, parentId: null, integrationBranch: null };
+}
+
+function changesMeasuredFile({ acceptance }: Task, line: string): boolean {
+  return isRunByAcceptance(readSuspectChange(line)?.path ?? "", acceptance.flatMap(filesNamedIn));
 }
 
 interface ActiveRun {
@@ -617,10 +623,28 @@ export class RunOrchestrator {
       fixTasksOf: (url) => this.taskCoordinator.listTasks().filter((task) => task.fixesPullRequest?.url === url),
       fixTaskStandingOf: (projectId, taskId) => fixTaskStandingOf({ taskId, task: this.findTask(taskId), rescuerActs: this.rescuerActsOn(projectId) }),
       verificationOfPullRequest: (url) => {
-        const tasks = this.taskCoordinator.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url));
-        const task = tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
+        const task = this.taskOpening(url);
         return task ? unprovenReasonsOf(task) : null;
       },
+      readHeadChanges: (request) => this.readHeadChanges(request),
+      suspectChangesOf: (url, atHead) => {
+        const task = this.taskOpening(url);
+        const lines = withHeadChanges(task ? this.suspectChangesHeldBy(task, url) : [], atHead);
+        return { lines, mayAgentConfirm: task !== undefined && lines.every((line) => isExistingTestChange(line) && !changesMeasuredFile(task, line)) };
+      },
+      updateBase: async (request) => {
+        const { repoPath } = this.requireProject(request.projectId);
+        const result = await updateFromBase(request, { repoPath, landingGit: this.deps.landingGit, withWorktree: (name, ref, work) => this.withTemporaryWorktree(request.projectId, name, ref, work) });
+        if (result.outcome === "pushed") await this.taskCoordinator.recordBaseUpdate(request.url, { previousHead: request.headSha, head: result.head });
+        return result;
+      },
+      rewriteFixTask: async (taskId, spec) => {
+        // The problem may be another one now: a conflict needs the base branch in the worktree, failing CI does not.
+        await this.taskCoordinator.updateTask(taskId, this.fixTaskDraftOf(spec), fixedPullRequestOf(spec));
+        this.fillDescriptionSummaries();
+        this.pumpTasks();
+      },
+      closeRefusedFixTask: (taskId, reason) => this.taskCoordinator.closeRefusedFixTask(taskId, reason),
       bodyRead: async (url, body) => {
         if (this.taskCoordinator.applyPullRequestBody(url, body)) await this.persist();
       },
@@ -637,6 +661,33 @@ export class RunOrchestrator {
       reportError: (message, error) => this.deps.reportError(message, error),
       now: () => this.deps.now(),
     };
+  }
+
+  // The task that opened the pull request, not one that fixes it.
+  private taskOpening(url: string): Task | undefined {
+    const tasks = this.taskCoordinator.listTasks().filter((candidate) => candidate.landings.some((landing) => landing.prUrl === url));
+    return tasks.find((candidate) => candidate.fixesPullRequest?.url !== url) ?? tasks.at(0);
+  }
+
+  // What the task recorded, without the files another pull request of the same task holds: the agent
+  // review of this one never sees them.
+  private suspectChangesHeldBy(task: Task, url: string): string[] {
+    const others = task.landings.filter((landing) => landing.prUrl !== null && landing.prUrl !== url).map((landing) => this.requireProject(landing.projectId).name);
+    const own = task.landings.filter((landing) => landing.prUrl === url).map((landing) => this.requireProject(landing.projectId).name);
+    return (task.suspectChanges ?? []).filter((line) => {
+      const repository = readSuspectChange(line)?.repository ?? "";
+      return own.includes(repository) || !others.includes(repository);
+    });
+  }
+
+  // The whole change of the pull request at this commit, whoever pushed it: a fix task lands on its
+  // branch, so what the task that opened it recorded is not all of it.
+  private async readHeadChanges({ projectId, url, baseRef, headSha }: HeadChangesRequest): Promise<string[]> {
+    const project = this.requireProject(projectId);
+    const task = this.taskOpening(url);
+    const base = await this.deps.landingGit.fetchTarget(project.repoPath, baseRef);
+    const diff = await runGit(["diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", `${base}...${headSha}`], project.repoPath);
+    return suspectChangesOf(diff, project.name, task?.homeProjectId === projectId ? task.acceptance.flatMap(filesNamedIn) : []);
   }
 
   private createFollowUpTasks(): FollowUpTasks {
@@ -821,6 +872,10 @@ export class RunOrchestrator {
       const settings = this.repositorySettings.get(landing.projectId);
       if (settings?.landing !== "pr-auto-merge" || landing.state !== "open" || !landing.prUrl || (landing.pullRequest?.setupTodos.length ?? 0) > 0) continue;
       try {
+        // A fix task may have landed on the branch since the task ended, for example to resolve the conflicts of the move.
+        const headSha = await this.deps.landingGit.fetchTarget(this.requireProject(landing.projectId).repoPath, landing.branch);
+        const baseRef = this.targetBranchFor(landing.projectId, taskId);
+        if ((await this.readHeadChanges({ projectId: landing.projectId, url: landing.prUrl, baseRef, headSha })).length > 0) continue;
         await this.deps.landingGit.enableAutoMerge(this.requireProject(landing.projectId).repoPath, landing.prUrl, settings.mergeMethod);
         await this.taskCoordinator.recordAutoMerge(taskId, landing.prUrl);
       } catch (error) {
@@ -1443,12 +1498,12 @@ export class RunOrchestrator {
       // A gate a criterion asks for must really pass: failing without the task's changes too, or
       // finding no test to run, does not excuse it.
       const required = new Set(requiredGates.filter(({ projectId }) => projectId === run.projectId).map(({ command }) => command));
-      const isFailing = (result: CheckResult) => isFailure(result) || (required.has(result.command) && result.exitCode !== 0);
+      const isFailing = (result: CheckResult) => isFailure(result) || (required.has(result.command) && (result.exitCode !== 0 || passedWithoutTests(result)));
       const failingGates = results.filter((result) => gates.has(result.command) && !required.has(result.command) && isFailure(result)).map((result) => result.command);
       const failingAtBase = await this.gatesFailingAtBase(project, run.baseCommit, failingGates);
       const lines = results.map((result) => {
         if (!isFailing(result)) {
-          passing.push(checkName(project.name, result.command));
+          if (!passedWithoutTests(result)) passing.push(checkName(project.name, result.command));
           return describeResult(result);
         }
         if (failingAtBase.has(result.command)) return `${describeResult(result)}\n\nThis gate fails the same way at the base commit, without the task's changes, so it is an existing failure and does not count against this task.`;
@@ -1456,7 +1511,7 @@ export class RunOrchestrator {
         fingerprints.push(fingerprintFailure(checkName(project.name, result.command), result.tail));
         const kind = classifyCheckFailure(result);
         if (!blocking && (kind === "environment" || kind === "permission")) blocking = { kind, detail: `${project.name}: \`${result.command}\` — ${firstMatchingLine(result)}` };
-        return required.has(result.command) ? `${describeResult(result)}\n\nA criterion of the task asks for this check, so the task is not done until it passes.` : describeResult(result);
+        return required.has(result.command) ? `${describeResult(result)}\n\nA criterion of the task asks for this check, so the task is not done until it passes${passedWithoutTests(result) ? " with at least one test run" : ""}.` : describeResult(result);
       });
       sections.push([`## ${project.name}`, "", ...lines].join("\n"));
     }
@@ -1825,7 +1880,9 @@ export class RunOrchestrator {
       await runProbeStep({ step: "make-worktree", branch: baseRef }, () => this.deps.prepareWorktree(project.repoPath, name, worktreeBranchName(name), settings?.linkPaths ?? [], baseRef, settings?.setupCommands ?? []));
       await start.prepare(path);
       const results = await this.rerunPassingFailures(await runChecks(commands, path), path);
-      const outcomes = new Map(results.map((result) => [result.command, probeOutcomeOf(result, (file) => existsSync(join(path, file)))]));
+      const tracked = (await runGit(["ls-files", "-z"], path).catch(() => "")).split("\0").filter(Boolean);
+      const isInRepository = (file: string) => existsSync(join(path, file)) || tracked.some((known) => isMeasured(known, [file]));
+      const outcomes = new Map(results.map((result) => [result.command, probeOutcomeOf(result, (file) => existsSync(join(path, file)), isInRepository)]));
       // A script the developer will write is missing with "not found", which is no reason to stop.
       const cannotRun = (result: CheckResult) => outcomes.get(result.command)?.outcome !== "unwritten" && isFailure(result) && (result.exitCode === null || ["environment", "permission"].includes(classifyCheckFailure(result)));
       const acceptance = new Set(task.acceptance);

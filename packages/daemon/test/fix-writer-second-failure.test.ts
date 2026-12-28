@@ -103,10 +103,10 @@ describe("the other ends of writing a fix task", () => {
     expect(createFixTask.mock.calls[0]?.[0].description).not.toContain(WRITTEN_TEXT);
   });
 
-  it("still goes to a person with the same reason when both written texts have gaps", async () => {
+  it("still goes to a person with the same reason when all three written texts have gaps", async () => {
     const { createFixTask, review } = await reviewWith(async () => WRITTEN, []);
 
     expect(createFixTask).not.toHaveBeenCalled();
-    expect(review?.reasons[0]).toContain(`đã viết task sửa hai lần mà vẫn chưa giao được cho agent (${WRITTEN_GAP.reason})`);
+    expect(review?.reasons[0]).toContain(`đã viết task sửa 3 lần mà vẫn chưa giao được cho agent (${WRITTEN_GAP.reason})`);
   });
 });

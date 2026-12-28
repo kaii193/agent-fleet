@@ -1,8 +1,9 @@
+import { isFenceLine } from "./code-fence.ts";
+
 const CRITERIA_HEADING_PATTERN = /^\s*(?:#+\s*)?\**\s*(?:done when|xong khi|acceptance criteria)\s*:?\s*\**\s*$/i;
 const CRITERION_ITEM_PATTERN = /^\s*[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/;
 const PROOF_HEADING_PATTERN = /^##\s*(?:Tiêu chí hoàn thành|Acceptance criteria)\s*$/i;
 const SECTION_END_PATTERN = /^(?:#{1,2}\s|Summary:|\**Verdict:)/i;
-const FENCE_PATTERN = /^\s*(?:```|~~~)/;
 const CRITERION_HEADING_PATTERN = /^###\s*(?:\d+\.\s*)?(.+?)\s*$/;
 // The command a verifier gives for a criterion: <sub>Lệnh: `<command>`</sub>.
 const COMMAND_PATTERN = /Lệnh\s*:\s*`([^`]+)`/u;
@@ -57,15 +58,15 @@ export function sectionOf(text: string, heading: RegExp): string | null {
   let isInside = false;
   let isFenced = false;
   for (const line of text.split(/\r?\n/)) {
-    const isFenceLine = FENCE_PATTERN.test(line);
-    if (!isFenced && !isFenceLine) {
+    const isFence = isFenceLine(line, isFenced);
+    if (!isFenced && !isFence) {
       if (!isInside && heading.test(line)) {
         isInside = true;
         continue;
       }
       if (isInside && SECTION_END_PATTERN.test(line)) break;
     }
-    if (isFenceLine) isFenced = !isFenced;
+    if (isFence) isFenced = !isFenced;
     if (isInside) lines.push(line);
   }
   const section = lines.join("\n").trim();
@@ -102,7 +103,7 @@ export function criterionProofsOf(section: string): CriterionProof[] {
   let criterion = "";
   let isFenced = false;
   for (const line of section.split(/\r?\n/)) {
-    if (FENCE_PATTERN.test(line)) {
+    if (isFenceLine(line, isFenced)) {
       isFenced = !isFenced;
       continue;
     }
@@ -137,7 +138,7 @@ export function criterionSectionsOf(section: string): CriterionSection[] {
   let isFenced = false;
   for (const line of section.split(/\r?\n/)) {
     const current = sections.at(-1);
-    if (FENCE_PATTERN.test(line)) isFenced = !isFenced;
+    if (isFenceLine(line, isFenced)) isFenced = !isFenced;
     const heading = isFenced ? null : CRITERION_HEADING_PATTERN.exec(line)?.[1];
     if (heading) {
       sections.push({ criterion: heading, result: null, lines: [] });

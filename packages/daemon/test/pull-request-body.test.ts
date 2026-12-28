@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { RunEvent } from "@agent-fleet/shared";
+import { basename, join } from "node:path";
+import { suspectTodoOf, type RunEvent } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openBoxesOf } from "../src/person-todo-body.ts";
 import { CHECKS_LEFT_OUT, CHECKS_SUMMARY, commandsLeftOutLine, DEVELOPER_LEFT_OUT, DEVELOPER_SUMMARY, fitPullRequestBody, PULL_REQUEST_BODY_LIMIT, type PullRequestBodyParts } from "../src/pull-request-body.ts";
@@ -147,5 +147,58 @@ describe("landing a task whose developer ran 85 long commands", () => {
     expectWellFormed(sentBody);
     expect(sentBody).toContain(`node check-${COMMAND_COUNT}.mjs`);
     expect(sentBody).toContain("older command(s) left out");
+  }, 3 * LANDING_TIMEOUT_MS);
+});
+
+describe("landing a task that changed two repositories", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "agent-fleet-two-repositories-"));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("puts the box of a changed test only on the pull request of its own repository", async () => {
+    const boxOf = (repository: string) => suspectTodoOf(`${repository}: \`test/cart.test.ts\` (existing test changed)`);
+    const shared = "[before-merge] Thêm khoá vào máy chủ";
+    const base = await createStateWithTasks(root, [{}]);
+    const repositories = [["p1", "demo"], ["p2", "api"]] as const;
+    const state = {
+      ...base,
+      tasks: [],
+      projects: repositories.map(([id, name]) => ({ id, name, repoPath: createRepository(root, name) })),
+      workspaces: [{ id: "w1", name: "Shop", rootPath: root, repos: repositories.map(([projectId]) => ({ projectId, role: "code", hint: "" })), sharedSkills: [], contextPath: null, claudeMdExcludes: [] }],
+      agents: [...base.agents, { id: "planner", name: "Planner", role: "plan" as const, model: null, skills: [], instructions: "", projectIds: [], commandAllowlist: [] }],
+      workflows: base.workflows.map((workflow) => ({ ...workflow, steps: [{ role: "plan" as const, agentId: "planner", waitForApproval: false }, ...workflow.steps.filter((step) => step.role === "dev")] })),
+      repositorySettings: repositories.flatMap(([projectId]) => base.repositorySettings.map((settings) => ({ ...settings, projectId, landing: "pr" as const }))),
+    };
+    const sent = new Map<string, string>();
+    const createPullRequest = async (repoPath: string, input: { bodyFile: string }) => {
+      sent.set(basename(repoPath), readFileSync(input.bodyFile, "utf8"));
+      return `https://example.invalid/${basename(repoPath)}/pull/1`;
+    };
+    const { orchestrator, started } = await createFleetIn(root, { store: { load: async () => state, save: async () => undefined }, landingGit: { createPullRequest, commitAll: async () => true } });
+    const { id } = await createTask(orchestrator);
+    await vi.waitFor(() => expect(started).toHaveLength(1), LANDING_TIMEOUT_MS);
+    writeFileSync(join(root, id, "plan.md"), "# Plan\n\nChange both.\n");
+    writeFileSync(join(root, id, "order.json"), JSON.stringify({ order: [["demo", "api"]] }));
+    started[0]?.succeed();
+    await vi.waitFor(() => expect(started).toHaveLength(3), LANDING_TIMEOUT_MS);
+    mkdirSync(join(root, id, "proof"), { recursive: true });
+    writeFileSync(join(root, id, "proof", "proof.md"), `# Bằng chứng\n\n## Cần người làm\n\n${[boxOf("demo"), boxOf("api"), shared].map((box) => `- ${box}`).join("\n")}\n`);
+    for (const developer of started.slice(1)) {
+      developer.input.onEvent({ kind: "assistant-text", text: "Goal set: both are changed" });
+      developer.succeed("Both are changed.\n\nGoal: met");
+    }
+    const task = () => orchestrator.listTasks().find((candidate) => candidate.id === id);
+    await vi.waitFor(() => expect(`${task()?.stage} ${task()?.failureReason ?? ""}`).toBe("done "), LANDING_TIMEOUT_MS);
+
+    expect([...sent.keys()].sort()).toEqual(["api", "demo"]);
+    for (const [name, other] of [["demo", "api"], ["api", "demo"]] as const) {
+      expect(openBoxesOf(sent.get(name) ?? "")).toEqual(expect.arrayContaining([boxOf(name), shared]));
+      expect(openBoxesOf(sent.get(name) ?? "")).not.toContain(boxOf(other));
+      const landing = task()?.landings.find(({ prUrl }) => prUrl?.includes(`/${name}/`));
+      expect(landing?.pullRequest?.setupTodos).toContain(boxOf(name));
+      expect(landing?.pullRequest?.setupTodos).not.toContain(boxOf(other));
+    }
   }, 3 * LANDING_TIMEOUT_MS);
 });

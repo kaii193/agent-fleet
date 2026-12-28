@@ -566,6 +566,35 @@ export interface FollowUpFinding {
   detail: string;
 }
 
+// What the PR Reviewer Worker does next about a fix task that ended without fixing the pull request:
+// write a refused one again, or bring in the base branch that holds a fix made elsewhere.
+export type PendingFix = "rewrite" | "update-base";
+
+// One try per fix task closed as fixed elsewhere. "not-on-base" and "failed" are tried again at
+// every check; the others are final.
+export interface PullRequestBaseUpdate {
+  fixTaskId: string;
+  outcome: "pushed" | "already-in" | "conflict" | "not-on-base" | "failed";
+  detail: string | null;
+  previousHead: string;
+  head: string;
+  hadChecks: boolean;
+  at: string;
+}
+
+export interface FixRewrites {
+  sha: string;
+  count: number;
+}
+
+// What can make the checks of a pull request pass without its product working, read from the change
+// it holds at one commit: also what a fix task or a person pushed after the task that opened it.
+export interface PullRequestHeadChanges {
+  sha: string;
+  baseRef: string;
+  lines: string[];
+}
+
 export interface PullRequestReview {
   id: string;
   projectId: string;
@@ -603,6 +632,10 @@ export interface PullRequestReview {
   isFixTaskRunning?: boolean;
   isFixPushed?: boolean;
   fixError?: string | null;
+  pendingFix?: PendingFix | null | undefined;
+  baseUpdate?: PullRequestBaseUpdate | null | undefined;
+  fixRewrites?: FixRewrites | null | undefined;
+  headChanges?: PullRequestHeadChanges | null | undefined;
   statusComment?: string | null;
   blockedReviews?: BlockedReview[];
   followUps?: FollowUpFinding[];

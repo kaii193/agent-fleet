@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Project, PullRequestDecision, PullRequestReview, Task, TaskLanding, WorkerInfo } from "@agent-fleet/shared";
+import { followUpHeadingOf, followUpLinesOf, reviewRoundText } from "@agent-fleet/shared";
 import { describePullRequest, reasonTextOf, setupTargetsOf, type OpenPullRequest, type PullRequestData, type SetupTarget } from "../board-pull-requests";
 import { SetupTodos } from "./SetupTodos";
 
@@ -31,6 +32,7 @@ interface DeliveryRow {
   task: Task | null;
   landing: TaskLanding | null;
   review: PullRequestReview | null;
+  followUpTask: Task | null;
   pullRequest: OpenPullRequest | null;
   state: "open" | "merged" | "closed";
   openedAt: string | null;
@@ -76,6 +78,7 @@ function buildRows({ tasks, projects, reviews, data, rescuerActs }: RowSources):
   const describeOpen = (url: string, projectId: string, landing: TaskLanding | null) => (data ? describePullRequest({ url, projectId, landing }, data, rescuerActs) : null);
   const reviewByUrl = new Map(reviews.map((review) => [review.url, review]));
   const repositoryOf = (projectId: string) => projects.find((project) => project.id === projectId)?.repoPath.split(/[\\/]/).pop() ?? "unknown";
+  const followUpTaskOf = (review: PullRequestReview | undefined) => tasks.find((task) => task.id === review?.followUpTaskId) ?? null;
   const rows: DeliveryRow[] = [];
   const seen = new Set<string>();
   for (const task of tasks) {
@@ -91,6 +94,7 @@ function buildRows({ tasks, projects, reviews, data, rescuerActs }: RowSources):
         task,
         landing,
         review: reviewByUrl.get(landing.prUrl) ?? null,
+        followUpTask: followUpTaskOf(reviewByUrl.get(landing.prUrl)),
         pullRequest: landing.state === "open" ? describeOpen(landing.prUrl, landing.projectId, landing) : null,
         state: landing.state,
         openedAt: landing.openedAt ?? null,
@@ -101,7 +105,7 @@ function buildRows({ tasks, projects, reviews, data, rescuerActs }: RowSources):
   for (const review of reviews) {
     if (seen.has(review.url)) continue;
     const isMerged = review.decision === "merged";
-    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, pullRequest: isMerged ? null : describeOpen(review.url, review.projectId, null), state: isMerged ? "merged" : "open", openedAt: null, settledAt: isMerged ? (review.mergedAt ?? null) : null });
+    rows.push({ key: review.id, url: review.url, number: String(review.number), title: review.title, repository: review.repository, task: null, landing: null, review, followUpTask: followUpTaskOf(review), pullRequest: isMerged ? null : describeOpen(review.url, review.projectId, null), state: isMerged ? "merged" : "open", openedAt: null, settledAt: isMerged ? (review.mergedAt ?? null) : null });
   }
   return rows;
 }
@@ -118,6 +122,32 @@ function OpenReason({ pullRequest, onConfirmSetup }: { pullRequest: OpenPullRequ
       {setupTargets.map((target) => (
         <SetupTodos key={target.url} target={target} onConfirm={onConfirmSetup} />
       ))}
+    </div>
+  );
+}
+
+function ReviewRound({ review, followUpTask, onOpenTask }: { review: PullRequestReview; followUpTask: Task | null; onOpenTask: (taskId: string) => void }) {
+  const round = reviewRoundText(review);
+  const followUps = followUpLinesOf(review);
+  if (!round && followUps.length === 0) return null;
+  return (
+    <div className="delivery-round">
+      {round && <span data-testid="review-round">{round}</span>}
+      {followUps.length > 0 && (
+        <div data-testid="review-follow-ups">
+          <strong>{followUpHeadingOf(review)}</strong>
+          <ul>
+            {followUps.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {followUpTask && (
+            <button type="button" className="link-button" data-testid="open-follow-up-task" onClick={() => onOpenTask(followUpTask.id)}>
+              Mở task: {followUpTask.title}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -166,6 +196,7 @@ function DeliveryItem({ row, isFocused, now, onOpenTask, onReviewAgain, onConfir
         </a>
       </div>
       {row.pullRequest && <OpenReason pullRequest={row.pullRequest} onConfirmSetup={onConfirmSetup} />}
+      {row.review && row.state !== "closed" && <ReviewRound review={row.review} followUpTask={row.followUpTask} onOpenTask={onOpenTask} />}
       {row.review && row.state === "open" && (row.review.reviewSummary || canReviewAgain) && (
         <p className="delivery-note">
           {row.review.reviewSummary && <span>Review: {row.review.reviewSummary}</span>}

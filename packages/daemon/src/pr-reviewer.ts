@@ -1,14 +1,14 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { gapReasonsText, gapTodosText, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, waitsForEarlierText, type HandoverGap, type HandoverGapCode, type ManualCheckNote, type MergeReason, type PullRequestChecks, type PullRequestDecision, type PullRequestReview, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
+import { followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type HandoverGapCode, type ManualCheckNote, type MergeReason, type PullRequestChecks, type BlockedReview, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { FixProblem, FixTaskContext, WrittenFixTask } from "./fix-task-writer.ts";
-import { describeTestAccounts, readReviewVerdict, TaskError } from "./task-coordinator.ts";
-import { BLOCKING_RULES } from "./review-rules.ts";
+import { describeTestAccounts, MAX_DESCRIPTION_LENGTH, readReviewVerdict, TaskError } from "./task-coordinator.ts";
+import { BLOCKING_RULES, FIRST_LATE_ROUND, lateRoundRules } from "./review-rules.ts";
 import { afterMergeTodosOf, openBoxesOf } from "./person-todo-body.ts";
-import { branchNoteFor, conflictFixText, failureFixText, type ProofMeans } from "./fix-task-text.ts";
+import { branchNoteFor, conflictFixText, failureFixText, followUpTaskText, type ProofMeans } from "./fix-task-text.ts";
 import type { FixTaskStanding } from "./fix-task-standing.ts";
-import { condenseReviewReport } from "./review-findings.ts";
+import { blockingPartOf, condenseReviewReport, followUpsOf, lateRoundProblemOf, lateRoundVerdictOf } from "./review-findings.ts";
 
 const SKIP_LABELS = new Set(["wip", "do-not-merge"]);
 const PROTECTED_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -26,6 +26,7 @@ const MAX_FIX_TASKS_PER_PULL_REQUEST = 3;
 const MAX_LOG_LENGTH = 6_000;
 const MAX_REPORT_LENGTH = 40_000;
 const MAX_REPORT_LENGTH_IN_TASK = 12_000;
+const MAX_EARLIER_REPORTS_LENGTH = 36_000;
 const MAX_CHECK_NOTE_LENGTH = 300;
 const SETTINGS_GAP_CODES: ReadonlySet<HandoverGapCode> = new Set(["rescuer-off", "no-developer"]);
 const ATTENTION_REASON_LENGTH = 80;
@@ -73,6 +74,25 @@ export interface FixTaskSpec {
   previousHead?: string | null;
 }
 
+export interface FollowUpTaskSpec {
+  projectId: string;
+  url: string;
+  title: string;
+  description: string;
+  targetBranch: string;
+}
+
+// The task that fixes what a late review round found but did not block on. It is made before the
+// merge and starts after it, when its base branch holds the code of the pull request.
+export interface FollowUpTasks {
+  exists(taskId: string): boolean;
+  gapsOf(spec: FollowUpTaskSpec): HandoverGap[];
+  ensure(spec: FollowUpTaskSpec): Promise<Task>;
+  removeUnstarted(url: string): Promise<void>;
+  start(taskId: string): Promise<void>;
+  startMerged(): Promise<void>;
+}
+
 export interface PullRequestSource {
   listMine(repoPath: string): Promise<OpenPullRequest[]>;
   failureLog(repoPath: string, number: number): Promise<string>;
@@ -113,10 +133,17 @@ export interface PullRequestReviewerHost {
   checkCommandsOf(projectId: string): string[];
   filesOnBranch(projectId: string, branch: string): Promise<string[]>;
   fixTaskGaps(spec: FixTaskSpec): HandoverGap[];
+  // Without them a pull request with follow-up findings is never merged.
+  followUpTasks?: FollowUpTasks;
   maxParallelReviews(): number;
   notify(reviews: PullRequestReview[]): void;
   reportError(message: string, error: unknown): void;
   now(): Date;
+}
+
+interface Decided {
+  decision: PullRequestDecision;
+  reasons: string[];
 }
 
 type Facts = Omit<PullRequestReview, "decision" | "reasons">;
@@ -159,7 +186,20 @@ const reviewSchema = z.object({
   isFixPushed: z.boolean().default(false),
   fixError: z.string().nullable().default(null),
   statusComment: z.string().nullable().default(null),
+  blockedReviews: z.array(z.object({ sha: z.string(), reportPath: z.string().nullable(), summary: z.string().nullable(), at: z.string() })).optional(),
+  followUps: z.array(z.object({ title: z.string(), locations: z.array(z.string()), detail: z.string() })).default([]),
+  followUpTaskId: z.string().nullable().default(null),
+  followUpError: z.string().nullable().default(null),
 });
+
+type SavedReview = z.infer<typeof reviewSchema>;
+
+// A file saved before rounds were counted has no history: a commit that is blocked now counts once.
+function blockedReviewsOf(saved: SavedReview): BlockedReview[] {
+  if (saved.blockedReviews) return saved.blockedReviews;
+  const isBlocked = saved.reviewVerdict === "blocking" && saved.reviewedSha === saved.headSha;
+  return isBlocked ? [{ sha: saved.headSha, reportPath: saved.reviewPath, summary: saved.reviewSummary, at: saved.checkedAt }] : [];
+}
 
 const activitySchema = z.array(
   z.object({
@@ -297,13 +337,15 @@ export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boole
   const done = review.manualChecksDone ?? [];
   const afterMerge = afterMergeOf(review);
   const forPerson = openSetupTodos(review.manualChecks, done).map(personTodoText);
+  const round = reviewRoundText(review);
+  const followUpTask = review.followUpTaskId ? `: task \`${review.followUpTaskId.slice(0, 8)}\`` : "";
   const fixTask = review.isFixTaskRunning ? requestedFixTaskOf(review) : null;
   const pushedFixTask = review.isFixPushed && !review.isFixTaskRunning ? requestedFixTaskOf(review) : null;
   const whyNoFix = whyNoFixIsComing(review);
   const lines = [
     STATUS_COMMENT_MARKER,
     `### Agent Fleet: ${headline}`,
-    `<sub>commit \`${review.headSha.slice(0, 7)}\` · PR Reviewer Worker cập nhật comment này mỗi khi trạng thái đổi</sub>`,
+    `<sub>commit \`${review.headSha.slice(0, 7)}\`${round ? ` · ${round}` : ""} · PR Reviewer Worker cập nhật comment này mỗi khi trạng thái đổi</sub>`,
     "",
     ...(review.decision === "blocked" ? bulletsOf("Lý do", review.reasons) : []),
     ...(review.decision === "blocked" && fixTask ? [`Agent Fleet đang sửa bằng task \`${fixTask}\`.`, ""] : []),
@@ -313,6 +355,7 @@ export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boole
     ...(review.decision === "needs-human" ? (forPerson.length > 0 ? bulletsOf("Cần người làm (tích ô trong mô tả PR khi xong; PR Reviewer Worker tự merge khi mọi ô được tích)", forPerson, true) : bulletsOf("Lý do", review.reasons)) : []),
     ...(review.decision === "merged" ? [`Squash-merge vào \`${review.baseRef}\` bởi PR Reviewer Worker.`, ""] : []),
     ...bulletsOf("Agent đã tự kiểm (output thật trong báo cáo review)", review.decision === "merged" ? [] : done),
+    ...bulletsOf(`${followUpHeadingOf(review)}${followUpTask}`, followUpLinesOf(review)),
     ...bulletsOf("Làm sau khi merge (không chặn merge)", afterMerge),
     ...(review.reviewSummary && review.decision !== "merged" ? [`**Review:** ${review.reviewSummary}`] : []),
   ];
@@ -359,6 +402,20 @@ export function holdForEarlier(decided: { decision: PullRequestDecision; reasons
   return { decision: "waiting", reasons: [waitsForEarlierText(earlierUrl)] };
 }
 
+// Outermost of the gates: it can only hold a merge every other gate allows, or warn the person who
+// is about to merge.
+export function holdForFollowUp(decided: Decided, { followUpError, followUps = [] }: Pick<PullRequestReview, "followUpError" | "followUps">): Decided {
+  if (!followUpError) return decided;
+  const problem = `chưa tạo được task làm sau cho ${followUps.length} lỗi review không nặng: ${followUpError}. Agent Fleet thử lại ở lần kiểm sau.`;
+  if (decided.decision === "would-merge") return { decision: "needs-human", reasons: [`Chưa merge vì ${problem}`] };
+  if (decided.decision === "needs-human") return { ...decided, reasons: [...decided.reasons, `Khoan merge: ${problem}`] };
+  return decided;
+}
+
+function isLateRound(review: Pick<PullRequestReview, "headSha" | "blockedReviews">): boolean {
+  return reviewRoundOf(review) >= FIRST_LATE_ROUND;
+}
+
 export class PullRequestReviewer {
   private readonly host: PullRequestReviewerHost;
   private readonly source: PullRequestSource;
@@ -398,8 +455,9 @@ export class PullRequestReviewer {
     }
     this.reviews = new Map(
       parsed.data.map((review) => {
-        const isLost = review.reviewRunId !== null && !this.isReviewRunning(review);
-        return [review.id, isLost ? { ...review, reviewRunId: null, reviewedSha: null } : review];
+        const known = { ...review, blockedReviews: blockedReviewsOf(review) };
+        const isLost = known.reviewRunId !== null && !this.isReviewRunning(known);
+        return [review.id, isLost ? { ...known, reviewRunId: null, reviewedSha: null } : known];
       }),
     );
     const activityText = await readFile(this.activityPath, "utf8").catch(() => null);
@@ -443,7 +501,7 @@ export class PullRequestReviewer {
 
   async reviewAgain(id: string): Promise<void> {
     const review = this.reviews.get(id);
-    if (review) this.put({ ...review, reviewedSha: null, reviewVerdict: null, reviewSummary: null, reviewError: null, manualChecksDone: [], manualCheckNotes: [] });
+    if (review) this.put({ ...review, reviewedSha: null, reviewVerdict: null, reviewSummary: null, reviewError: null, manualChecksDone: [], manualCheckNotes: [], followUps: [], followUpTaskId: null, followUpError: null });
     await this.poll();
   }
 
@@ -452,11 +510,17 @@ export class PullRequestReviewer {
     const review = [...this.reviews.values()].find((candidate) => candidate.reviewRunId === run.id);
     if (!review) return;
     const report = review.reviewPath ? await readFile(review.reviewPath, "utf8").catch(() => null) : null;
-    const verdict = run.status === "succeeded" && report ? readReviewVerdict(report) : null;
+    const isLate = isLateRound(this.current(review));
+    const written = run.status === "succeeded" && report ? readReviewVerdict(report) : null;
+    const verdict = isLate && report ? lateRoundVerdictOf(report, written) : written;
     const summary = report ? (SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? null) : null;
-    const reviewError = verdict ? null : `The review run ended as ${run.status} without a verdict${run.failureReason ? `: ${run.failureReason}` : ""}. Use Review now to try again.`;
+    const unreadable = written === "clear" && !verdict && report ? lateRoundProblemOf(report) : null;
+    const withoutVerdict = unreadable ? `The review says clear, but its report cannot be relied on: ${unreadable}. Use Review again.` : `The review run ended as ${run.status} without a verdict${run.failureReason ? `: ${run.failureReason}` : ""}. Use Review now to try again.`;
+    const reviewError = verdict ? null : withoutVerdict;
     const manualChecksDone = verdict && report ? manualChecksDoneOf(report, checksAnAgentMayDo(this.current(review).manualChecks)) : [];
-    this.patch(review, { reviewRunId: null, reviewVerdict: verdict, reviewSummary: summary, reviewError, manualChecksDone, manualCheckNotes: report ? manualCheckNotesOf(report, manualChecksDone) : [] });
+    const followUps = isLate && verdict && report ? followUpsOf(report) : [];
+    const blockedReviews = verdict ? this.blockedReviewsAfter(this.current(review), verdict, summary) : (this.current(review).blockedReviews ?? []);
+    this.patch(review, { reviewRunId: null, reviewVerdict: verdict, reviewSummary: summary, reviewError, manualChecksDone, manualCheckNotes: report ? manualCheckNotesOf(report, manualChecksDone) : [], blockedReviews, followUps, followUpTaskId: null, followUpError: null });
     const durationMs = run.startedAt && run.finishedAt ? Date.parse(run.finishedAt) - Date.parse(run.startedAt) : null;
     this.record({
       kind: "review-finished",
@@ -470,6 +534,11 @@ export class PullRequestReviewer {
     await this.save();
     this.host.notify(this.list());
     await this.poll();
+  }
+
+  private blockedReviewsAfter({ headSha, reviewPath, blockedReviews = [] }: PullRequestReview, verdict: ReviewVerdict, summary: string | null): BlockedReview[] {
+    const others = blockedReviews.filter((blocked) => blocked.sha !== headSha);
+    return verdict === "blocking" ? [...others, { sha: headSha, reportPath: reviewPath, summary, at: this.host.now().toISOString() }] : others;
   }
 
   private async pollOnce(): Promise<void> {
@@ -553,6 +622,10 @@ export class PullRequestReviewer {
       unfixableReason: previous?.unfixableReason ?? null,
       fixError: isSameCommit ? (previous?.fixError ?? null) : null,
       statusComment: previous?.statusComment ?? null,
+      blockedReviews: previous?.blockedReviews ?? [],
+      followUps: isSameCommit ? (previous?.followUps ?? []) : [],
+      followUpTaskId: isSameCommit ? (previous?.followUpTaskId ?? null) : null,
+      followUpError: isSameCommit ? (previous?.followUpError ?? null) : null,
     });
   }
 
@@ -593,7 +666,8 @@ export class PullRequestReviewer {
     const fixTask = lastFixTaskId ? this.host.fixTaskStandingOf(facts.projectId, lastFixTaskId) : null;
     const isFixPushed = hasPushedFix(this.host.fixTasksOf(facts.url).find((task) => task.id === lastFixTaskId));
     const known = { ...facts, fixTaskStop: fixTask?.stop ?? null, isFixTaskRunning: fixTask?.isRunning ?? false, isFixPushed };
-    this.reviews.set(facts.id, { ...known, mergedAt: null, ...requireVerification(holdForEarlier(decide(known), this.host.waitsForPullRequest(facts.url)), this.host.verificationOfPullRequest(facts.url)) });
+    const decided = requireVerification(holdForEarlier(decide(known), this.host.waitsForPullRequest(facts.url)), this.host.verificationOfPullRequest(facts.url));
+    this.reviews.set(facts.id, { ...known, mergedAt: null, ...holdForFollowUp(decided, known) });
   }
 
   async fixTaskChanged(url: string): Promise<void> {
@@ -770,7 +844,8 @@ export class PullRequestReviewer {
     const describeError = (what: string) => (error: unknown) => `The ${what} could not be read: ${error instanceof Error ? error.message : String(error)}`;
     if (problem === "failing-ci") return this.source.failureLog(repoPath, review.number).catch(describeError("failure log"));
     if (!review.reviewPath) return `Review: ${review.reviewSummary ?? "blocking findings"}`;
-    return readFile(review.reviewPath, "utf8").catch(describeError("review report"));
+    const report = await readFile(review.reviewPath, "utf8").catch(describeError("review report"));
+    return isLateRound(review) ? blockingPartOf(report) : report;
   }
 
   private async requestConflictFix(review: PullRequestReview): Promise<void> {
@@ -789,7 +864,14 @@ export class PullRequestReviewer {
   }
 
   private async mergeReady(): Promise<void> {
-    for (const review of [...this.reviews.values()].filter((candidate) => candidate.decision === "would-merge")) {
+    await this.host.followUpTasks?.startMerged();
+    for (const review of this.reviews.values()) await this.prepareFollowUp(review);
+    for (const listed of this.reviews.values()) {
+      if (listed.decision !== "would-merge") continue;
+      // Its review may have ended after the loop above, while an earlier merge was on its way.
+      await this.prepareFollowUp(listed);
+      const review = this.current(listed);
+      if (review.decision !== "would-merge" || review.followUps !== listed.followUps) continue;
       if (this.host.fixTasksOf(review.url).some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
       if (this.host.waitsForPullRequest(review.url)) {
         this.patch(review, {});
@@ -802,12 +884,63 @@ export class PullRequestReviewer {
         const mergedAt = this.host.now().toISOString();
         this.reviews.set(review.id, { ...this.current(review), decision: "merged", mergedAt, reasons: [`Squash-merged into ${review.baseRef} by the PR Reviewer Worker`] });
         this.record({ kind: "merged", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Squash-merged into ${review.baseRef} at ${review.headSha.slice(0, 7)}` });
+        await this.startFollowUp(review);
       } catch (error) {
         this.host.reportError(`Could not merge ${review.repository} #${review.number}`, error);
         this.patch(review, { reviewError: `Merging failed: ${error instanceof Error ? error.message : String(error)}. Use Review again to retry.` });
         this.record({ kind: "merge-failed", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: error instanceof Error ? error.message : String(error) });
       }
     }
+  }
+
+  // The task exists before the merge, whoever merges: the worker, GitHub, or a person when another
+  // gate keeps the pull request open. So no finding is lost, also when the daemon stops in between.
+  // Every review writes its own list of follow-ups: another list means the commit was reviewed again
+  // meanwhile, and the result of this one no longer counts.
+  private async prepareFollowUp(review: PullRequestReview): Promise<void> {
+    if (review.decision === "merged" || review.reviewedSha !== review.headSha || review.reviewVerdict === null) return;
+    try {
+      const followUpTaskId = await this.followUpTaskIdOf(review);
+      const known = this.current(review);
+      if (known.followUps !== review.followUps) return;
+      if (followUpTaskId === (known.followUpTaskId ?? null) && !known.followUpError) return;
+      this.patch(review, { followUpTaskId, followUpError: null });
+      await this.save();
+    } catch (error) {
+      const why = messageOf(error);
+      this.host.reportError(`Could not prepare the follow-up task of ${review.repository} #${review.number}`, error);
+      if (this.current(review).followUps !== review.followUps) return;
+      if (why !== this.current(review).followUpError) this.record({ kind: "needs-person", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `chưa tạo được task làm sau: ${why}` });
+      this.patch(review, { followUpTaskId: null, followUpError: why });
+    }
+  }
+
+  // A review keeps the task made for it, so its text is not written again at every check. A commit
+  // that a review blocked is not to be merged, so the task of an earlier commit goes too.
+  private async followUpTaskIdOf(review: PullRequestReview): Promise<string | null> {
+    const { followUpTasks } = this.host;
+    if (review.reviewVerdict !== "clear" || (review.followUps ?? []).length === 0) {
+      await followUpTasks?.removeUnstarted(review.url);
+      return null;
+    }
+    if (!followUpTasks) throw new Error("worker này không tạo được task");
+    if (review.followUpTaskId && followUpTasks.exists(review.followUpTaskId)) return review.followUpTaskId;
+    const spec = await this.followUpSpecOf(review);
+    const gaps = followUpTasks.gapsOf(spec);
+    if (gaps.length > 0) throw new Error(`${gapReasonsText(gaps)}. Bạn cần ${gapTodosText(gaps)}`);
+    return (await followUpTasks.ensure(spec)).id;
+  }
+
+  private async followUpSpecOf(review: PullRequestReview): Promise<FollowUpTaskSpec> {
+    const { projectId, url, number, title, headRef: branch, baseRef, followUps = [] } = review;
+    const description = followUpTaskText({ number, title, url, branch, baseRef, round: reviewRoundOf(review), followUps }, await this.proofMeansOf(review), MAX_DESCRIPTION_LENGTH);
+    return { projectId, url, title: `Fix the deferred review findings of PR #${number}`, description, targetBranch: baseRef };
+  }
+
+  private async startFollowUp(review: PullRequestReview): Promise<void> {
+    const { followUpTaskId } = this.current(review);
+    if (!followUpTaskId) return;
+    await this.host.followUpTasks?.start(followUpTaskId).catch((error: unknown) => this.host.reportError(`Could not start the follow-up task of ${review.repository} #${review.number} yet; the next check tries again`, error));
   }
 
   private isReviewRunning(review: PullRequestReview): boolean {
@@ -842,6 +975,7 @@ export class PullRequestReviewer {
     const body = (this.bodies.get(review.id) ?? "").slice(0, MAX_BODY_LENGTH);
     const isDeep = review.protectedPaths.length > 0;
     const checksForAgent = checksAnAgentMayDo(review.manualChecks);
+    const isLate = isLateRound(review);
     const prompt = [
       `You review GitHub pull request #${review.number} "${review.title}" in ${review.repository}, from ${review.headRef} into ${review.baseRef}.`,
       isDeep
@@ -850,14 +984,14 @@ export class PullRequestReviewer {
       `Your working directory is checked out at the pull request's head commit ${review.headSha}. The full change is the diff in ${diffPath}.`,
       describeTestAccounts(review.repository, this.host.testAccountsOf(review.projectId)),
       "Use the af-review-diff skill. Review the change against what the pull request says it does.",
-      BLOCKING_RULES,
+      isLate ? lateRoundRules(reviewRoundOf(review), await this.earlierReportsOf(review)) : BLOCKING_RULES,
       `Write your report to exactly ${reportPath}. Name file and line for every finding.`,
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words: what must be fixed, or that the change is fine>`.",
       "The last line of the report must be exactly `Verdict: blocking` or `Verdict: clear`.",
       checksForAgent.length > 0
         ? [
             "The pull request lists manual checks that wait before it may merge. Do every one you can do on this machine yourself, in this checkout with the repository's real .env: run its scripts, tests and evals, read its files, and when a check needs a running server, start the repository's local server yourself in the background on a free port, use it (curl, or a screenshot you open and look at for a screen), and stop it before you finish. A database or service the .env points at is reachable; set up the data a check needs (for example a test account in the state the check describes) and remove it afterwards. Leave alone only what no agent can do: a production or staging server, a real phone, a payment, a change under deploy/ or .github/, or a choice the owner must make.",
-            "Under a `## Manual checks done` heading, list each check you did and saw pass, one `- ` line copied word for word from the list below, followed by indented lines with the real output that shows it. A check that failed is a blocking finding, not a done check. Leave out every check you did not do.",
+            `Under a \`## Manual checks done\` heading, list each check you did and saw pass, one \`- \` line copied word for word from the list below, followed by indented lines with the real output that shows it. A check that failed is ${isLate ? "a finding to sort like any other" : "a blocking finding"}, not a done check. Leave out every check you did not do.`,
             ...checksForAgent.map((check) => `- ${check}`),
           ].join("\n")
         : "",
@@ -867,6 +1001,21 @@ export class PullRequestReviewer {
     const run = await this.host.startReviewRun({ projectId: review.projectId, headSha: review.headSha, prompt: prompt.filter(Boolean).join("\n"), extraDirs: [this.reportsDir], isDeep });
     this.patch(review, { reviewRunId: run.id, reviewedSha: review.headSha, reviewPath: reportPath, reviewError: null, reviewVerdict: null, reviewSummary: null });
     this.record({ kind: "review-started", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Reviewing ${review.headSha.slice(0, 7)}: ${review.title}`, runId: run.id });
+  }
+
+  private async earlierReportsOf({ headSha, blockedReviews = [] }: PullRequestReview): Promise<string> {
+    const earlier = blockedReviews.filter((blocked) => blocked.sha !== headSha);
+    const limit = Math.floor(MAX_EARLIER_REPORTS_LENGTH / earlier.length);
+    return (await Promise.all(earlier.map((blocked, index) => this.earlierReportText(blocked, index + 1, limit)))).join("\n\n");
+  }
+
+  private async earlierReportText({ sha, reportPath, summary }: BlockedReview, round: number, limit: number): Promise<string> {
+    const heading = `Review round ${round}, commit ${sha.slice(0, 7)}`;
+    const report = reportPath ? await readFile(reportPath, "utf8").catch(() => null) : null;
+    if (!report) return `${heading}: the report cannot be read any more; its summary was: ${summary ?? "none"}`;
+    const deferred = followUpLinesOf({ followUps: followUpsOf(report) });
+    const alreadyDeferred = deferred.length > 0 ? `\nAlready put under ## Follow-up in that review:\n${deferred.map((line) => `- ${line}`).join("\n")}`.slice(0, Math.floor(limit / 3)) : "";
+    return `${heading} (full report: ${reportPath}):\n${condenseReviewReport(blockingPartOf(report), limit - alreadyDeferred.length)}${alreadyDeferred}`;
   }
 
   private async save(): Promise<void> {

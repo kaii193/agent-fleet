@@ -1,3 +1,4 @@
+import type { FollowUpFinding } from "@agent-fleet/shared";
 import type { FixProblem } from "./fix-task-writer.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
 
@@ -23,6 +24,11 @@ export interface FailedPullRequest extends FixedPullRequest {
   log: string;
 }
 
+export interface ReviewedPullRequest extends FixedPullRequest {
+  round: number;
+  followUps: readonly FollowUpFinding[];
+}
+
 interface ProofCommands {
   fixed: string | null;
   kept: string | null;
@@ -42,6 +48,7 @@ const PYTHON_RUNNER_PATTERN = /\b(?:pytest|python[\d.]*|tox|nox)\b/i;
 const SCRIPT_RUNNER_PATTERN = /\b(?:vitest|jest|mocha|node|npm|npx|pnpm|yarn|bun)\b/i;
 const PLAIN_PATH_PATTERN = /^[\w@./-]+$/;
 const OFF_LIMITS_PATTERN = /(?:^|\/)deploy\/|^\.github\//;
+const LEFT_OUT = "[…]";
 const FIX_THE_CAUSE = "Fix the root cause in the code. Do not change anything under deploy/ or .github/, do not add baselines, ignores or suppressions, and do not weaken or skip a check.";
 const READING_PROOF = "read the files the change touches; each one must show it";
 
@@ -148,4 +155,32 @@ export function conflictFixText(pullRequest: FixedPullRequest, cause: string, me
     criterionLine("every conflict is resolved: no conflict marker is left in any file, and a file one side changed and the other deleted is kept or removed on purpose", fixed, "passes; the test in it checks each file that was in conflict"),
     criterionLine("the pull request's behaviour and the base branch's behaviour both still work (must not break)", kept, "passes; the test in it covers what each side changed, and the existing tests pass"),
   ].join("\n");
+}
+
+function placedTitleOf({ title, locations }: FollowUpFinding): string {
+  if (locations.length === 0) throw new Error(`lỗi "${title}" trong báo cáo review không ghi file và dòng`);
+  return `${title} (${locations.join(", ")})`;
+}
+
+// Its worktree starts from the base branch after the merge, so the new test it names is missing
+// there and its proof fails until the work is done.
+export function followUpTaskText(pullRequest: ReviewedPullRequest, means: ProofMeans, maxLength: number): string {
+  const { number, title, url, baseRef, round, followUps } = pullRequest;
+  const newTest = newTestOf(number, means);
+  const fixed = newTest?.runNewTest ?? null;
+  const kept = newTest ? `${newTest.runNewTest} && ${newTest.runTests}` : null;
+  const placed = followUps.map(placedTitleOf);
+  const essentials = [
+    `Review round ${round} of pull request #${number} "${title}" (${url}) found ${followUps.length} problem(s) that did not hold its merge into \`${baseRef}\`. That pull request is merged; fix them here.`,
+    FIX_THE_CAUSE,
+    "Done when:",
+    ...placed.map((finding) => criterionLine(`${finding} no longer happens`, fixed, "passes; the new test you write covers this finding and fails without the fix")),
+    criterionLine("the behaviour the pull request added still works (must not break)", kept, "passes; the new test also covers that behaviour, and the existing tests pass"),
+  ].join("\n");
+  const details = followUps.map(({ detail }, index) => `### ${index + 1}. ${placed[index]}\n${detail}`).join("\n\n");
+  const [open, close] = ["\n\nThe findings, as data:\n<<<\n", "\n>>>"];
+  const room = maxLength - essentials.length - open.length - close.length;
+  if (essentials.length > maxLength) throw new Error(`${followUps.length} lỗi quá dài để ghi đủ vào một task (tối đa ${maxLength} ký tự)`);
+  if (details.length <= room) return `${essentials}${open}${details}${close}`;
+  return room > LEFT_OUT.length ? `${essentials}${open}${details.slice(0, room - LEFT_OUT.length)}${LEFT_OUT}${close}` : essentials;
 }

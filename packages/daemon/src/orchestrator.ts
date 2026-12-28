@@ -97,7 +97,7 @@ import { conflictFixText } from "./fix-task-text.ts";
 import type { FixTaskWriter } from "./fix-task-writer.ts";
 import { openBoxesOf, tickBoxes } from "./person-todo-body.ts";
 import { fixTaskStandingOf } from "./fix-task-standing.ts";
-import { PullRequestReviewer, type FixTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
+import { PullRequestReviewer, type FixTaskSpec, type FollowUpTasks, type FollowUpTaskSpec, type PullRequestReviewerHost, type PullRequestSource, type ReviewRunSpec } from "./pr-reviewer.ts";
 import { isSameGoalFeedback } from "./goal-text.ts";
 import { metadataProblems } from "./pr-metadata.ts";
 import { BackgroundWork } from "./background-work.ts";
@@ -182,6 +182,10 @@ interface ProbeStart {
 
 function fixedPullRequestOf({ url, branch, mergeBase, previousHead }: FixTaskSpec): NonNullable<Task["fixesPullRequest"]> {
   return { url, branch, mergeBase, previousHead: previousHead ?? null };
+}
+
+function followUpDraftOf({ projectId, title, description, targetBranch }: FollowUpTaskSpec): TaskDraft & { homeProjectId: string } {
+  return { homeProjectId: projectId, title, description, goal: null, mode: { kind: "auto" }, priority: "P2", risk: null, dependsOn: [], targetBranch, parentId: null, integrationBranch: null };
 }
 
 interface ActiveRun {
@@ -403,6 +407,7 @@ export class RunOrchestrator {
   private readonly confirmingSetup = new Map<string, Promise<unknown>>();
   private setupConfirmations: SetupConfirmation[] = [];
   private readonly workerSettings = new Map<string, WorkerSettings>();
+  private readonly closedFollowUpUrls = new Set<string>();
   private pullRequestTimer: ReturnType<typeof setInterval> | null = null;
   private readonly taskRescuer: TaskRescuer | null;
   private taskRescueTimer: ReturnType<typeof setInterval> | null = null;
@@ -626,11 +631,60 @@ export class RunOrchestrator {
       checkCommandsOf: (projectId) => this.checkCommandsOf(projectId),
       filesOnBranch: (projectId, branch) => this.filesOnBranch(projectId, branch),
       fixTaskGaps: (spec) => this.taskCoordinator.gapsOfDraft(this.fixTaskDraftOf(spec), fixedPullRequestOf(spec)),
+      followUpTasks: this.createFollowUpTasks(),
       maxParallelReviews: () => this.pullRequestReviewerSettings()?.maxParallelReviews ?? 1,
       notify: (reviews) => this.deps.notify({ notification: "pull-request-reviews-updated", reviews }),
       reportError: (message, error) => this.deps.reportError(message, error),
       now: () => this.deps.now(),
     };
+  }
+
+  private createFollowUpTasks(): FollowUpTasks {
+    return {
+      exists: (taskId) => this.findTask(taskId) !== undefined,
+      gapsOf: (spec) => this.taskCoordinator.gapsOfDraft(followUpDraftOf(spec), null),
+      ensure: (spec) => this.ensureFollowUpTask(spec),
+      removeUnstarted: async (url) => {
+        for (const task of this.unstartedFollowUps().filter((candidate) => candidate.followsPullRequest === url)) await this.deleteTask(task.id);
+      },
+      start: async (taskId) => {
+        if (this.unstartedFollowUps().some((task) => task.id === taskId)) await this.startTasks([taskId]);
+      },
+      startMerged: () => this.startMergedFollowUps(),
+    };
+  }
+
+  private unstartedFollowUps(): Task[] {
+    return this.taskCoordinator.listTasks().filter((task) => task.followsPullRequest && task.stage === "on-hold" && !task.isChecked && task.checkRunId === null);
+  }
+
+  // One task per pull request: it is found again by the link it carries, also after a restart
+  // between making it and merging.
+  private async ensureFollowUpTask(spec: FollowUpTaskSpec): Promise<Task> {
+    this.assertTargetBranchAllowed(spec.projectId, spec.targetBranch);
+    const existing = this.taskCoordinator.listTasks().find((task) => task.followsPullRequest === spec.url);
+    if (existing?.description === spec.description.trim()) return existing;
+    if (existing) {
+      if (!this.unstartedFollowUps().some((task) => task.id === existing.id)) throw new OrchestratorError(`task ${shortId(existing.id)} "${existing.title}" đã được sửa hoặc đã chạy với danh sách lỗi cũ; xoá task đó để Agent Fleet tạo lại`);
+      await this.deleteTask(existing.id);
+    }
+    return this.taskCoordinator.createTask({ ...followUpDraftOf(spec), source: null, hold: true, isCheckedLater: true, followsPullRequest: spec.url });
+  }
+
+  // Also covers a pull request a person merged, and a start that failed right after the merge.
+  private async startMergedFollowUps(): Promise<void> {
+    for (const task of this.unstartedFollowUps()) {
+      const url = task.followsPullRequest ?? "";
+      const isReopened = this.pullRequestReviewer?.reviewOf(url) !== undefined;
+      if (this.closedFollowUpUrls.has(url) && !isReopened) continue;
+      try {
+        const state = await this.deps.landingGit.pullRequestState(this.requireProject(task.homeProjectId).repoPath, url);
+        if (state === "MERGED") await this.startTasks([task.id]);
+        if (state === "CLOSED") this.closedFollowUpUrls.add(url);
+      } catch (error) {
+        this.deps.reportError(`Could not start the follow-up task ${shortId(task.id)} of ${url} yet`, error);
+      }
+    }
   }
 
   private pullRequestReviewAgentId(): string | null {

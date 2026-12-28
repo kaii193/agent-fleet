@@ -16,6 +16,10 @@ export function isDoneForDependents(task: Pick<Task, "stage" | "closure" | "land
   return task.stage === "done" && task.landings.every((landing) => landing.state === "merged" || landing.state === "local");
 }
 
+export function neverFinishesForDependents(task: Pick<Task, "stage" | "closure">): boolean {
+  return task.stage === "rejected" || (task.stage === "not-needed" && !isDoneElsewhere(task));
+}
+
 export function canMarkDoneElsewhere(stage: TaskStage): boolean {
   return MARKABLE_STAGES.has(stage);
 }

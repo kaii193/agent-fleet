@@ -1,4 +1,5 @@
 import type { Task, TaskPriority } from "@agent-fleet/shared";
+import { deadDependenciesOf } from "./blocked-dependency";
 import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "./board-pull-requests";
 import { isArchived } from "./task-archive";
 
@@ -44,7 +45,7 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
       action: "Cần bạn quyết hoặc làm: mở từng task để xem việc cần bạn.",
     },
     groups: [
-      { key: "decide", title: "Decide or approve", info: "Task chờ bạn trả lời câu hỏi, duyệt, hoặc quyết định làm gì tiếp sau khi bị dừng.", order: "recent" },
+      { key: "decide", title: "Decide or approve", info: "Task chờ bạn trả lời câu hỏi, duyệt, hoặc quyết định làm gì tiếp sau khi bị dừng hay khi task nó chờ đã bị từ chối hoặc đóng lại.", order: "recent" },
       { key: "rescue-gave-up", title: "Rescue gave up", info: "Task bị dừng, Agent Fleet đã xem lại nhưng không tự cứu được.", order: "recent" },
       { key: "setup", title: "Waiting for setup", info: "Agent đã làm xong phần của mình, còn chờ bạn chuẩn bị thứ chỉ người làm được rồi xác nhận.", order: "recent" },
       { key: "pull-request", title: "Pull request needs you", info: "Kết quả chưa thể tự đưa vào sản phẩm, cần bạn xem, sửa hoặc tự đưa vào.", order: "recent" },
@@ -56,10 +57,10 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
     emptyText: "Nothing is waiting",
     info: {
       meaning: "Những task hiện không chạy: chưa bắt đầu, hoặc đang chờ để làm tiếp.",
-      action: "Bạn không cần làm gì, trừ những trường hợp ghi rõ ở từng nhóm bên dưới.",
+      action: "Bạn không cần làm gì, task nào cần bạn sẽ tự chuyển sang cột Needs you.",
     },
     groups: [
-      { key: "queued", title: "Queued", info: "Task đang được xem trước, xếp hàng hoặc chờ task khác, tới lượt thì tự chạy. Riêng task chờ một task đã bị từ chối, hoặc đã đóng mà chưa làm xong, thì không tự chạy: bạn cần mở task đang chờ đó ra và xử lý.", order: "priority" },
+      { key: "queued", title: "Queued", info: "Task đang được xem trước, xếp hàng hoặc chờ task khác, tới lượt thì tự chạy.", order: "priority" },
       { key: "on-hold", title: "On hold", info: "Task đang được giữ lại, khi nào muốn làm thì bạn bấm Start.", order: "priority" },
     ],
   },
@@ -136,11 +137,12 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
     case "needs-input":
     case "awaiting-approval":
       return "decide";
-    case "backlog":
     case "checking":
       return "queued";
+    case "backlog":
+      return deadDependenciesOf(task, context.tasksById).length > 0 ? "decide" : "queued";
     case "on-hold":
-      return "on-hold";
+      return deadDependenciesOf(task, context.tasksById).length > 0 ? "decide" : "on-hold";
     case "planning":
       return "planning";
     case "developing":

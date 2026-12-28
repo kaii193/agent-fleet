@@ -5,12 +5,13 @@ import type { ClaudeRunExit, StartClaudeRunInput } from "../../src/run-executor.
 import type { DaemonState } from "../../src/state-store.ts";
 
 const REPO_PATH = "C:/repos/demo";
-const SUCCESS: RunEvent = { kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 1, totalCostUsd: 0, resultText: "done" };
+const SUCCESS: Extract<RunEvent, { kind: "result" }> = { kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 1, totalCostUsd: 0, resultText: "done" };
 
 export interface StartedRun {
   input: StartClaudeRunInput;
   reportSuccess(): void;
-  succeed(): void;
+  // finalText: the last message of the run, which its result carries.
+  succeed(finalText?: string): void;
 }
 
 export type FleetOverrides = Partial<Omit<OrchestratorDependencies, "landingGit">> & { landingGit?: Partial<OrchestratorDependencies["landingGit"]> };
@@ -44,9 +45,9 @@ export async function createFleetIn(tasksRoot: string, { landingGit = {}, ...ove
       started.push({
         input,
         reportSuccess: () => input.onEvent(SUCCESS),
-        succeed: () => {
+        succeed: (finalText = "done") => {
           input.onEvent({ kind: "session-started", sessionId: "s", cwd: input.cwd, model: "fake" });
-          input.onEvent(SUCCESS);
+          input.onEvent({ ...SUCCESS, resultText: finalText });
           finish({ outcome: "exited", exitCode: 0, stderrTail: "" });
         },
       });

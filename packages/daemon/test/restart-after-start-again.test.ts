@@ -23,9 +23,9 @@ beforeEach(() => {
   gateHold = join(work, "gate.hold");
 });
 
-afterEach(() => {
+afterEach(async () => {
   rmSync(gateHold, { force: true });
-  removeFolder(work);
+  await removeFolder(work);
 });
 
 const gateRuns = () => (existsSync(gateLog) ? readFileSync(gateLog, "utf8").trim().split("\n").length : 0);

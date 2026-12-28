@@ -58,7 +58,7 @@ import { bashRulesFor } from "./command-rules.ts";
 import { readLinkedEnvValues, SecretMask } from "./secret-mask.ts";
 import { TaskRescuer, type RescueWriter, type TaskRescuerHost } from "./task-rescuer.ts";
 import { addRepoToWorkspace, buildWorkspace, findWorkspaceOfProject, workspaceContextPath } from "./workspaces.ts";
-import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type TaskDraft, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
+import { TaskCoordinator, type AcceptanceProbe, type EnvironmentCheck, type GateCheck, type TaskDraft, type TaskHost, type TaskRunSpec } from "./task-coordinator.ts";
 import { IssuePoller, IssueSourceError, type GitHubIssue, type IssueReader } from "./issue-source.ts";
 import { TaskError, type CheckEvidence, type LandingOutcome, type LandingRequest } from "./task-coordinator.ts";
 import { isAncestor, LandingError, PullRequestRulesError, type LandingGit, type PullRequestState } from "./task-landing.ts";
@@ -1422,7 +1422,7 @@ export class RunOrchestrator {
     return restored;
   }
 
-  private async verifyTask(taskId: string): Promise<VerificationOutcome> {
+  private async verifyTask(taskId: string, requiredGates: readonly GateCheck[]): Promise<VerificationOutcome> {
     const task = this.findTask(taskId);
     if (!task) return { ran: false, passed: true, report: "", failures: [] };
     const sections: string[] = [];
@@ -1440,10 +1440,14 @@ export class RunOrchestrator {
       if (restored.length > 0) sections.push(`## ${project.name}: measuring scripts put back\n\nThe developer changed ${restored.map((file) => `\`${file}\``).join(", ")}, which this repository protects (antiStuck.protectedPaths), so Agent Fleet put them back as they are on the target branch before running the commands.`);
       const results = await this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
       const gates = new Set(this.gatesOf(run.projectId));
-      const failingGates = results.filter((result) => gates.has(result.command) && isFailure(result)).map((result) => result.command);
+      // A gate a criterion asks for must really pass: failing without the task's changes too, or
+      // finding no test to run, does not excuse it.
+      const required = new Set(requiredGates.filter(({ projectId }) => projectId === run.projectId).map(({ command }) => command));
+      const isFailing = (result: CheckResult) => isFailure(result) || (required.has(result.command) && result.exitCode !== 0);
+      const failingGates = results.filter((result) => gates.has(result.command) && !required.has(result.command) && isFailure(result)).map((result) => result.command);
       const failingAtBase = await this.gatesFailingAtBase(project, run.baseCommit, failingGates);
       const lines = results.map((result) => {
-        if (!isFailure(result)) {
+        if (!isFailing(result)) {
           passing.push(checkName(project.name, result.command));
           return describeResult(result);
         }
@@ -1452,7 +1456,7 @@ export class RunOrchestrator {
         fingerprints.push(fingerprintFailure(checkName(project.name, result.command), result.tail));
         const kind = classifyCheckFailure(result);
         if (!blocking && (kind === "environment" || kind === "permission")) blocking = { kind, detail: `${project.name}: \`${result.command}\` — ${firstMatchingLine(result)}` };
-        return describeResult(result);
+        return required.has(result.command) ? `${describeResult(result)}\n\nA criterion of the task asks for this check, so the task is not done until it passes.` : describeResult(result);
       });
       sections.push([`## ${project.name}`, "", ...lines].join("\n"));
     }
@@ -1668,7 +1672,7 @@ export class RunOrchestrator {
       runInHomeWorktree: (taskId, commands) => this.runInHomeWorktree(taskId, commands),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
-      verify: (taskId) => this.verifyTask(taskId),
+      verify: (taskId, requiredGates) => this.verifyTask(taskId, requiredGates),
       createIssue: (projectId, title, body) => this.deps.landingGit.createIssue(this.requireProject(projectId).repoPath, title, body),
       developerLogOf: (taskId) => this.developerLogOf(taskId),
       gatesOf: (projectId) => this.gatesOf(projectId),

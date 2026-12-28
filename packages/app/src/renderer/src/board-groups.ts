@@ -56,11 +56,11 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
     title: "Waiting",
     emptyText: "Nothing is waiting",
     info: {
-      meaning: "Những task chưa bắt đầu chạy.",
-      action: "Bạn không cần làm gì, chưa có task nào ở đây cần bạn quyết.",
+      meaning: "Những task hiện không chạy: chưa bắt đầu, hoặc đang chờ để làm tiếp.",
+      action: "Bạn không cần làm gì, trừ những trường hợp ghi rõ ở từng nhóm bên dưới.",
     },
     groups: [
-      { key: "queued", title: "Queued", info: "Task đang được xem trước hoặc xếp hàng, tới lượt thì tự chạy.", order: "priority" },
+      { key: "queued", title: "Queued", info: "Task đang được xem trước, xếp hàng hoặc chờ task khác, tới lượt thì tự chạy. Riêng task chờ một task đã bị từ chối, hoặc đã đóng mà chưa làm xong, thì không tự chạy: bạn cần mở task đang chờ đó ra và xử lý.", order: "priority" },
       { key: "on-hold", title: "On hold", info: "Task đang được giữ lại, khi nào muốn làm thì bạn bấm Start.", order: "priority" },
     ],
   },

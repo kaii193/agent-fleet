@@ -1,4 +1,5 @@
 import type { Task, TaskPriority } from "@agent-fleet/shared";
+import { deadDependenciesOf } from "./blocked-dependency";
 import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "./board-pull-requests";
 import { isArchived } from "./task-archive";
 
@@ -44,7 +45,7 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
       action: "Cần bạn quyết hoặc làm: mở từng task để xem việc cần bạn.",
     },
     groups: [
-      { key: "decide", title: "Decide or approve", info: "Task chờ bạn trả lời câu hỏi, duyệt, hoặc quyết định làm gì tiếp sau khi bị dừng.", order: "recent" },
+      { key: "decide", title: "Decide or approve", info: "Task chờ bạn trả lời câu hỏi, duyệt, hoặc quyết định làm gì tiếp sau khi bị dừng hay khi task nó chờ đã bị từ chối hoặc đóng lại.", order: "recent" },
       { key: "rescue-gave-up", title: "Rescue gave up", info: "Task bị dừng, Agent Fleet đã xem lại nhưng không tự cứu được.", order: "recent" },
       { key: "setup", title: "Waiting for setup", info: "Agent đã làm xong phần của mình, còn chờ bạn chuẩn bị thứ chỉ người làm được rồi xác nhận.", order: "recent" },
       { key: "pull-request", title: "Pull request needs you", info: "Kết quả chưa thể tự đưa vào sản phẩm, cần bạn xem, sửa hoặc tự đưa vào.", order: "recent" },
@@ -136,11 +137,12 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
     case "needs-input":
     case "awaiting-approval":
       return "decide";
-    case "backlog":
     case "checking":
       return "queued";
+    case "backlog":
+      return deadDependenciesOf(task, context.tasksById).length > 0 ? "decide" : "queued";
     case "on-hold":
-      return "on-hold";
+      return deadDependenciesOf(task, context.tasksById).length > 0 ? "decide" : "on-hold";
     case "planning":
       return "planning";
     case "developing":

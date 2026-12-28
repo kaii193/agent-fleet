@@ -11,13 +11,36 @@ import { isManualCriterion } from "./handover-gate.ts";
 
 const BACKTICKED_PATTERN = /`([^`]+)`/g;
 const SCRIPT_RUNNER_PATTERN = /(?<![^\s(,;:])(pnpm|npm|yarn) run (?=\S)/g;
-const TEST_RUN_PATTERN = /(?:^|[\s/])(?:(?:unit)?tests?(?::[\w:-]+)?|pytest|vitest|jest|node\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*--test)(?=\s|$)/;
+const TEST_RUN_PATTERN = /(?:^|[\s/])(?:(?:unit)?tests?(?::[\w:-]+)?|pytest|vitest|jest|ctest)(?=\s|$)/;
+const NODE_TEST_PATTERN = /(?:^|[\s/])node(?:\.exe)?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*--test(?=\s|$)/;
 // "pnpm test", "pnpm exec vitest run": a test runner told nothing about which tests to run. A script
 // with a suffix, such as "pnpm test:e2e", is a suite of its own.
 const BARE_TEST_RUN_PATTERN = /^(?:[a-z]+ (?:exec )?)?(?:(?:unit)?tests?|pytest|vitest|jest)(?: (?:--)?run)?$/;
 const NAMED_SUITE_PATTERN = /(?<![\p{L}\d])(?:unit)?tests?:\w/iu;
-const LINTER_PATTERN = /\b(?:eslint|tsc|prettier|biome|ruff|mypy|lint|typecheck)\b/;
-const NO_TESTS_PATTERN = new RegExp(`${LINTER_PATTERN.source}|\\b(?:build|format|fmt|audit)\\b`);
+const wordSet = (words: string) => new Set(words.split(" "));
+// The spellings of a linter and a type checker, as a program or a script. Only the names of what a
+// command runs show that it runs no tests: a folder or an option's value can hold any of these words.
+const LINT_NAMES = "[a-z]*lint|biome|ruff";
+const TYPECHECK_NAMES = "tsc|tsgo|mypy|types?[-:_]?[cC]heck|check[-:_]?[tT]ypes?";
+const namePattern = (names: string) => new RegExp(`(?<![A-Za-z0-9])(?:${names})(?![A-Za-z0-9])`);
+const LINT_NAME_PATTERN = namePattern(LINT_NAMES);
+const TYPECHECK_NAME_PATTERN = namePattern(TYPECHECK_NAMES);
+const CHECKER_NAME_PATTERN = namePattern(`${LINT_NAMES}|${TYPECHECK_NAMES}|prettier`);
+const BUILD_NAME_PATTERN = namePattern("build|format|fmt|audit");
+const TEST_NAME_PATTERN = namePattern("(?:unit)?tests?|pytest|vitest|jest|ctest");
+const JOINED_NAME_PATTERN = namePattern("and");
+// Words before the program or script that a command really runs.
+const LAUNCHERS = wordSet("pnpm npm yarn bun npx bunx pnpx corepack uv uvx poetry pipenv bundle env cross-env node tsx bash sh python python3 run exec dlx");
+// Programs told what to do by their first argument, and those that run every target they are given.
+const SUBCOMMAND_PROGRAMS = wordSet("cargo go dotnet deno docker swift nx ng next nuxt vite astro tauri");
+const TARGET_PROGRAMS = wordSet("make gmake just task rake gradle gradlew mvn mvnw turbo");
+const VALUE_OPTIONS = wordSet("-C --dir --directory --cwd --prefix --filter -F --workspace --package -p -f --file --makefile --config --project --manifest-path --import --require --loader --env-file");
+const FLAG_OPTIONS = wordSet("-- -r --recursive -w --workspace-root -s --silent -q --quiet -y --yes --no-install --if-present --parallel --stream -k --keep-going -B -j --locked --offline --frozen --run -m");
+// Options and arguments that hold their own value: "CI=1", "--filter=web", "-j4", "4".
+const SELF_CONTAINED_PATTERN = /^(?:\w+=|\d+$|-\S*(?:=|\d$))/;
+const ASSIGNMENT_PATTERN = /^\w+=/;
+// "NODE_ENV=test" names the environment, not what to run.
+const ENVIRONMENT_PATTERN = /^\w*ENV=/;
 const CHANGE_FOLDER_PATTERN = /^cd\s/;
 const NEGATION = "(?:not|never|without|don't|không)(?![\\p{L}])[^.;,\\n]{0,30}";
 // "all tests of the cart" is a part of the suite; "all tests of the repository" is the suite.
@@ -32,7 +55,6 @@ const NEGATED_GATE_PATTERN = new RegExp(`(?<![\\p{L}])${NEGATION}${GATE_MARK}`, 
 const SCRIPT_LABEL_PATTERN = new RegExp(`^\\s*script\\s*:?\\s*(?:(?:that )?runs?|running|chạy|with)?\\s*(?:lệnh|the command)?\\s*:?\\s*(?=${GATE_MARK})`, "iu");
 const NO_FAILURE_PATTERN = /(?<![\p{L}\d])(?:(?:no|without|zero|0) (?:any )?(?:errors?|failures?|failed|failing tests?)|không (?:có |còn )?(?:lỗi|(?:ca|test) (?:nào )?(?:hỏng|lỗi|fail))|(?:exit code|mã thoát|exits?(?: with)?(?: code)?) 0|in (?:the |this )?(?:repository|repo|project)|một lần)(?![\p{L}\d])/giu;
 const WORD_SEPARATOR_PATTERN = /[\s,;:.()"“”§—–-]+/;
-const wordSet = (words: string) => new Set(words.split(" "));
 // The only words a proof may hold next to its gates: they say that the gates run and pass. Any other
 // word can ask for something more, so the list must stay closed.
 const PASSING_WORDS = wordSet(
@@ -78,8 +100,8 @@ interface CheckKind {
   isRunBy: (command: string) => boolean;
 }
 const TESTS: CheckKind = { name: /(?<![\p{L}\d])(?:tests?|suites?|kiểm thử)(?![\p{L}\d])/iu, isRunBy: mayRunTests };
-const LINT: CheckKind = { name: /(?<![\p{L}\d])lint(?![\p{L}\d])/iu, isRunBy: (command) => /\b(?:eslint|oxlint|biome|ruff|lint)\b/.test(command) };
-const TYPECHECK: CheckKind = { name: /(?<![\p{L}\d])typecheck(?![\p{L}\d])/iu, isRunBy: (command) => /\b(?:tsc|mypy|typecheck)\b/.test(command) };
+const LINT: CheckKind = { name: /(?<![\p{L}\d])lint(?![\p{L}\d])/iu, isRunBy: (command) => mayRunNamed(command, LINT_NAME_PATTERN) };
+const TYPECHECK: CheckKind = { name: /(?<![\p{L}\d])typecheck(?![\p{L}\d])/iu, isRunBy: (command) => mayRunNamed(command, TYPECHECK_NAME_PATTERN) };
 const CHECK_KINDS = [TESTS, LINT, TYPECHECK];
 // "every check", "the gates", "mọi lệnh kiểm chung" name all the checks there are; "the lint check",
 // "lệnh kiểm thử" and "the `pnpm lint` gate" name only the one the word stands next to.
@@ -151,13 +173,100 @@ export function refusesOnlyGates(reason: string, gates: readonly string[]): bool
   return named.gates.length > 0 && hasOnlyWords(named.rest, PASSING_WORDS, REFUSAL_WORDS);
 }
 
-function runsTests(command: string): boolean {
-  return TEST_RUN_PATTERN.test(command) && !LINTER_PATTERN.test(command);
+const baseName = (word: string) => (word.split(/[\\/]/).at(-1) ?? "").replace(/\.(?:exe|cmd|bat)$/i, "");
+
+// The names in a command's words of what it runs: a program or script, a subcommand, or all targets.
+function namesIn(words: readonly string[]): string[] {
+  const names = words.map(baseName);
+  const start = names.findIndex((name) => !LAUNCHERS.has(name));
+  if (start < 0) return [];
+  const program = names[start] ?? "";
+  const rest = names.slice(start + 1);
+  if (TARGET_PROGRAMS.has(program)) return program === "turbo" && rest[0] === "run" ? rest.slice(1) : rest;
+  return SUBCOMMAND_PROGRAMS.has(program) ? rest.slice(0, 1) : [program];
 }
 
-// A command of an unknown kind, such as "make check", may run tests too.
+function takesValue(option: string, previousWord: string | undefined): boolean {
+  if (VALUE_OPTIONS.has(option)) return true;
+  // "-w" and "-r" are flags of pnpm; "yarn workspace web test" names the workspace without an option.
+  return (option === "-w" && previousWord === "npm") || (option === "-r" && previousWord === "node") || (option === "workspace" && previousWord === "yarn");
+}
+
+interface CommandWords {
+  // The command without its options and their values.
+  words: string[];
+  // The names of what it runs; none when an unknown option may have taken one of them as its value.
+  names: string[];
+  // What it is told besides, as the target in "docker build --target test" and "./build.sh test". The
+  // folder or package chosen before the name, as in "pnpm --filter test build", is not among them.
+  args: string[];
+}
+
+function readCommand(command: string): CommandWords {
+  const tokens = (command.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map((token) => token.replace(/["']/g, ""));
+  const words: string[] = [];
+  const args: string[] = [];
+  let isCertain = true;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    const isNamed = namesIn(words).length > 0;
+    const isAmongTargets = words.some((word) => TARGET_PROGRAMS.has(baseName(word)));
+    if (takesValue(token, words.at(-1))) {
+      index += 1;
+      if (isNamed) args.push(tokens[index] ?? "");
+      continue;
+    }
+    if (!token.startsWith("-") && !SELF_CONTAINED_PATTERN.test(token)) {
+      if (isNamed && !isAmongTargets) args.push(token);
+      words.push(token);
+      continue;
+    }
+    if (isNamed || ASSIGNMENT_PATTERN.test(token)) args.push(token);
+    if (SELF_CONTAINED_PATTERN.test(token) || FLAG_OPTIONS.has(token)) continue;
+    // After the program an option changes no name, except among targets, which can follow it.
+    if (isAmongTargets || !isNamed) isCertain = false;
+  }
+  return { words, names: isCertain ? namesIn(words) : [], args };
+}
+
+// "--target=lint,build" names both; "test/Dockerfile" is only a file in a folder.
+function isNamedIn(args: readonly string[], pattern: RegExp): boolean {
+  return args.filter((arg) => !ENVIRONMENT_PATTERN.test(arg)).some((arg) => arg.split(/[=,]/).some((value) => pattern.test(baseName(value))));
+}
+
+// "lint:tests" lints the tests; "lint-and-test" and "build:test" may run them.
+function isTestFree(name: string): boolean {
+  if (!TEST_NAME_PATTERN.test(name)) return CHECKER_NAME_PATTERN.test(name) || BUILD_NAME_PATTERN.test(name);
+  return CHECKER_NAME_PATTERN.test(name) && !JOINED_NAME_PATTERN.test(name);
+}
+
+function runsNoTests(command: string): boolean {
+  const { names, args } = readCommand(command);
+  if (NODE_TEST_PATTERN.test(command) || names.length === 0 || !names.every(isTestFree)) return false;
+  // A linter told "test" checks that folder; a build told "test" may run the tests.
+  return names.every((name) => CHECKER_NAME_PATTERN.test(name)) || !isNamedIn(args, TEST_NAME_PATTERN);
+}
+
+function partRunsTests(command: string): boolean {
+  return NODE_TEST_PATTERN.test(command) || (!runsNoTests(command) && TEST_RUN_PATTERN.test(readCommand(command).words.join(" ")));
+}
+
+function runsTests(command: string): boolean {
+  return commandParts(command).some(partRunsTests);
+}
+
+// One command of a gate. One of an unknown kind, such as "make check", may run tests too.
 function mayRunTests(command: string): boolean {
-  return runsTests(command) || !(NO_TESTS_PATTERN.test(command) || CHANGE_FOLDER_PATTERN.test(command));
+  return partRunsTests(command) || !(runsNoTests(command) || CHANGE_FOLDER_PATTERN.test(command));
+}
+
+// When what a command runs is not known, such as "nx run-many --target=lint", any part of it may name
+// it: a second linter that is missed would let the first one alone prove "lint is clean".
+function mayRunNamed(command: string, pattern: RegExp): boolean {
+  if (NODE_TEST_PATTERN.test(command)) return false;
+  const { names, args } = readCommand(command);
+  const isKnown = names.some((name) => isTestFree(name) || TEST_NAME_PATTERN.test(name));
+  return isKnown ? names.some((name) => pattern.test(name)) || isNamedIn(args, pattern) : pattern.test(command);
 }
 
 function proofOf(criterion: string): string | null {
@@ -238,7 +347,7 @@ function gatesAskedBy(criterion: string, gates: readonly string[]): { gates: str
   const rest = (isWholeSuite ? named.rest.replace(new RegExp(WHOLE_SUITE_PATTERN, "giu"), GATE_MARK) : named.rest).replace(NO_FAILURE_PATTERN, " ");
   if (NEGATED_GATE_PATTERN.test(rest)) return none;
   // A gate named for the whole suite may be the suite itself, unless it is one that runs no test.
-  const isSuiteNamed = named.gates.some((gate) => runsTests(gate) || !NO_TESTS_PATTERN.test(gate));
+  const isSuiteNamed = named.gates.some((gate) => commandParts(gate).some(mayRunTests));
   // Next to another suite's script, the words "the whole suite" are about that suite.
   const testGates = isWholeSuite && !isSuiteNamed && !NAMED_SUITE_PATTERN.test(rest) ? gates.filter(runsTests) : [];
   const asked = [...new Set([...named.gates, ...testGates])];

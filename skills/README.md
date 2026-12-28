@@ -47,8 +47,8 @@ Mỗi lần khởi động, daemon so từng skill trong bộ cài với bản t
 | Chưa có | Cài, nếu là skill mặc định (`install.mjs` cài cả skill tuỳ chọn) |
 | Cũ hơn bản trong app, do app hoặc `install.mjs` cài và chưa ai sửa | Thay bằng bản trong app |
 | Mới hơn bản trong app (do app hoặc `install.mjs` bản mới hơn cài) và chưa ai sửa | Giữ nguyên cả nội dung lẫn file đánh dấu; app không báo là đã cập nhật |
-| Bạn đã sửa | Giữ nguyên; app báo khi có bản mới. Muốn lấy bản mới thì xoá thư mục của skill đó. Sau đó, với skill mặc định thì mở lại Agent Fleet; với [skill tuỳ chọn](#tuỳ-chọn) thì chạy `node scripts/install.mjs` trong thư mục repo này, vì mở lại app không cài lại nó |
-| Không rõ nguồn gốc: không có file đánh dấu đọc được và không khớp phiên bản nào của Agent Fleet | Giữ nguyên; app báo là không biết skill có bị sửa hay không. Muốn lấy bản mới thì xoá thư mục của skill đó. Sau đó, với skill mặc định thì mở lại Agent Fleet; với [skill tuỳ chọn](#tuỳ-chọn) thì chạy `node scripts/install.mjs` trong thư mục repo này, vì mở lại app không cài lại nó |
+| Bạn đã sửa | Giữ nguyên; app báo khi có bản mới. Muốn lấy bản mới thì xoá thư mục của skill đó. Sau đó, với skill mặc định thì bấm **Khởi động lại daemon** trong tab Agents; với [skill tuỳ chọn](#tuỳ-chọn) thì chạy `node scripts/install.mjs` trong thư mục repo này, vì khởi động lại daemon không cài lại nó |
+| Không rõ nguồn gốc: không có file đánh dấu đọc được và không khớp phiên bản nào của Agent Fleet | Giữ nguyên; app báo là không biết skill có bị sửa hay không. Muốn lấy bản mới thì xoá thư mục của skill đó. Sau đó, với skill mặc định thì bấm **Khởi động lại daemon** trong tab Agents; với [skill tuỳ chọn](#tuỳ-chọn) thì chạy `node scripts/install.mjs` trong thư mục repo này, vì khởi động lại daemon không cài lại nó |
 | Là liên kết tới thư mục khác, hoặc là một file | Giữ nguyên, như skill không rõ nguồn gốc |
 | Không phải skill của Agent Fleet | Không đụng tới |
 

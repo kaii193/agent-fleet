@@ -1,4 +1,5 @@
 import type { Task } from "@agent-fleet/shared";
+import { deadDependenciesOf } from "../../blocked-dependency";
 import { FAILURE_KIND_LABELS, maxRetriesOf } from "../../failure-text";
 import { formatClock } from "../../format";
 import { dependencyWaitTextOf, unfinishedDependenciesOf } from "../../task-status-line";
@@ -16,6 +17,8 @@ interface TechnicalDetailsProps {
 function describeDependencies(task: Task, tasks: readonly Task[]): string | null {
   if (task.dependsOn.length === 0) return null;
   const tasksById = new Map(tasks.map((candidate) => [candidate.id, candidate]));
+  const dead = deadDependenciesOf(task, tasksById);
+  if (dead.length > 0) return `waits for ${dead.map((dependency) => dependency.title).join(", ")}, which will never finish`;
   const waitText = dependencyWaitTextOf(task, tasksById, (title) => title);
   if (waitText) return `runs ${waitText.charAt(0).toLowerCase()}${waitText.slice(1)}${task.dependencyWait?.reason ? ` (${task.dependencyWait.reason})` : ""}`;
   if (task.stack && task.stage !== "backlog") return `built on ${task.stack.prUrl}, which merges first`;

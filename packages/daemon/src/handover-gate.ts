@@ -3,6 +3,7 @@ import { classifyCheckFailure, firstMatchingLine, hasNoTests, isFailure, passedW
 import { criteriaOf, criteriaWithoutProof, criterionKey, DEVELOPER_MAY_NOT_RUN, handoverGapOf, splitCriterion } from "@agent-fleet/shared";
 import { parseCommand } from "./command-parts.ts";
 import { ANY_COMMAND } from "./command-rules.ts";
+import { gateCommandsProving } from "./fleet-run-criteria.ts";
 import { testNamesIn } from "./test-selectors.ts";
 
 export { criteriaWithoutProof, criterionKey };
@@ -146,12 +147,17 @@ export const TARGET_BRANCH = "nhánh đích";
 export const PULL_REQUEST_BRANCH = "nhánh của pull request";
 
 // How each criterion will be proven, judged at intake: its planned command must run on the target
-// branch and fail there, before the change. probed is null when the repository turned probing off.
-export function planProofs(criteria: readonly string[], plan: readonly (string | null)[], probed: readonly ProbedCommand[] | null, allowed: readonly string[], place = TARGET_BRANCH): { proofPlan: PlannedProof[]; problems: string[] } {
+// branch and fail there, before the change. Only a criterion that promises no more than that nothing
+// else breaks, proven by the repository's gates, needs no such command: a gate passes there already,
+// which is why it proves no new behaviour. The gates are one list per repository the task may change.
+// probed is null when the repository turned probing off.
+export function planProofs(criteria: readonly string[], plan: readonly (string | null)[], probed: readonly ProbedCommand[] | null, allowed: readonly string[], place = TARGET_BRANCH, gateLists: readonly (readonly string[])[] = []): { proofPlan: PlannedProof[]; problems: string[] } {
   const results = new Map((probed ?? []).map((result) => [result.command, result]));
   const proofPlan = criteria.map((criterion, index): PlannedProof => {
     const command = plan[index] ?? null;
     if (isManualCriterion(criterion)) return { criterion, command, status: "manual", detail: "người giao việc chấp nhận tự kiểm trên PR" };
+    const proving = [...new Set(gateLists.flatMap((gates) => gateCommandsProving(criterion, gates)))];
+    if (proving.length > 0) return { criterion, command: proving.join(" && "), status: "gate", detail: "lệnh kiểm chung của repository: Agent Fleet tự chạy và tự chấm sau khi developer làm xong; workflow không có bước review thì developer chạy" };
     if (!command) return { criterion, command: null, status: "none", detail: "chưa có lệnh nào để Agent Fleet tự kiểm tiêu chí này" };
     if (!isCommandAllowed(command, allowed)) return { criterion, command, status: "cannot-run", detail: DEVELOPER_MAY_NOT_RUN };
     if (!probed) return { criterion, command, status: "fails", detail: "repo tắt chạy thử (probeAcceptance), nên lệnh chưa được chạy" };

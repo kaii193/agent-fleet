@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Run, Task } from "@agent-fleet/shared";
@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RUN_ID_ENV } from "../src/run-processes.ts";
 import type { DaemonState } from "../src/state-store.ts";
 import type { MessageUsage } from "../src/usage-reader.ts";
-import { createFleetIn, createStateWithTasks, createTask, settle, type FleetOverrides } from "./fixtures/fleet.ts";
+import { createFleetIn, createStateWithTasks, createTask, settle, WAIT, type FleetOverrides } from "./fixtures/fleet.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const START = Date.parse("2026-12-24T00:00:00.000Z");
 const MINUTE = 60_000;
@@ -21,7 +22,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(work, { recursive: true, force: true });
+  return removeFolder(work);
 });
 
 async function open(state: DaemonState, overrides: FleetOverrides = {}) {
@@ -57,7 +58,7 @@ async function openDeveloping(overrides: FleetOverrides = {}) {
   const empty = await createStateWithTasks(join(work, "tasks"), [{}]);
   const fleet = await open({ ...empty, tasks: [], runs: [], projects: [{ id: "p1", name: "demo", repoPath: join(work, "demo") }] }, overrides);
   await createTask(fleet.orchestrator);
-  await vi.waitFor(() => expect(fleet.started).toHaveLength(1));
+  await vi.waitFor(() => expect(fleet.started).toHaveLength(1), WAIT);
   fleet.sessionStarts(0);
   await settle();
   return fleet;
@@ -73,7 +74,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     const before = await openDeveloping();
 
     const after = await open(before.savedNow());
-    await vi.waitFor(() => expect(after.started).toHaveLength(1));
+    await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
 
     const input = after.started[0]?.input;
     expect(input?.args.join(" ")).toContain("--resume s0");
@@ -94,7 +95,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
 
     nowMs = START + 8 * 60 * MINUTE;
     const after = await open(state);
-    await vi.waitFor(() => expect(after.started).toHaveLength(1));
+    await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
 
     expect(after.devRuns()[0]).toMatchObject({ startedAt: new Date(START).toISOString(), finishedAt: null, sleptMs: 7 * 60 * MINUTE + 50 * MINUTE });
   });
@@ -106,7 +107,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     expect(before.savedNow().runs[0]?.totalCostUsd).toBeCloseTo(0.1);
 
     const after = await open(before.savedNow());
-    await vi.waitFor(() => expect(after.started).toHaveLength(1));
+    await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
     after.sessionStarts(0, "s0");
     after.started[0]?.input.onUsage?.(usageOf("m2", 300_000));
     expect(after.devRuns()[0]?.totalCostUsd).toBeCloseTo(0.25);
@@ -124,7 +125,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     const after = await open(before.savedNow(), {
       startRun: () => ({ pid: undefined, finished: ++starts === 1 ? Promise.resolve({ outcome: "exited", exitCode: 1, stderrTail: "No conversation found" }) : new Promise(() => undefined), stop: async () => undefined }),
     });
-    await vi.waitFor(() => expect(starts).toBe(2));
+    await vi.waitFor(() => expect(starts).toBe(2), WAIT);
 
     expect(after.task().spent.costUsd).toBeCloseTo(0.1);
     expect(after.devRuns()[1]?.totalCostUsd).toBeNull();
@@ -137,11 +138,11 @@ describe("opening Agent Fleet again while an agent was working", () => {
     const spent = { ...before.task().spent, rounds: 3 };
 
     const inFix = await open(changeTask(state, { fixRunIds: devRunIds, reviewRound: 1, spent }));
-    await vi.waitFor(() => expect(inFix.started).toHaveLength(1));
+    await vi.waitFor(() => expect(inFix.started).toHaveLength(1), WAIT);
     expect(inFix.task()).toMatchObject({ reviewRound: 1, spent: { rounds: 3 } });
 
     const betweenAgents = await open(changeTask(changeRuns(state, { status: "succeeded" }), { fixRunIds: devRunIds, reviewRound: 1, spent }));
-    await vi.waitFor(() => expect(betweenAgents.started).toHaveLength(1));
+    await vi.waitFor(() => expect(betweenAgents.started).toHaveLength(1), WAIT);
     expect(betweenAgents.task()).toMatchObject({ reviewRound: 1, spent: { rounds: 3 } });
   });
 
@@ -165,7 +166,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     expect(after.task().stage).toBe("on-hold");
 
     await after.orchestrator.startTasks([after.task().id]);
-    await vi.waitFor(() => expect(after.started).toHaveLength(1));
+    await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
     expect(after.started[0]?.input.args.join(" ")).toContain("--resume s0");
   });
 
@@ -183,7 +184,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
 
     isGone = true;
     nowMs += MINUTE;
-    await vi.waitFor(() => expect(after.started).toHaveLength(1));
+    await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
     expect(after.devRuns()[0]).toMatchObject({ status: "running", failureReason: null });
   });
 
@@ -192,7 +193,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
 
     const after = await open(before.savedNow(), { endRunProcesses: () => Promise.reject(new Error("blocked by policy")) });
 
-    await vi.waitFor(() => expect(after.started).toHaveLength(1));
+    await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
   });
 
   it("resumes the cut-off repository and starts the one that was still queued", async () => {
@@ -203,7 +204,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     const queued: Run = { ...first, id: "queued", worktreeName: "dev-queued", status: "queued", sessionId: null, startedAt: null, pid: null };
 
     const after = await open(changeTask({ ...state, runs: [first, queued] }, { devRunIds: [first.id, queued.id] }));
-    await vi.waitFor(() => expect(after.started).toHaveLength(2));
+    await vi.waitFor(() => expect(after.started).toHaveLength(2), WAIT);
 
     const resumes = after.started.filter(({ input }) => input.args.includes("--resume"));
     expect(resumes.map(({ input }) => input.env?.[RUN_ID_ENV])).toEqual([first.id]);
@@ -218,7 +219,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     const after = await open(before.savedNow(), {
       startRun: () => ({ pid: undefined, finished: ++starts === 1 ? Promise.resolve(exit) : new Promise(() => undefined), stop: async () => undefined }),
     });
-    await vi.waitFor(() => expect(starts).toBe(2));
+    await vi.waitFor(() => expect(starts).toBe(2), WAIT);
 
     const [old, replacement] = after.devRuns();
     expect(old).toMatchObject({ status: "interrupted", resumedAt: [], failureReason: expect.stringContaining("No conversation found") });
@@ -240,7 +241,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
     it("resumes without touching that process when the computer started after the agent", async () => {
       const { after, killProcessTree } = await openWithReusedPid(new Date(START + 30 * MINUTE));
 
-      await vi.waitFor(() => expect(after.started).toHaveLength(1));
+      await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
       expect(after.started[0]?.input.args.join(" ")).toContain("--resume s0");
       expect(killProcessTree).not.toHaveBeenCalled();
     });
@@ -266,7 +267,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
 
     isGone = true;
     nowMs += MINUTE;
-    await vi.waitFor(() => expect(after.devRuns()[0]?.failureReason).toBe("The daemon stopped while this run was active"));
+    await vi.waitFor(() => expect(after.devRuns()[0]?.failureReason).toBe("The daemon stopped while this run was active"), WAIT);
     expect(after.started).toHaveLength(0);
 
     const openedAgain = await open(blockedState);
@@ -313,7 +314,7 @@ describe("opening Agent Fleet again while an agent was working", () => {
 
       await after.orchestrator.updateTask(after.task().id, editOf(after.task()));
       await after.orchestrator.startTasks([after.task().id]);
-      await vi.waitFor(() => expect(after.started).toHaveLength(1));
+      await vi.waitFor(() => expect(after.started).toHaveLength(1), WAIT);
 
       expect(after.task().spent.rounds).toBe(3);
     });

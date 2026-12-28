@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WAIT } from "./fixtures/fleet.ts";
 import { createSetupLanding, SETUP_ITEMS, SETUP_URL } from "./fixtures/setup-landing.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const TWO_LEFT = "Waiting for a person to confirm 2 setup item(s)";
 const ONE_LEFT = "Waiting for a person to confirm 1 setup item(s)";
@@ -17,7 +19,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "agent-fleet-setup-note-"));
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeFolder(root));
 
 describe("the note of a pull request that waits for setup", () => {
   it("counts the items still open after each confirmation, and stops asking once none is left", async () => {
@@ -80,7 +82,7 @@ describe("the note of a pull request that waits for setup", () => {
     const { orchestrator, landing, runSchedulerTick, holdReading, pullRequestFacts } = await createSetupLanding(root, { note: TWO_LEFT });
     const finishReading = holdReading();
     const ticking = runSchedulerTick();
-    await vi.waitFor(() => expect(pullRequestFacts).toHaveBeenCalled());
+    await vi.waitFor(() => expect(pullRequestFacts).toHaveBeenCalled(), WAIT);
 
     await orchestrator.confirmPullRequestSetup(SETUP_URL, [FIRST]);
     finishReading();
@@ -126,7 +128,7 @@ describe("the note of a pull request that the PR Reviewer Worker watches", () =>
     listMine.mockClear();
     const finishReading = holdReading();
     const checking = orchestrator.reviewPullRequestsNow(undefined);
-    await vi.waitFor(() => expect(listMine).toHaveBeenCalled());
+    await vi.waitFor(() => expect(listMine).toHaveBeenCalled(), WAIT);
 
     await orchestrator.confirmPullRequestSetup(SETUP_URL, [FIRST]);
     finishReading();

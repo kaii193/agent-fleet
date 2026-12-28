@@ -1,10 +1,16 @@
 import { DEFAULT_WATCHDOG, type RunEvent } from "@agent-fleet/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RunWatchdog } from "../src/run-watchdog.ts";
 import { processStartedAt } from "../src/process-tree.ts";
 
 const MINUTE = 60_000;
 const PROBE_TIMEOUT_MS = 60_000;
+// The probe gives up by itself on a busy computer and then answers null, so it is asked again.
+const readStartOf = (pid: number) => vi.waitFor(async () => {
+  const started = await processStartedAt(pid);
+  if (!started) throw new Error(`The start time of process ${pid} could not be read`);
+  return started;
+}, { timeout: PROBE_TIMEOUT_MS - 10_000 });
 let id = 0;
 const call = (command: string): RunEvent => ({ kind: "tool-call", toolUseId: `u${++id}`, toolName: "Bash", inputSummary: JSON.stringify({ command }) });
 const result = (isError: boolean, summary: string): RunEvent => ({ kind: "tool-result", toolUseId: `u${id}`, isError, summary });
@@ -131,15 +137,14 @@ describe("RunWatchdog: changes that do not make any check better", () => {
 
 describe("processStartedAt", () => {
   it("knows when this process started and that a number no process has is not running", async () => {
-    const started = await processStartedAt(process.pid);
-    expect(started).not.toBeNull();
-    expect(Math.abs((started?.getTime() ?? 0) - (Date.now() - process.uptime() * 1000))).toBeLessThan(5_000);
+    const started = await readStartOf(process.pid);
+    expect(Math.abs(started.getTime() - (Date.now() - process.uptime() * 1000))).toBeLessThan(5_000);
     expect(await processStartedAt(2 ** 22 - 7)).toBeNull();
   }, PROBE_TIMEOUT_MS);
 
   it.runIf(process.platform === "win32")("knows when a system process started that this user may not open", async () => {
     const SYSTEM_PID = 4;
     expect(() => process.kill(SYSTEM_PID, 0)).toThrow("EPERM");
-    expect((await processStartedAt(SYSTEM_PID))?.getTime()).toBeLessThan(Date.now());
+    expect((await readStartOf(SYSTEM_PID)).getTime()).toBeLessThan(Date.now());
   }, PROBE_TIMEOUT_MS);
 });

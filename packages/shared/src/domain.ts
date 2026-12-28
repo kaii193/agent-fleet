@@ -509,8 +509,9 @@ export interface PlannedProof {
   // fails: fails on the target branch, as it should before the change; passes: already passes, so it
   // proves nothing; cannot-run: it cannot run here; none: no command; manual: the person accepted
   // checking it by hand ("(kiểm tay)" on the criterion); unwritten: it runs a test or script the
-  // developer will write; broken: the command itself is wrong.
-  status: "fails" | "passes" | "cannot-run" | "none" | "manual" | "unwritten" | "broken";
+  // developer will write; broken: the command itself is wrong; gate: one of the repository's
+  // gates proves it, which Agent Fleet runs and judges itself in the review step.
+  status: "fails" | "passes" | "cannot-run" | "none" | "manual" | "unwritten" | "broken" | "gate";
   detail: string;
 }
 

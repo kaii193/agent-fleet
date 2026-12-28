@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Run, Task } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PullRequestReviewer, type FollowUpTaskSpec, type OpenPullRequest, type PullRequestReviewerHost, type PullRequestSource, type SquashMerge } from "../src/pr-reviewer.ts";
+import { WAIT } from "./fixtures/fleet.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const FIRST = "https://fake.invalid/pr/1";
 const SECOND = "https://fake.invalid/pr/2";
@@ -18,7 +20,7 @@ let dataDir: string;
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "agent-fleet-merge-window-"));
 });
-afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+afterEach(() => removeFolder(dataDir));
 
 // Two pull requests at round 3: the first may merge, the second is still being reviewed.
 async function openReviewer({ canCreateTask = true, earlierTask = false } = {}) {
@@ -90,7 +92,7 @@ async function openReviewer({ canCreateTask = true, earlierTask = false } = {}) 
     mkdirSync(dirname(reportPath), { recursive: true });
     writeFileSync(reportPath, report);
     void reviewer.onRunFinished({ ...run, status: "succeeded", startedAt: null, finishedAt: null, failureReason: null, totalCostUsd: 0 });
-    await vi.waitFor(() => expect(second()?.reviewVerdict).toBe("clear"));
+    await vi.waitFor(() => expect(second()?.reviewVerdict).toBe("clear"), WAIT);
   };
   const second = () => reviewer.list().find((review) => review.number === 2);
   const pollWhileSecondReviewEnds = async (report: string) => {

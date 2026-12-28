@@ -37,7 +37,8 @@ describe("endRunProcesses", () => {
   it.runIf(process.platform === "win32" || process.platform === "linux")(
     "ends an agent and a detached child whose parent is gone, and leaves every other process",
     async () => {
-      const runId = randomUUID();
+      // The scan covers the whole machine, so a fixed id would let two test runs end each other's processes.
+      const runId = `run-${randomUUID()}`;
       const agent = startMarked(STAY_ALIVE, runId);
       const other = startMarked(STAY_ALIVE, `${runId}-hundred`);
       const orphan = await leaveOrphanOf(runId);

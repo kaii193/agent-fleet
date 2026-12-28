@@ -1,5 +1,6 @@
 import type { CriterionResult, CriterionSection, ProofCheck, Task } from "@agent-fleet/shared";
 import { acceptanceProofOf, criteriaOf, criterionKey, criterionSectionsOf, describeClosure, gapReasonsText, handoverGapsShownOf, labelLineOf, quotedLinesOf, rejectionTextOf, splitCriterion, withoutFileNames, writtenSummaryOf } from "@agent-fleet/shared";
+import { blockedActionOf } from "./blocked-dependency";
 import { groupKeyOf, isNeedsYouGroup, pullRequestsOf, type BoardContext, type GroupKey } from "./board-groups";
 import { FAILURE_KIND_LABELS, summarizeFailure } from "./failure-text";
 import { formatClock } from "./format";
@@ -57,6 +58,8 @@ export function personActionOf(task: Task, board: BoardContext): string | null {
   const pullRequestAction = pullRequestActionOf(task, board);
   if (pullRequestAction && isNeedsYouGroup(groupKeyOf(task, board))) return pullRequestAction;
   if (ENDED_STAGES.has(task.stage)) return null;
+  const blockedAction = blockedActionOf(task, board.tasksById);
+  if (blockedAction) return blockedAction;
   const group = groupKeyOf(task, board);
   if (group === "rescue-gave-up") return statusLineOf(task, { group, waitsFor: [] });
   if (task.stage === "failed") return group === "decide" ? stopActionOf(task) : null;

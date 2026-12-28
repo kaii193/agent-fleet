@@ -1862,8 +1862,8 @@ export class TaskCoordinator {
     const devRunIds = this.requireTask(taskId).devRunIds;
     const superseded = devRunIds.filter((runId) => projectIds.includes(this.host.requireRun(runId).projectId));
     if (superseded.length === 0) return;
-    for (const runId of superseded) await this.host.removeRunWorktree(runId);
     this.update(taskId, { devRunIds: devRunIds.filter((runId) => !superseded.includes(runId)) });
+    for (const runId of superseded) await this.host.removeRunWorktree(runId);
   }
 
   private goalFor(task: Task, project: Project): string | null {

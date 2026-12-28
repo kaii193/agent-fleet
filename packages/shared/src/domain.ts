@@ -629,6 +629,7 @@ export interface PullRequestReview {
   unfixableReason?: string | null;
   fixTaskStop?: string | null;
   isFixTaskRunning?: boolean;
+  isFixPushed?: boolean;
   fixError?: string | null;
   pendingFix?: PendingFix | null | undefined;
   baseUpdate?: PullRequestBaseUpdate | null | undefined;

@@ -11,8 +11,8 @@ const SHOTS = resolve(process.argv[2] ?? mkdtempSync(join(tmpdir(), "agent-fleet
 const VIEWPORT = { width: 1280, height: 1400 };
 const PAINT_MS = 400;
 const INSTALLER = "node scripts/install.mjs";
-const RESTART = "restart Agent Fleet";
-const REOPEN = "mở lại Agent Fleet";
+const RESTART = 'press "Khởi động lại daemon" in the Agents tab';
+const PRESS_BUTTON = "bấm **Khởi động lại daemon** trong tab Agents";
 const OPTIONAL_LABEL = "skill tuỳ chọn";
 const DEFAULT_LABEL = "skill mặc định";
 
@@ -71,10 +71,10 @@ function defaultMessage({ names, isOriginUnknown }: KeptGroup, skillsDir: string
   const list = names.join(", ");
   if (names.length === 1) {
     const reason = isOriginUnknown ? `Agent Fleet cannot tell whether ${list} was changed, so it kept the existing copy.` : `You changed ${list}, so Agent Fleet kept your version.`;
-    return `${reason} A new version is available: delete ${skillsDir}\\${list} and restart Agent Fleet to take it.`;
+    return `${reason} A new version is available: delete ${skillsDir}\\${list} and ${RESTART} to take it.`;
   }
   const reason = isOriginUnknown ? `Agent Fleet cannot tell whether ${list} were changed, so it kept the existing copies.` : `You changed ${list}, so Agent Fleet kept your versions.`;
-  return `${reason} New versions are available: to take one, delete the folder with its name in ${skillsDir} and restart Agent Fleet.`;
+  return `${reason} New versions are available: to take one, delete the folder with its name in ${skillsDir} and ${RESTART}.`;
 }
 
 function checkMessage(scene: string, group: KeptGroup, messages: string[], skillsDir: string): void {
@@ -82,12 +82,12 @@ function checkMessage(scene: string, group: KeptGroup, messages: string[], skill
   const message = messages.find((text) => text.includes(`${group.isOriginUnknown ? "whether" : "You changed"} ${group.names.join(", ")}`)) ?? "";
   console.log(`   [${label}] ${message || "no message of its own"}`);
   if (group.isDefault) {
-    check(`${label}: the message is word for word today's, and says to restart`, message === defaultMessage(group, skillsDir));
+    check(`${label}: the message is word for word the expected one, and names the restart button`, message === defaultMessage(group, skillsDir));
     return;
   }
   const deleteAt = message.indexOf("delete ");
   const saysDeleteThenInstall = deleteAt >= 0 && message.indexOf(INSTALLER) > deleteAt && message.includes(skillsDir);
-  check(`${label}: the message says to delete the folder, then run ${INSTALLER}, and not to restart`, saysDeleteThenInstall && !message.includes(RESTART));
+  check(`${label}: the message says to delete the folder, then run ${INSTALLER}, and not to press the restart button`, saysDeleteThenInstall && !message.includes(RESTART));
 }
 
 async function checkNotice(scene: string, groupSize: number): Promise<void> {
@@ -140,8 +140,8 @@ function checkReadmeRow(file: string, firstCell: string): void {
   const defaultAdvice = row.slice(defaultAt, optionalAt);
   const optionalAdvice = row.slice(optionalAt);
   const hasBoth = defaultAt >= 0 && optionalAt > defaultAt;
-  check(`${file}, row "${firstCell}": default skills are told to reopen the app`, hasBoth && defaultAdvice.includes(REOPEN) && !defaultAdvice.includes(INSTALLER));
-  check(`${file}, row "${firstCell}": optional skills are told to run ${INSTALLER}`, hasBoth && optionalAdvice.includes(INSTALLER) && !optionalAdvice.includes(REOPEN));
+  check(`${file}, row "${firstCell}": default skills are told to press the restart button`, hasBoth && defaultAdvice.includes(PRESS_BUTTON) && !defaultAdvice.includes(INSTALLER));
+  check(`${file}, row "${firstCell}": optional skills are told to run ${INSTALLER}`, hasBoth && optionalAdvice.includes(INSTALLER) && !optionalAdvice.includes(PRESS_BUTTON));
 }
 
 await buildAppWhenOutdated();

@@ -90,6 +90,7 @@ function createHarness(initialState: DaemonState = { workspaces: [], projects: [
     runLog: { append: () => undefined, close: async () => undefined, read: async () => [] },
     git,
     startRun,
+    endRunProcesses: async () => ({ isConfirmed: true, ended: [], remaining: [] }),
     computeWorktreeDiff: async (worktreePath, baseCommit) => `diff of ${worktreePath} against ${baseCommit}`,
     deleteWorktree: async (location, isUnmergedBranchConfirmed) => {
       deletionRequests.push({ worktreePath: location.worktreePath, isUnmergedBranchConfirmed });

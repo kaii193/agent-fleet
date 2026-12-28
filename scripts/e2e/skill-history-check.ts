@@ -1,12 +1,13 @@
 // Every version of an af- skill that install.mjs could have copied without a marker must be in
 // EARLIER_RELEASE_HASHES, and the table may hold nothing else. The versions this branch released must
-// be there in the order of their release. Reads the history of every branch, changes nothing.
+// be there in the order of their release. The place kept for a removed version is skipped. Reads the
+// history of every branch, changes nothing.
 // Run: node scripts/e2e/skill-history-check.ts
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { EARLIER_RELEASE_HASHES, hashSkill } from "../../packages/daemon/src/skill-installer.ts";
+import { EARLIER_RELEASE_HASHES, hashSkill, REMOVED_RELEASE } from "../../packages/daemon/src/skill-installer.ts";
 import { deleteTemporaryFolder } from "../lib/temporary-folder.mjs";
 
 type InstallerKind = "copied without a marker" | "before install.mjs existed" | "marked by its own installer";
@@ -115,7 +116,9 @@ try {
 }
 
 const missing = versions.filter((version) => version.isRequired && !version.isInTable);
-const tableEntries = Object.entries(EARLIER_RELEASE_HASHES).flatMap(([name, hashes]) => hashes.map((hash) => ({ name, hash })));
+const tableEntries = Object.entries(EARLIER_RELEASE_HASHES).flatMap(([name, hashes]) =>
+  hashes.filter((hash) => hash !== REMOVED_RELEASE).map((hash) => ({ name, hash })),
+);
 const unmatched = tableEntries.filter(({ name, hash }) => !versions.some((version) => version.name === name && version.hash === hash));
 const skillNames = [...new Set(versions.map((version) => version.name))];
 const releases = skillNames.map((name) => ({ name, hashes: listReleasedHashes(name, versions) }));

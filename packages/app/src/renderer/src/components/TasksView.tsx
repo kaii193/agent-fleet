@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
 import { cardTitleOf, type Project, type Task, type TaskPriority, type TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
 import { BOARD_COLUMNS, groupKeyOf, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
@@ -10,12 +10,14 @@ import { pullRequestActionOf } from "../task-detail-model";
 import { dependencyNamesOf, dependencyWaitTextOf, statusLineOf } from "../task-status-line";
 import { useCardSummaries, type SummarizeCard } from "../use-card-summaries";
 import { AgentChip } from "./ActiveAgents";
+import { ColumnInfo } from "./ColumnInfo";
 import { NeedsYouSentences } from "./NeedsYouSentences";
 
 interface TasksViewProps {
   activeAgentsByTask: ReadonlyMap<string, ActiveAgent[]>;
   tasks: readonly Task[];
   board: BoardContext;
+  isConnected: boolean;
   projects: readonly Project[];
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
@@ -24,6 +26,11 @@ interface TasksViewProps {
   onConfirmSetup: (targets: readonly SetupTarget[]) => void;
   onTaskContextMenu: (task: Task, event: MouseEvent) => void;
   onSummarizeCard: SummarizeCard;
+}
+
+interface OpenInfo {
+  column: ColumnKey;
+  isPinned: boolean;
 }
 
 type DropTarget = { move: "start" | "hold"; group: GroupKey } | { move: "confirm-setup"; column: ColumnKey };
@@ -200,10 +207,12 @@ function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<Gr
   return byGroup;
 }
 
-export function TasksView({ activeAgentsByTask, tasks, board, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu, onSummarizeCard }: TasksViewProps) {
-  useCardSummaries(tasks, board, onSummarizeCard);
+export function TasksView({ activeAgentsByTask, tasks, board, isConnected, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu, onSummarizeCard }: TasksViewProps) {
+  useCardSummaries(tasks, board, isConnected, onSummarizeCard);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<GroupKey>>(new Set());
+  const [openInfo, setOpenInfo] = useState<OpenInfo | null>(null);
+  const closeInfo = useCallback(() => setOpenInfo(null), []);
   const revealTimer = useRef<number | undefined>(undefined);
   const receivingGroup = useRef<HTMLElement | null>(null);
   const dropTargetOf = (taskId: string | null): DropTarget | undefined => {
@@ -252,6 +261,15 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
       if (!next.delete(group)) next.add(group);
       return next;
     });
+
+  const hoverInfo = (column: ColumnKey, isInside: boolean) =>
+    setOpenInfo((current) => {
+      if (current?.isPinned) return current;
+      if (isInside) return { column, isPinned: false };
+      return current?.column === column ? null : current;
+    });
+
+  const toggleInfo = (column: ColumnKey) => setOpenInfo((current) => (current?.column === column && current.isPinned ? null : { column, isPinned: true }));
 
   if (tasks.length === 0) {
     return <p className="muted empty">No tasks yet. Use “+ New task”, or ask Claude to hand work to Agent Fleet.</p>;
@@ -336,6 +354,13 @@ export function TasksView({ activeAgentsByTask, tasks, board, projects, selected
       >
         <header className="task-column-head">
           <h2>{column.title}</h2>
+          <ColumnInfo
+            column={column}
+            isOpen={openInfo?.column === column.key}
+            onHover={(isInside) => hoverInfo(column.key, isInside)}
+            onToggle={() => toggleInfo(column.key)}
+            onClose={closeInfo}
+          />
           <span className="count">{count}</span>
         </header>
         <div className="task-column-body">

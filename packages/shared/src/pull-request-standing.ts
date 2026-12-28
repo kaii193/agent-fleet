@@ -95,6 +95,13 @@ function whyWorkerDoesNotAct(worker: WorkerInfo | null, projectId: string): stri
   return null;
 }
 
+// What the worker will still do by itself about a fix that stopped. The saved value outlives a
+// change of the worker's settings, so it only counts while the worker acts on this pull request.
+export function comingFixOf(review: PullRequestReview | null, worker: WorkerInfo | null): PendingFix | null {
+  if (!review?.pendingFix || review.decision === "skipped") return null;
+  return whyWorkerDoesNotAct(worker, review.projectId) === null ? review.pendingFix : null;
+}
+
 function problemsOf(state: KnownState | null): string[] {
   if (!state) return [];
   return [
@@ -158,7 +165,7 @@ function stopOfNewestFixTask({ fixTasks, rescuerActs }: PullRequestStandingInput
 
 function whyNoAgentFixesIt(input: PullRequestStandingInput): string | null {
   const { review, worker, projectId, fixTasks, rescuerActs } = input;
-  if (review?.pendingFix || fixTasks.some((task) => isTaskMoving(task, rescuerActs))) return null;
+  if (comingFixOf(review, worker) || fixTasks.some((task) => isTaskMoving(task, rescuerActs))) return null;
   if (!conflictsOrFailsCi(knownStateOf(input)) && !isBlockedByReview(review)) return null;
   if (review?.decision === "needs-human" && hasFixableProblem(review)) return review.reasons[0] ?? null;
   if (review?.fixError) return fixNotCreatedText(review.fixError);

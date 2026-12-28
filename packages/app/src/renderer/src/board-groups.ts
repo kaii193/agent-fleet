@@ -1,4 +1,5 @@
 import type { Task, TaskPriority } from "@agent-fleet/shared";
+import { comingFixOf } from "@agent-fleet/shared";
 import { deadDependenciesOf } from "./blocked-dependency";
 import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "./board-pull-requests";
 import { isArchived } from "./task-archive";
@@ -141,7 +142,7 @@ function isFixBeingPrepared(task: Task, { pullRequests }: BoardContext): boolean
   const review = pullRequests?.reviewsByUrl.get(task.fixesPullRequest?.url ?? "");
   const fixTaskIds = review?.fixTaskIds ?? [];
   if (!fixTaskIds.includes(task.id)) return false;
-  if (task.stage === "failed") return review?.pendingFix === "rewrite" && fixTaskIds.at(-1) === task.id && task.stopKind === "not-ready";
+  if (task.stage === "failed") return comingFixOf(review ?? null, pullRequests?.worker ?? null) === "rewrite" && fixTaskIds.at(-1) === task.id && task.stopKind === "not-ready";
   return task.stage === "checking" || (!task.isChecked && (task.stage === "backlog" || (task.stage === "on-hold" && task.checkRunId !== null)));
 }
 

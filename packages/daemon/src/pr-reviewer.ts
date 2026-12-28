@@ -478,10 +478,15 @@ export function statusCommentOf(review: PullRequestReview, isMergeEnabled: boole
   return lines.join("\n").trim();
 }
 
+function skipReasonOf({ isDraft, labels }: Pick<Facts, "isDraft" | "labels">): string | null {
+  if (isDraft) return "Draft pull request";
+  const skipLabel = labels.find((label) => SKIP_LABELS.has(label.toLowerCase()));
+  return skipLabel ? `Labelled ${skipLabel}` : null;
+}
+
 export function decide(facts: Facts): { decision: PullRequestDecision; reasons: string[] } {
-  if (facts.isDraft) return { decision: "skipped", reasons: ["Draft pull request"] };
-  const skipLabel = facts.labels.find((label) => SKIP_LABELS.has(label.toLowerCase()));
-  if (skipLabel) return { decision: "skipped", reasons: [`Labelled ${skipLabel}`] };
+  const skipReason = skipReasonOf(facts);
+  if (skipReason) return { decision: "skipped", reasons: [skipReason] };
   if (facts.mergeable === "CONFLICTING") {
     const whyNoFix = whyNoFixIsComing(facts);
     if (whyNoFix) return { decision: "needs-human", reasons: [whyNoFix, `Conflicts with ${facts.baseRef}`] };
@@ -822,7 +827,8 @@ export class PullRequestReviewer {
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
     const lastFixTaskId = (facts.fixTaskIds ?? []).at(-1);
     const fixTask = lastFixTaskId ? this.host.fixTaskStandingOf(facts.projectId, lastFixTaskId) : null;
-    const wanted = this.host.isMergeEnabled() ? pendingFixOf(facts, fixTask) : null;
+    const mayFix = this.host.isEnabled() && this.host.isMergeEnabled() && skipReasonOf(facts) === null;
+    const wanted = mayFix ? pendingFixOf(facts, fixTask) : null;
     const pendingFix = wanted === "update-base" && !this.host.updateBase ? null : wanted;
     const isFixPushed = hasPushedFix(this.host.fixTasksOf(facts.url).find((task) => task.id === lastFixTaskId));
     const known = { ...facts, fixTaskStop: fixTask?.stop ?? null, isFixTaskRunning: fixTask?.isRunning ?? false, pendingFix, isFixPushed };
@@ -947,7 +953,7 @@ export class PullRequestReviewer {
       await this.host.closeRefusedFixTask?.(taskId, review.unfixableReason);
       return;
     }
-    const problem = fixableProblemOf(review);
+    const problem = problemOf(review);
     const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
     const refused = this.host.fixTasksOf(review.url).find((task) => task.id === taskId);
     if (!repository || !refused || review.decision === "waiting") return;

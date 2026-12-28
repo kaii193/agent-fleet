@@ -90,7 +90,6 @@ export const EARLIER_RELEASE_HASHES: Readonly<Record<string, readonly string[]>>
   ],
   "af-start-coding": [
     "a30483e11725d8ff41c6e8eae6786a4bb513f0d5de8dee20e0266c79449b6e68",
-    "470430eaeda7d89a494b3e6ef9bab2fa28543ec8a74581ae4d1e3b72cfae0f3d",
     "4f9a0d5433db334d03f4552bbd7c59e072fc91059d00cac01a058cd975355316",
   ],
   "af-write-requirement": ["7684b86085596442e3ed727451a9ca94d7c55a0c2c7567705b42cae670945ff5"],

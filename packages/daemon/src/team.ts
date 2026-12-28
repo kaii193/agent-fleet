@@ -45,7 +45,8 @@ const DEEP_REVIEW_STEP: WorkflowStep = { role: "review", agentId: "deep-reviewer
 // name: a name that does not slugify to its id would lose the match there.
 export function createDefaultTeam(): { agents: AgentProfile[]; workflows: Workflow[] } {
   return {
-    agents: DEFAULT_AGENTS.map((agent) => ({ model: null, instructions: "", projectIds: [], commandAllowlist: [], ...agent, skills: [...agent.skills] })),
+    // Keys in the order of the state file's schema: another order would change the file at the next start.
+    agents: DEFAULT_AGENTS.map(({ id, name, role, skills, commandAllowlist = [] }) => ({ id, name, role, model: null, skills: [...skills], instructions: "", projectIds: [], commandAllowlist: [...commandAllowlist] })),
     workflows: [
       { id: "quick", name: "Quick", steps: [{ ...DEV_STEP }, { ...REVIEW_STEP }] },
       { id: "standard", name: "Standard", steps: [{ ...PLAN_STEP }, { ...DEV_STEP }, { ...REVIEW_STEP }] },

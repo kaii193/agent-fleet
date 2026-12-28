@@ -6,9 +6,15 @@ export type ColumnKey = "needs-you" | "waiting" | "working" | "finished";
 export type GroupKey = "decide" | "rescue-gave-up" | "setup" | "pull-request" | "queued" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
 export type GroupOrder = "priority" | "recent";
 
+export interface ColumnExplanation {
+  meaning: string;
+  action: string;
+}
+
 export interface BoardGroup {
   key: GroupKey;
   title: string;
+  info: string;
   order: GroupOrder;
   startsCollapsed?: boolean;
 }
@@ -17,6 +23,7 @@ export interface BoardColumn {
   key: ColumnKey;
   title: string;
   emptyText: string;
+  info: ColumnExplanation;
   groups: readonly BoardGroup[];
 }
 
@@ -32,44 +39,60 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
     key: "needs-you",
     title: "Needs you",
     emptyText: "Nothing needs you",
+    info: {
+      meaning: "Những task đang dừng lại để chờ bạn.",
+      action: "Cần bạn quyết hoặc làm: mở từng task để xem việc cần bạn.",
+    },
     groups: [
-      { key: "decide", title: "Decide or approve", order: "recent" },
-      { key: "rescue-gave-up", title: "Rescue gave up", order: "recent" },
-      { key: "setup", title: "Waiting for setup", order: "recent" },
-      { key: "pull-request", title: "Pull request needs you", order: "recent" },
+      { key: "decide", title: "Decide or approve", info: "Task chờ bạn trả lời câu hỏi, duyệt, hoặc quyết định làm gì tiếp sau khi bị dừng.", order: "recent" },
+      { key: "rescue-gave-up", title: "Rescue gave up", info: "Task bị dừng, Agent Fleet đã xem lại nhưng không tự cứu được.", order: "recent" },
+      { key: "setup", title: "Waiting for setup", info: "Agent đã làm xong phần của mình, còn chờ bạn chuẩn bị thứ chỉ người làm được rồi xác nhận.", order: "recent" },
+      { key: "pull-request", title: "Pull request needs you", info: "Kết quả chưa thể tự đưa vào sản phẩm, cần bạn xem, sửa hoặc tự đưa vào.", order: "recent" },
     ],
   },
   {
     key: "waiting",
     title: "Waiting",
     emptyText: "Nothing is waiting",
+    info: {
+      meaning: "Những task chưa bắt đầu chạy.",
+      action: "Bạn không cần làm gì, chưa có task nào ở đây cần bạn quyết.",
+    },
     groups: [
-      { key: "queued", title: "Queued", order: "priority" },
-      { key: "on-hold", title: "On hold", order: "priority" },
+      { key: "queued", title: "Queued", info: "Task đang được xem trước hoặc xếp hàng, tới lượt thì tự chạy.", order: "priority" },
+      { key: "on-hold", title: "On hold", info: "Task đang được giữ lại, khi nào muốn làm thì bạn bấm Start.", order: "priority" },
     ],
   },
   {
     key: "working",
     title: "Agents working",
     emptyText: "No agent has a task",
+    info: {
+      meaning: "Những task Agent Fleet đang làm hoặc sẽ tự làm tiếp.",
+      action: "Bạn không cần làm gì, các agent đang tự lo.",
+    },
     groups: [
-      { key: "planning", title: "Planning", order: "recent" },
-      { key: "developing", title: "Developing", order: "recent" },
-      { key: "checking", title: "Checking", order: "recent" },
-      { key: "reviewing", title: "Reviewing", order: "recent" },
-      { key: "retrying", title: "Retrying or waiting for rescue", order: "recent" },
+      { key: "planning", title: "Planning", info: "Agent đang đọc yêu cầu và lập kế hoạch.", order: "recent" },
+      { key: "developing", title: "Developing", info: "Agent đang thực hiện phần việc chính.", order: "recent" },
+      { key: "checking", title: "Checking", info: "Agent Fleet đang tự chạy các bước kiểm tra trên phần vừa làm.", order: "recent" },
+      { key: "reviewing", title: "Reviewing", info: "Kết quả đang được soát lại hoặc đang được gửi đi.", order: "recent" },
+      { key: "retrying", title: "Retrying or waiting for rescue", info: "Task gặp lỗi, Agent Fleet sẽ tự chạy lại hoặc tự tìm cách cứu.", order: "recent" },
     ],
   },
   {
     key: "finished",
     title: "Finished",
     emptyText: "Nothing finished yet",
+    info: {
+      meaning: "Những task đã làm xong hoặc đã đóng lại.",
+      action: "Bạn không cần làm gì, khi nào cần bạn thì task tự chuyển sang cột Needs you.",
+    },
     groups: [
-      { key: "waiting-merge", title: "Waiting for merge", order: "recent" },
-      { key: "done", title: "Done", order: "recent" },
-      { key: "rejected", title: "Rejected", order: "recent", startsCollapsed: true },
-      { key: "not-needed", title: "No longer needed", order: "recent", startsCollapsed: true },
-      { key: "archived", title: "Archived", order: "recent", startsCollapsed: true },
+      { key: "waiting-merge", title: "Waiting for merge", info: "Phần việc đã xong, đang chờ được tự động đưa vào sản phẩm.", order: "recent" },
+      { key: "done", title: "Done", info: "Task đã xong, không còn gì phải chờ.", order: "recent" },
+      { key: "rejected", title: "Rejected", info: "Task đã bị bạn từ chối nên không làm nữa.", order: "recent", startsCollapsed: true },
+      { key: "not-needed", title: "No longer needed", info: "Task được đóng vì không còn cần làm, hoặc đã xong ở nơi khác.", order: "recent", startsCollapsed: true },
+      { key: "archived", title: "Archived", info: "Task đã xong được cất đi cho gọn: do bạn cất, do cả nhóm việc đã xong, hoặc sau 7 ngày.", order: "recent", startsCollapsed: true },
     ],
   },
 ];

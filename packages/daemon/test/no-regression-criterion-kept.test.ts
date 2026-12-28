@@ -70,8 +70,6 @@ describe("the outcomes Agent Fleet judges from its gates", () => {
     "All tests pass",
     "existing tests still pass (must not break)",
     "`pnpm test` still passes",
-    "typecheck, lint and tests still pass",
-    "The repository's checks still pass",
     "No regressions",
     "Existing behaviour is unchanged",
     "Everything else still works as before",
@@ -79,11 +77,22 @@ describe("the outcomes Agent Fleet judges from its gates", () => {
     "Không làm hỏng chức năng khác",
     "Các chức năng khác vẫn chạy như cũ",
     "Toàn bộ bộ test vẫn pass",
-    "Mọi lệnh kiểm chung của repository vẫn pass",
     "Không có gì khác bị hỏng và toàn bộ bộ test vẫn pass",
   ])("%s", (outcome) => {
     const criterion = `${outcome} — Proof: \`pnpm test\``;
     expect(gateCommandsProving(criterion, GATES)).toEqual(["pnpm test"]);
     expect(gatesAskedAlongside(criterion, GATES)).toEqual([]);
+  });
+});
+
+describe("the outcomes that name checks the test gate does not run", () => {
+  it.each([
+    "typecheck, lint and tests still pass",
+    "The repository's checks still pass",
+    "Mọi lệnh kiểm chung của repository vẫn pass",
+  ])("%s", (outcome) => {
+    const criterion = `${outcome} — Proof: \`pnpm test\``;
+    expect(gateCommandsProving(criterion, GATES)).toEqual([]);
+    expect(gatesAskedAlongside(criterion, GATES)).toEqual(["pnpm test"]);
   });
 });

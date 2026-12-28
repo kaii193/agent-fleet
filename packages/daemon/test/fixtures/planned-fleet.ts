@@ -2,10 +2,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acceptanceProofOf, criterionProofsOf, type RunEvent } from "@agent-fleet/shared";
 import { expect, vi } from "vitest";
-import { createTask } from "./fleet.ts";
+import { createTask, WAIT } from "./fleet.ts";
 import { createStateWithRepository, openFleet, tasksRootOf } from "./reopenable-fleet.ts";
 
-export const WAIT = { timeout: 20_000, interval: 20 };
+export { WAIT };
 export const TEST_TIMEOUT_MS = 60_000;
 export const SUITE_FAILURE = "FAIL cart.test.ts > adds VAT: expected 110 but got 100";
 export const PRICE = "The cart shows the price with VAT";
@@ -27,17 +27,28 @@ interface PlannedTaskOptions {
   hasReview?: boolean;
   suiteOutcome?: string;
   suiteProof?: string;
+  extraGates?: string[];
+  // Adds a second repository, "other", with these gates, which the plan also changes, after the first.
+  otherGates?: string[] | null;
 }
 
 // A task whose planner has just written a plan with two criteria: the price, which the developer
 // proves with a script, and the suite's, whose outcome and proof the caller chooses.
-export async function openPlannedTask(work: string, gate: string, { hasReview = true, suiteOutcome = SUITE, suiteProof = `Script chạy \`${gate}\` và pass` }: PlannedTaskOptions = {}) {
+export async function openPlannedTask(work: string, gate: string, { hasReview = true, suiteOutcome = SUITE, suiteProof = `Script chạy \`${gate}\` và pass`, extraGates = [], otherGates = null }: PlannedTaskOptions = {}) {
   const suiteCriterion = `${suiteOutcome} — Bằng chứng: ${suiteProof}`;
-  const base = await createStateWithRepository(work, [gate]);
+  const base = await createStateWithRepository(work, [...extraGates, gate]);
   const [dev] = base.agents;
   if (!dev) throw new Error("The state has no developer");
   const steps = [{ role: "plan" as const, agentId: "planner", waitForApproval: false }, ...(base.workflows[0]?.steps ?? []).filter((step) => hasReview || step.role !== "review")];
   const state = { ...base, agents: [...base.agents, { ...dev, id: "planner", name: "Planner", role: "plan" as const }], workflows: base.workflows.map((workflow) => ({ ...workflow, steps })) };
+  if (otherGates) {
+    const [project] = base.projects;
+    const [settings] = base.repositorySettings;
+    if (!project || !settings) throw new Error("The state has no repository");
+    state.projects = [project, { ...project, id: "p2", name: "other" }];
+    state.repositorySettings = [settings, { ...settings, projectId: "p2", gates: otherGates }];
+    state.workspaces = [{ id: "w1", name: "Both", rootPath: work, repos: [project.id, "p2"].map((projectId) => ({ projectId, role: "app", hint: "" })), sharedSkills: [], contextPath: null, claudeMdExcludes: [] }];
+  }
   const events = new Map<string, RunEvent[]>();
   const instructions = new Map<string, string>();
   const fleet = await openFleet(work, state, {
@@ -64,7 +75,7 @@ export async function openPlannedTask(work: string, gate: string, { hasReview = 
   const planner = await agent(0);
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "plan.md"), `# Plan\n\n## Tiêu chí\n\n- ${PRICE_CRITERION}\n- ${suiteCriterion}\n\n## Decisions\n\n- None\n\n## Cần người làm\n\n- None\n`);
-  writeFileSync(join(directory, "order.json"), JSON.stringify({ order: [["demo"]] }));
+  writeFileSync(join(directory, "order.json"), JSON.stringify({ order: otherGates ? [["demo"], ["other"]] : [["demo"]] }));
   planner.succeed();
   return {
     ...fleet,

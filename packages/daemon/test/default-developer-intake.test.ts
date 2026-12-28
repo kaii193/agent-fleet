@@ -5,7 +5,7 @@ import { DEFAULT_ANTI_STUCK, type RepositorySettings, type WorkerSettings } from
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FixTaskContext } from "../src/fix-task-writer.ts";
 import type { OpenPullRequest, PullRequestSource } from "../src/pr-reviewer.ts";
-import { createFleetIn, createStateWithTasks, type FleetOverrides } from "./fixtures/fleet.ts";
+import { createFleetIn, createStateWithTasks, WAIT, type FleetOverrides } from "./fixtures/fleet.ts";
 
 const DEVELOPER_COMMANDS = ["pnpm test", "node"];
 const LANDS_LOCALLY = "lands locally";
@@ -71,7 +71,7 @@ describe("a Developer bound to no repository", () => {
 
     await orchestrator.saveWorkerSettings(PR_WORKER);
     await orchestrator.reviewPullRequestsNow(undefined);
-    await vi.waitFor(() => expect(orchestrator.listTasks().map((task) => task.fixesPullRequest?.url)).toEqual([PULL_REQUEST.url]));
+    await vi.waitFor(() => expect(orchestrator.listTasks().map((task) => task.fixesPullRequest?.url)).toEqual([PULL_REQUEST.url]), WAIT);
 
     expect(asked.map((context) => context.developerCommands)).toEqual([DEVELOPER_COMMANDS]);
     expect(asked[0]?.previous).toBeUndefined();

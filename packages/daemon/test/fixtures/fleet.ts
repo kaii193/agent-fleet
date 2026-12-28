@@ -7,6 +7,9 @@ import type { DaemonState } from "../../src/state-store.ts";
 const REPO_PATH = "C:/repos/demo";
 const SUCCESS: Extract<RunEvent, { kind: "result" }> = { kind: "result", subtype: "success", isError: false, sessionId: "s", numTurns: 1, totalCostUsd: 0, resultText: "done" };
 
+// For vi.waitFor: its own limit of 1 second is too short when the whole suite keeps the computer busy.
+export const WAIT = { timeout: 20_000, interval: 20 };
+
 export interface StartedRun {
   input: StartClaudeRunInput;
   reportSuccess(): void;

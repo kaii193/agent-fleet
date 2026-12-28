@@ -13,7 +13,7 @@ import { criterionKey, filesNamedIn, findHandoverGaps, findProofPlanGaps, isManu
 import { triedFrom } from "./tried.ts";
 import { classifyCheckFailure, hasNoTests, isFailure, type CheckResult } from "./check-compare.ts";
 import { isCommandAllowed } from "./handover-gate.ts";
-import { asksForWholeSuite, gateCommandsProving, gatesAskedAlongside, hasTestGate, isGateCommand, refusesOnlyGates } from "./fleet-run-criteria.ts";
+import { asksForWholeSuite, gateCommandsProving, gatesAskedAlongside, hasTestGate, isGateCommand, leavesNamedCheckUncovered, refusesOnlyGates } from "./fleet-run-criteria.ts";
 import { insertProofBlocks, withoutProofBlocks } from "./proof-blocks.ts";
 import { suspectChangesOf } from "./suspect-changes.ts";
 import { COMMAND_CANNOT_RUN_TEXT, probeFailureTextOf, servicesNotReadyText } from "./intake-stop.ts";
@@ -1735,7 +1735,7 @@ export class TaskCoordinator {
       "A repository rule you rely on must be quoted with its file and line; a rule you cannot quote does not exist, so never cite one from memory or from an earlier task. Whether the developer's test files stay in the repository is decided only by the task or such a quoted rule; when neither says, a test file being there or not is never a finding, never out of scope and never a reason to block.",
       "End the plan with these three sections:",
       "- `## Tiêu chí`: the acceptance criteria, in plain Vietnamese for the task's owner, one `- ` line each: what a user or caller sees or gets, for the exact case (who, signed in or not, which screen, which request). Cover every 'Done when' line of the task and at least one 'must not break' line, and keep every number the task gives. Never make a criterion or its proof stricter than the task: for 'no export named add', the proof lists the exports; it is never a text search of the whole repository. Everything is shown in the developer's worktree, before anything lands. The proof of one criterion is the smallest real check of its own case: only the questions or requests that case is about (three to five), run once. A whole eval suite, or any command that takes more than about 3 minutes, never proves a single criterion; it proves the 'must not break' line, run once at the end. Never write a command, a test name, a hash or a count as a criterion. End each line with ` — Bằng chứng: ` and how it will be shown: `Ảnh chụp` of the screen in that state for anything a user sees (name the page and the state); `curl` with the request and the response for an API (name the method, the path and the case); `Script` with its output for behaviour with no screen or API, such as a job, a prompt or a model's answer (say what the script runs and what its output must show).",
-      homeGates.length > 0 ? `Agent Fleet runs the repository's gates itself after the developer: ${homeGates.map((command) => `\`${command}\``).join(", ")}. By that run alone it judges only a criterion that promises nothing but that everything else still works or that the gates still pass. Such a line says only that ("Không có gì khác bị hỏng", "Toàn bộ bộ test vẫn pass"), and its proof names exactly the gate in backticks, and no other command. A criterion that promises behaviour needs a proof of its own that shows that behaviour, never just a gate: a gate already passes before the change.` : "",
+      homeGates.length > 0 ? `Agent Fleet runs the repository's gates itself after the developer: ${homeGates.map((command) => `\`${command}\``).join(", ")}. By that run alone it judges only a criterion that promises nothing but that everything else still works or that the gates still pass. Such a line says only that ("Không có gì khác bị hỏng", "Toàn bộ bộ test vẫn pass"), and its proof names, in backticks, every gate that runs a check the line names (a line about lint, typecheck and tests names all three gates, a line about every check names every gate, a line that names no check names at least the gate that runs the tests), and no other command. A criterion that promises behaviour needs a proof of its own that shows that behaviour, never just a gate: a gate already passes before the change.` : "",
       "- `## Decisions`: every choice that changes what gets built or how it is proven, such as a change that never reaches the real path or criteria that contradict each other. Pick the option that keeps every acceptance criterion and number. One `- ` line each: the decision, then ` — ` and the reason. Write `- None` when there is none. Agent Fleet records them on the task and in the pull request for the owner to check.",
       "- `## Cần người làm`: only what no agent can do on this machine: a key or credential that is not in the repository's .env, a server or production change, a change under deploy/ or .github/. One `- ` line each saying exactly what the person must do, or `- None`. It never stops the task: the agents do everything else, and the pull request lists these for the person merging.",
       PERSON_TODO_LABELS_INSTRUCTION,
@@ -1920,10 +1920,12 @@ export class TaskCoordinator {
   }
 
   // The one place that decides which criteria Agent Fleet judges by its own run of the gates. A
-  // criterion that reads the same as one somebody else proves stays with them.
+  // criterion that reads the same as one somebody else proves stays with them, and so does one that
+  // names a check of any repository of the task that its proof does not run.
   private fleetRunCriteriaOf(task: Task): FleetRunCriterion[] {
     if (!hasReviewStep(task)) return [];
-    const graded = this.criteriaWithGates(task, gateCommandsProving);
+    const gateLists = this.repositoriesOf(task).map((projectId) => this.host.gatesOf(projectId));
+    const graded = this.criteriaWithGates(task, gateCommandsProving).map((entry) => (gateLists.some((gates) => leavesNamedCheckUncovered(entry.criterion, gates)) ? { ...entry, checks: [] } : entry));
     const othersKeys = new Set([...manualCriteriaOf(task), ...graded.filter(({ checks }) => checks.length === 0).map(({ criterion }) => criterion)].map(criterionKey));
     return graded.filter(({ criterion, checks }) => checks.length > 0 && !othersKeys.has(criterionKey(criterion)));
   }

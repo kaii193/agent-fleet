@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import type { Task, TaskLanding } from "@agent-fleet/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fixTaskStandingOf } from "../src/fix-task-standing.ts";
 import { PullRequestReviewer, type OpenPullRequest, type PullRequestReviewerHost, type PullRequestSource } from "../src/pr-reviewer.ts";
+import { removeFolder } from "./fixtures/reopenable-fleet.ts";
 
 const FILES_THAT_WERE_IN_CONFLICT = ["packages/daemon/src/pr-reviewer.ts"];
 const CONFLICT_MARKER = /^(?:<{7}|\|{7}|={7}|>{7})/m;
@@ -21,7 +22,7 @@ let dataDir: string;
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "agent-fleet-fix-pr-18-"));
 });
-afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+afterEach(() => removeFolder(dataDir));
 
 async function reviewerWith(savedReview: { fixTaskIds?: string[]; [field: string]: unknown }) {
   const { body: _body, files: _files, ...known } = PULL_REQUEST;

@@ -1,12 +1,13 @@
 import { splitCriterion } from "@agent-fleet/shared";
-import { parseCommand } from "./command-parts.ts";
+import { commandParts, parseCommand } from "./command-parts.ts";
 import { isManualCriterion } from "./handover-gate.ts";
 
 // A criterion one of the repository's gates proves: Agent Fleet runs the gates itself after the
 // developer, so it judges these criteria from its own run and asks no agent to prove them. That holds
 // only when the criterion promises nothing but that nothing else breaks or that the tests or gates
-// still pass, and its proof asks for nothing besides the gate: a gate that passes shows no new
-// behaviour. When either is not certain, the criterion stays the developer's.
+// still pass, its proof asks for nothing besides the gate, and the gates of the proof run every check
+// the promise names: a gate that passes shows no new behaviour, and nothing about another check. When
+// any of these is not certain, the criterion stays the developer's.
 
 const BACKTICKED_PATTERN = /`([^`]+)`/g;
 const SCRIPT_RUNNER_PATTERN = /(?<![^\s(,;:])(pnpm|npm|yarn) run (?=\S)/g;
@@ -69,6 +70,21 @@ const OUTCOME_WORDS = wordSet(
   "the and also still is are be stay stays remain remains keep keeps there must should all every each of this its existing current other test tests unit suite suites gate gates check checks repository repository's repo repo's project project's pass passes passed passing green clean succeed succeeds successfully run runs as before lint typecheck " +
     "và cũng vẫn là đều phải mọi tất cả các những toàn bộ lệnh kiểm chung thử của này hiện có tại cũ đạt xanh thành công dự án chạy như trước",
 );
+
+// The kinds of check a promise can name, and the commands that run each.
+interface CheckKind {
+  name: RegExp;
+  isRunBy: (command: string) => boolean;
+}
+const TESTS: CheckKind = { name: /(?<![\p{L}\d])(?:tests?|suites?|kiểm thử)(?![\p{L}\d])/iu, isRunBy: runsTests };
+const LINT: CheckKind = { name: /(?<![\p{L}\d])lint(?![\p{L}\d])/iu, isRunBy: (command) => /\b(?:eslint|oxlint|biome|ruff|lint)\b/.test(command) };
+const TYPECHECK: CheckKind = { name: /(?<![\p{L}\d])typecheck(?![\p{L}\d])/iu, isRunBy: (command) => /\b(?:tsc|mypy|typecheck)\b/.test(command) };
+const CHECK_KINDS = [TESTS, LINT, TYPECHECK];
+// "every check", "the gates", "mọi lệnh kiểm chung" name all the checks there are; "the lint check",
+// "lệnh kiểm thử" and "the `pnpm lint` gate" name only the one the word stands next to.
+const EVERY_CHECK_PATTERN = /(?<![\p{L}\d])(?:gates?|checks?|lệnh|kiểm(?! thử))(?![\p{L}\d])/iu;
+const ONE_CHECK = `(?:${GATE_MARK}|lint|typecheck|tests?|suites?|kiểm thử)(?![\\p{L}\\d])`;
+const WORD_OF_ONE_CHECK_PATTERN = new RegExp(`(?<=(?<![\\p{L}\\d])${ONE_CHECK} )(?:gates?|checks?)(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:lệnh(?: kiểm)?|kiểm|gates?) (?=${ONE_CHECK})`, "giu");
 
 function normalized(command: string): string {
   return command.trim().replace(/\s+/g, " ").replace(SCRIPT_RUNNER_PATTERN, "$1 ");
@@ -152,13 +168,63 @@ export function hasTestGate(gates: readonly string[]): boolean {
   return gates.some(runsTests);
 }
 
-// The criterion promises only that nothing else breaks, or that the tests or gates still pass.
-function promisesOnlyNoRegression(criterion: string, gates: readonly string[]): boolean {
+// What the criterion promises besides that nothing else breaks.
+function promiseOf(criterion: string): { withoutPhrases: string; hasPhrase: boolean } {
   const outcome = splitCriterion(criterion).outcome.normalize("NFC").replaceAll("’", "'").replace(OUTCOME_START_PATTERN, "").replace(OUTCOME_END_PATTERN, "").replace(/\s+/g, " ");
   const withoutPhrases = outcome.replace(NO_REGRESSION_PATTERN, ", ");
+  return { withoutPhrases, hasPhrase: withoutPhrases !== outcome };
+}
+
+// The criterion promises only that nothing else breaks, or that the tests or gates still pass.
+function promisesOnlyNoRegression(criterion: string, gates: readonly string[]): boolean {
+  const { withoutPhrases, hasPhrase } = promiseOf(criterion);
   const rest = gatesNamedIn(withoutPhrases, gates).rest.replace(new RegExp(WHOLE_SUITE_PATTERN, "giu"), GATE_MARK).replace(NO_FAILURE_PATTERN, " ");
-  const isPromised = withoutPhrases !== outcome || (CHECKS_PATTERN.test(rest) && PASS_PATTERN.test(rest));
+  const isPromised = hasPhrase || (CHECKS_PATTERN.test(rest) && PASS_PATTERN.test(rest));
   return isPromised && hasOnlyWords(rest, OUTCOME_WORDS);
+}
+
+interface NamedChecks {
+  gates: string[];
+  isEveryCheck: boolean;
+  kinds: CheckKind[];
+}
+
+// The checks a promise names. Read before "no failing tests" is taken out, which names the tests too.
+function checksNamedIn(criterion: string, gates: readonly string[]): NamedChecks {
+  const named = gatesNamedIn(promiseOf(criterion).withoutPhrases, gates);
+  return {
+    gates: named.gates,
+    isEveryCheck: EVERY_CHECK_PATTERN.test(named.rest.replace(WORD_OF_ONE_CHECK_PATTERN, "")),
+    kinds: CHECK_KINDS.filter(({ name }) => name.test(named.rest)),
+  };
+}
+
+// The commands that must pass for a gate to pass, or the gate itself when it counts only as a whole.
+function checksRunBy(gate: string): string[] {
+  const parts = partsThatMustPass(gate);
+  return parts.length > 0 ? parts : [normalized(gate)];
+}
+
+function checksOfKind(kind: CheckKind, gates: readonly string[]): string[] {
+  return gates.flatMap(checksRunBy).filter((check) => commandParts(check).some(kind.isRunBy));
+}
+
+// With no gate known to run tests, one of an unknown kind, such as "make check", may be the suite.
+function mayRunTests(gates: readonly string[]): boolean {
+  return gates.some((gate) => !NO_TESTS_PATTERN.test(gate));
+}
+
+// The gates a proof asks for run every check that the criterion names.
+function coversNamedChecks(criterion: string, asked: readonly string[], gates: readonly string[]): boolean {
+  const covered = new Set(asked.flatMap(checksRunBy));
+  const areCovered = (checks: readonly string[]) => checks.every((check) => covered.has(check));
+  const named = checksNamedIn(criterion, gates);
+  if (!areCovered(named.gates.flatMap(checksRunBy))) return false;
+  if (named.isEveryCheck && !areCovered(gates.flatMap(checksRunBy))) return false;
+  return named.kinds.every((kind) => {
+    const checks = checksOfKind(kind, gates);
+    return checks.length > 0 ? areCovered(checks) : kind === TESTS && mayRunTests(asked);
+  });
 }
 
 // The gates a criterion's proof asks for, and whether it asks for nothing else.
@@ -182,7 +248,15 @@ function gatesAskedBy(criterion: string, gates: readonly string[]): { gates: str
 // The gates that prove a criterion, or none when the developer has to prove it.
 export function gateCommandsProving(criterion: string, gates: readonly string[]): string[] {
   const asked = gatesAskedBy(criterion, gates);
-  return asked.isOnlyGates && promisesOnlyNoRegression(criterion, gates) ? asked.gates : [];
+  return asked.isOnlyGates && promisesOnlyNoRegression(criterion, gates) && coversNamedChecks(criterion, asked.gates, gates) ? asked.gates : [];
+}
+
+// Whether a repository with these gates has one that the criterion names and its proof does not
+// cover there. The gates of another repository then cannot prove the criterion either.
+export function leavesNamedCheckUncovered(criterion: string, gates: readonly string[]): boolean {
+  const named = checksNamedIn(criterion, gates);
+  const hasNamedCheck = named.gates.length > 0 || (named.isEveryCheck && gates.length > 0) || named.kinds.some((kind) => checksOfKind(kind, gates).length > 0 || (kind === TESTS && mayRunTests(gates)));
+  return hasNamedCheck && gateCommandsProving(criterion, gates).length === 0;
 }
 
 // The gates a criterion of the developer's asks for, next to other evidence or to a promise that no

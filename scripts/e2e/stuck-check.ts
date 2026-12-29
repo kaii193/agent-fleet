@@ -201,6 +201,7 @@ const plans: Record<string, Plan> = {
   "Stops, then gets an answer": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `try ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
   "Code review finds it twice": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocks: 2 },
   "Diagnosed before": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `v ${round}\n`), met: (round) => (round >= 4 ? ["c1"] : []), qcCommand: GATE, qcFinding: (round) => (round >= 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
+  "Code review stops it": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocks: 4 },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -733,16 +734,25 @@ check(
 );
 
 const answered = await create("Stops, then gets an answer", "lands");
-await orchestrator.startTasks([answered.id]);
-await runUntilSettled([answered.id]);
+const codeStopped = await create("Code review stops it", "lands");
+await orchestrator.startTasks([answered.id, codeStopped.id]);
+await runUntilSettled([answered.id, codeStopped.id]);
 const stoppedFirst = byId(answered.id).stopKind;
+const codeStoppedFirst = byId(codeStopped.id).stopKind;
+const codeRoundsBefore = devRounds.get("Code review stops it") ?? 0;
 const roundsBeforeAnswer = devRounds.get("Stops, then gets an answer") ?? 0;
-await orchestrator.startTasks([answered.id]);
-await runUntilSettled([answered.id]);
+await orchestrator.startTasks([answered.id, codeStopped.id]);
+await runUntilSettled([answered.id, codeStopped.id]);
 check(
   "R3 a task that stopped for a repeated problem goes on to a developer once it is started again, instead of stopping at the same review",
   stoppedFirst === "stalled" && roundsBeforeAnswer === 3 && (devRounds.get("Stops, then gets an answer") ?? 0) === 4 && byId(answered.id).stage !== "failed",
   `first=${stoppedFirst} devRounds=${roundsBeforeAnswer}→${devRounds.get("Stops, then gets an answer")} stage=${byId(answered.id).stage} stop=${byId(answered.id).stopKind} reason=${(byId(answered.id).failureReason ?? "").slice(0, 200)}`,
+);
+
+check(
+  "R6 a task the code review stopped goes back to a developer once it is started again, instead of landing with the bug",
+  codeStoppedFirst === "stalled" && codeRoundsBefore === 3 && devRounds.get("Code review stops it") === 4 && codeReviews.get("Code review stops it") === 5 && byId(codeStopped.id).stage !== "failed" && !byId(codeStopped.id).personTodos.some((todo) => todo.includes("review code còn lại")),
+  `first=${codeStoppedFirst} devRounds=${codeRoundsBefore}→${devRounds.get("Code review stops it")} codeReviews=${codeReviews.get("Code review stops it")} stage=${byId(codeStopped.id).stage} todos=${JSON.stringify(byId(codeStopped.id).personTodos)}`,
 );
 
 const failed = results.filter((passed) => !passed).length;

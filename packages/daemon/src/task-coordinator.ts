@@ -3578,7 +3578,7 @@ export class TaskCoordinator {
     const patch: Partial<Task> = { stopKind: null, needsPerson: null, handoverGaps: undefined, ladderStep: 0, reviewReturns: null };
     // With the answer the work can go another way: a first round without progress is diagnosed again
     // instead of stopping the task before any developer has read the answer.
-    if (task.stopKind === "stalled" || task.stopKind === "oscillating") patch.diagnosesUsed = 0;
+    if (task.stopKind === "stalled" || task.stopKind === "oscillating") Object.assign(patch, { diagnosesUsed: 0, codeReviewBlocks: 0 });
     if (task.stopKind === "budget") {
       const budget = this.budgetOf(task);
       patch.spent = { ...task.spent, granted: task.spent.granted + GRANTED_ROUNDS };

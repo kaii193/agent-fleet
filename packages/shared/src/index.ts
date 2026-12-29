@@ -23,6 +23,7 @@ export type {
   PullRequestRules,
   TestAccount,
   ReviewVerdict,
+  UnfixableCode,
   Run,
   RunMergeState,
   RunRole,
@@ -118,7 +119,7 @@ export { isFenceLine } from "./code-fence.ts";
 export { firstSentences, HIDDEN_FILE_TEXT, labelLineOf, namesFile, quotedLinesOf, withoutFileNames, withShortFileNames, writtenSummaryOf, type LabelLine } from "./task-summary.ts";
 export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents, neverFinishesForDependents } from "./task-closure.ts";
 export { isNothingToDo, mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
-export { fixTaskStandingOf, isTaskMoving, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
+export { fixTaskStandingOf, isTaskMoving, newestFixTaskOf, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
 export { followUpHeadingOf, followUpLinesOf, reviewRoundOf, reviewRoundText } from "./review-rounds.ts";
 export { areTestChangesDue, comingFixOf, isAgentReviewSettled, setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
 export { areAgentsStuckOn } from "./stuck-task.ts";

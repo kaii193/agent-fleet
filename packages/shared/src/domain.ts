@@ -617,6 +617,10 @@ export interface EarlierPullRequest {
   files: string[];
 }
 
+// Why the PR Reviewer Worker makes no fix task any more: a person has to clear something, one of its
+// two limits is reached, or it could not get a usable fix task.
+export type UnfixableCode = "blocker" | "tried-enough" | "cost-limit" | "fix-not-created";
+
 export interface PullRequestReview {
   id: string;
   projectId: string;
@@ -657,6 +661,10 @@ export interface PullRequestReview {
   worksAfter?: EarlierPullRequest | null;
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
+  unfixableCode?: UnfixableCode | null;
+  // The fix task that fixTaskStop, isFixTaskRunning and isFixPushed describe: the last of fixTaskIds,
+  // or the newest one on the pull request once that was replaced.
+  reportedFixTaskId?: string | null;
   fixTaskStop?: string | null;
   isFixTaskRunning?: boolean;
   isFixPushed?: boolean;

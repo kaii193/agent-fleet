@@ -1,10 +1,11 @@
-import type { LandingPullRequest, PendingFix, PullRequestChecks, PullRequestReview, Task, TaskLanding } from "./domain.ts";
-import { fixTaskStandingOf, isTaskMoving } from "./fix-task-standing.ts";
+import type { LandingPullRequest, PendingFix, PullRequestChecks, PullRequestReview, Task, TaskLanding, UnfixableCode } from "./domain.ts";
+import { fixTaskStandingOf, isTaskMoving, newestFixTaskOf } from "./fix-task-standing.ts";
 import { isExistingTestChange, shortSetupTextsOf } from "./merge-reasons.ts";
 import { openSetupTodos, personTodoText } from "./person-todo.ts";
 import type { WorkerInfo } from "./protocol.ts";
+import { areAgentsStuckOn } from "./stuck-task.ts";
 
-export type PullRequestStandingKind = "setup" | "needs-person" | "fixing" | "waiting";
+export type PullRequestStandingKind = "setup" | "needs-person" | "agents-stuck" | "fixing" | "waiting";
 
 export interface PullRequestStanding {
   kind: PullRequestStandingKind;
@@ -32,6 +33,7 @@ interface KnownState {
 }
 
 const SETTLED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected", "not-needed"]);
+const LIMITS_OF_THE_WORKER: ReadonlySet<UnfixableCode> = new Set(["tried-enough", "cost-limit"]);
 const UNLISTED_AFTER_CHECKS = 2;
 const MS_PER_MINUTE = 60_000;
 const SAYS_WHAT_TO_DO = /bạn cần|cần bạn/iu;
@@ -158,8 +160,23 @@ function fixNotCreatedText(fixError: string): string {
   return `The fix task could not be created: ${fixError}`;
 }
 
+// The worker gave this commit up for something other than its limits, so a person has to act. A
+// reason saved without a code counts as that too: shown once too often is better than hidden.
+function isHandedToPerson({ unfixableReason, unfixableCode, fixRequestedSha, headSha }: PullRequestReview): boolean {
+  if (!unfixableReason || fixRequestedSha !== headSha) return false;
+  return !unfixableCode || !LIMITS_OF_THE_WORKER.has(unfixableCode);
+}
+
+// A conflict, a failing check or a review finding is the agents' work, also after their fixes ended
+// without solving it. A fix task that stopped for something only a person has is not.
+function areAgentsStuckOnPullRequest(review: PullRequestReview, fixTasks: readonly Task[]): boolean {
+  const newest = newestFixTaskOf(fixTasks);
+  if (!newest || review.fixError || isHandedToPerson(review) || !hasFixableProblem(review)) return false;
+  return newest.stage === "done" || areAgentsStuckOn(newest);
+}
+
 function stopOfNewestFixTask({ fixTasks, rescuerActs }: PullRequestStandingInput): string | null {
-  const newest = fixTasks.toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+  const newest = newestFixTaskOf(fixTasks);
   return newest ? fixTaskStandingOf({ taskId: newest.id, task: newest, rescuerActs }).stop : null;
 }
 
@@ -182,12 +199,17 @@ function didFixSettleSinceCheck(review: PullRequestReview, fixTasks: readonly Ta
   return fixTasks.some((task) => SETTLED_STAGES.has(task.stage) && Date.parse(task.updatedAt) > Date.parse(review.checkedAt));
 }
 
+function agentsStuckStanding(reasons: string[]): PullRequestStanding {
+  return { kind: "agents-stuck", action: `The agents could not fix it. ${reasons.join(" · ")}`, reasons };
+}
+
 function blockedStanding(review: PullRequestReview, fixTasks: readonly Task[]): PullRequestStanding {
   if (review.pendingFix) return { kind: "fixing", action: PENDING_FIX_ACTIONS[review.pendingFix], reasons: review.reasons };
   if (isFixStillToBeRequested(review)) return { kind: "fixing", action: "Agent Fleet creates a task to fix it at its next check", reasons: review.reasons };
   if (didFixSettleSinceCheck(review, fixTasks)) return { kind: "fixing", action: "A fix just ended; the PR Reviewer Worker looks at it again at its next check", reasons: review.reasons };
   const failure = review.fixError ? [fixNotCreatedText(review.fixError)] : [];
   const reasons = [...failure, ...review.reasons];
+  if (areAgentsStuckOnPullRequest(review, fixTasks)) return agentsStuckStanding(reasons);
   return { kind: "needs-person", action: `Fix it yourself, no agent is working on it. ${reasons.join(" · ")}`, reasons };
 }
 
@@ -203,6 +225,7 @@ function reviewedStanding(review: PullRequestReview, fixTasks: readonly Task[]):
     case "blocked":
       return blockedStanding(review, fixTasks);
     case "needs-human":
+      if (areAgentsStuckOnPullRequest(review, fixTasks)) return agentsStuckStanding(reasons);
       return { kind: "needs-person", action: reasons.join(" · ") || "Review and merge it yourself", reasons };
     case "skipped":
       return { kind: "needs-person", action: `The PR Reviewer Worker skips it (${reasons.join(" · ")}). Make it ready, or merge it yourself.`, reasons };

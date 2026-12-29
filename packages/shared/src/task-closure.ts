@@ -32,6 +32,7 @@ export function describeClosure(closure: TaskClosure): string {
   const reference = describeClosureReference(closure.reference);
   const closer = CLOSERS[closure.closedBy];
   if (closure.kind === "done-elsewhere") return `Done elsewhere, marked by ${closer}: ${reference}.`;
+  if (closure.kind === "replaced") return `Closed by ${closer}: a newer task fixes ${reference}.`;
   const ending = closure.kind === "pull-request-merged" ? "was merged" : "was closed without a merge";
   return `Closed by ${closer}: ${reference} ${ending}, so nothing is left to fix on it.`;
 }

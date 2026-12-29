@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { areTestChangesConfirmed, readSuspectChange, suspectSummaryOf, suspectTodoOf, describeClosureReference, followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, handoverGapsShownOf, isAgentReviewSettled, isExistingTestChange, isSettingsGap, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type ManualCheckNote, type MergeReason, type PendingFix, type PullRequestBaseUpdate, type PullRequestChecks, type BlockedReview, type EarlierPullRequest, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
+import { areTestChangesConfirmed, readSuspectChange, suspectSummaryOf, suspectTodoOf, describeClosureReference, followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, handoverGapsShownOf, isAgentReviewSettled, isExistingTestChange, isSettingsGap, mergeReasonLinesOf, newestFixTaskOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type ManualCheckNote, type MergeReason, type PendingFix, type PullRequestBaseUpdate, type PullRequestChecks, type BlockedReview, type EarlierPullRequest, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type UnfixableCode, type WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { BaseUpdateRequest, BaseUpdateResult } from "./base-update.ts";
 import type { FixProblem, FixTaskContext, PreviousFixTask, WrittenFixTask } from "./fix-task-writer.ts";
@@ -221,6 +221,8 @@ const reviewSchema = z.object({
   worksAfter: z.object({ number: z.number().int(), files: z.array(z.string()) }).nullable().default(null),
   fixRequestedSha: z.string().nullable().default(null),
   unfixableReason: z.string().nullable().default(null),
+  unfixableCode: z.enum(["blocker", "tried-enough", "cost-limit", "fix-not-created"]).nullable().default(null),
+  reportedFixTaskId: z.string().nullable().default(null),
   fixTaskStop: z.string().nullable().default(null),
   isFixTaskRunning: z.boolean().default(false),
   isFixPushed: z.boolean().default(false),
@@ -378,7 +380,7 @@ function areChecksStillToCome({ baseUpdate, headSha, checks }: Facts): boolean {
 
 function requestedFixTaskOf(facts: Facts): string | null {
   if (facts.fixRequestedSha !== facts.headSha || whyNoFixIsComing(facts)) return null;
-  return (facts.fixTaskIds ?? []).at(-1)?.slice(0, 8) ?? null;
+  return (facts.reportedFixTaskId ?? (facts.fixTaskIds ?? []).at(-1))?.slice(0, 8) ?? null;
 }
 
 // A fix task lands by merging into the pull request's own branch, which leaves a merged landing with no link.
@@ -447,12 +449,17 @@ function fixesTriedFor({ fixTaskIds = [], fixProblems = [] }: PullRequestReview,
   return fixProblems.filter((made, index) => made === problem && fixTasks.find((task) => task.id === known[index])?.stage !== "rejected").length;
 }
 
-function limitReachedOf(review: PullRequestReview, problem: FixProblem, fixTasks: readonly Task[]): string | null {
+interface ReachedLimit {
+  code: Extract<UnfixableCode, "tried-enough" | "cost-limit">;
+  reason: string;
+}
+
+function limitReachedOf(review: PullRequestReview, problem: FixProblem, fixTasks: readonly Task[]): ReachedLimit | null {
   const cost = costOf(review, fixTasks);
-  if (cost >= MAX_PULL_REQUEST_COST_USD) return `review và sửa pull request này đã tốn $${cost.toFixed(2)}, quá mức $${MAX_PULL_REQUEST_COST_USD}; cần bạn xem và quyết định`;
+  if (cost >= MAX_PULL_REQUEST_COST_USD) return { code: "cost-limit", reason: `review và sửa pull request này đã tốn $${cost.toFixed(2)}, quá mức $${MAX_PULL_REQUEST_COST_USD}; cần bạn xem và quyết định` };
   const sameKind = fixesTriedFor(review, problem, fixTasks);
   const isTriedEnough = fixTasks.length >= MAX_FIX_TASKS_PER_PULL_REQUEST || (problem !== "conflict" && sameKind >= MAX_FIX_TASKS_PER_PROBLEM);
-  return isTriedEnough ? `đã thử ${fixTasks.length} task sửa mà pull request vẫn bị chặn; cần bạn xem và sửa` : null;
+  return isTriedEnough ? { code: "tried-enough", reason: `đã thử ${fixTasks.length} task sửa mà pull request vẫn bị chặn; cần bạn xem và sửa` } : null;
 }
 
 function describeAttention(reviews: Iterable<PullRequestReview>): string {
@@ -864,6 +871,7 @@ export class PullRequestReviewer {
       worksAfter: previous?.worksAfter ?? null,
       fixRequestedSha: previous?.fixRequestedSha ?? null,
       unfixableReason: previous?.unfixableReason ?? null,
+      unfixableCode: previous?.unfixableCode ?? null,
       fixError: isSameCommit ? (previous?.fixError ?? null) : null,
       baseUpdate: previous?.baseUpdate ?? null,
       fixRewrites: previous?.fixRewrites ?? null,
@@ -911,13 +919,23 @@ export class PullRequestReviewer {
     if (previous?.decision === "merged" && previous.headSha === facts.headSha) return;
     const lastFixTaskId = (facts.fixTaskIds ?? []).at(-1);
     const fixTask = lastFixTaskId ? this.host.fixTaskStandingOf(facts.projectId, lastFixTaskId) : null;
+    const reportedTask = this.reportedFixTaskOf(facts.url, lastFixTaskId);
+    const reportedFixTaskId = reportedTask?.id ?? lastFixTaskId ?? null;
+    const reported = reportedFixTaskId && reportedFixTaskId !== lastFixTaskId ? this.host.fixTaskStandingOf(facts.projectId, reportedFixTaskId) : fixTask;
     const mayFix = this.host.isEnabled() && this.host.isMergeEnabled() && skipReasonOf(facts) === null;
     const wanted = mayFix ? pendingFixOf(facts, fixTask) : null;
     const pendingFix = wanted === "update-base" && !this.host.updateBase ? null : wanted;
-    const isFixPushed = hasPushedFix(this.host.fixTasksOf(facts.url).find((task) => task.id === lastFixTaskId));
-    const known = { ...facts, fixTaskStop: fixTask?.stop ?? null, isFixTaskRunning: fixTask?.isRunning ?? false, pendingFix, isFixPushed };
+    const known = { ...facts, reportedFixTaskId, fixTaskStop: reported?.stop ?? null, isFixTaskRunning: reported?.isRunning ?? false, pendingFix, isFixPushed: hasPushedFix(reportedTask) };
     const decided = requireVerification(holdForSharedFiles(holdForEarlier(decide(known), this.host.waitsForPullRequest(facts.url)), known), this.unprovenReasonsOf(known));
     this.reviews.set(facts.id, { ...known, mergedAt: null, ...holdForFollowUp(decided, known) });
+  }
+
+  // The last fix task of the worker, or, once a newer one replaced it, the newest on the pull request:
+  // that one may come from a move to another base, and then the worker did not make it.
+  private reportedFixTaskOf(url: string, lastFixTaskId: string | undefined): Task | undefined {
+    const fixTasks = this.host.fixTasksOf(url);
+    const last = fixTasks.find((task) => task.id === lastFixTaskId);
+    return last?.closure?.kind === "replaced" ? newestFixTaskOf(fixTasks) : last;
   }
 
   private unprovenReasonsOf(facts: Facts): MergeReason[] | null {
@@ -970,7 +988,7 @@ export class PullRequestReviewer {
       if (fixTasks.some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
       const limit = limitReachedOf(review, problem, fixTasks);
       if (limit) {
-        this.handToPerson(review, limit);
+        this.handToPerson(review, limit.code, limit.reason);
         continue;
       }
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
@@ -1066,7 +1084,7 @@ export class PullRequestReviewer {
     }
     if ("blocker" in written) {
       await this.host.closeRefusedFixTask?.(taskId, written.blocker);
-      this.handToPerson(review, written.blocker);
+      this.handToPerson(review, "blocker", written.blocker);
       return;
     }
     await this.closeAndGiveUp(review, taskId, written.giveUp);
@@ -1116,7 +1134,7 @@ export class PullRequestReviewer {
 
   private async startWrittenFix(review: PullRequestReview, problem: FixProblem, written: WrittenFix): Promise<void> {
     if ("spec" in written) await this.startFixTask(review, written.spec, problem);
-    else if ("blocker" in written) this.handToPerson(review, written.blocker);
+    else if ("blocker" in written) this.handToPerson(review, "blocker", written.blocker);
     else this.giveUpFixing(review, written.giveUp);
   }
 
@@ -1154,11 +1172,11 @@ export class PullRequestReviewer {
   }
 
   private giveUpFixing(review: PullRequestReview, why: string): void {
-    this.handToPerson(review, `${why}. Bạn cần tự sửa pull request này, hoặc tạo một task sửa có “— Proof: …” ở mỗi tiêu chí.`);
+    this.handToPerson(review, "fix-not-created", `${why}. Bạn cần tự sửa pull request này, hoặc tạo một task sửa có “— Proof: …” ở mỗi tiêu chí.`);
   }
 
-  private handToPerson(review: PullRequestReview, reason: string): void {
-    this.patch(review, { fixRequestedSha: review.headSha, unfixableReason: reason, fixError: null });
+  private handToPerson(review: PullRequestReview, code: UnfixableCode, reason: string): void {
+    this.patch(review, { fixRequestedSha: review.headSha, unfixableReason: reason, unfixableCode: code, fixError: null });
     this.record({ kind: "needs-person", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: reason });
   }
 
@@ -1190,7 +1208,7 @@ export class PullRequestReviewer {
   private async startFixTask(review: PullRequestReview, spec: FixTaskSpec, problem: FixProblem): Promise<void> {
     const maxCostUsd = MAX_PULL_REQUEST_COST_USD - costOf(this.current(review), this.host.fixTasksOf(review.url));
     const task = await this.host.createFixTask({ ...spec, maxCostUsd });
-    this.patch(review, { fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixProblems: [...(review.fixProblems ?? []), problem], fixRequestedSha: review.headSha, unfixableReason: null, fixError: null });
+    this.patch(review, { fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixProblems: [...(review.fixProblems ?? []), problem], fixRequestedSha: review.headSha, unfixableReason: null, unfixableCode: null, fixError: null });
     this.record({ kind: "fix-task-created", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Agent Fleet task ${task.id.slice(0, 8)}: ${task.title}` });
   }
 

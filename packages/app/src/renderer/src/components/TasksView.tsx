@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
 import { cardTitleOf, type Project, type Task, type TaskPriority, type TaskStage } from "@agent-fleet/shared";
 import type { ActiveAgent } from "../active-agents";
-import { BOARD_COLUMNS, groupKeyOf, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
+import { BOARD_COLUMNS, groupKeyOf, groupTasks, pullRequestsOf, sortForGroup, type BoardColumn, type BoardContext, type BoardGroup, type ColumnKey, type GroupKey } from "../board-groups";
 import { reviewResultOf, setupTargetsOf, type SetupTarget } from "../board-pull-requests";
 import { featureHue, featureIdOf } from "../feature-tasks";
 import { summarizeFailure } from "../failure-text";
@@ -42,7 +42,6 @@ const DROP_TARGETS: Partial<Record<TaskStage, DropTarget>> = {
   backlog: { group: "on-hold", move: "hold" },
 };
 const SETUP_DROP_TARGET: DropTarget = { move: "confirm-setup", column: "finished" };
-const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "waiting-fix", "waiting-merge"]);
 const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request"]);
 const PRIORITIES_SHOWN: ReadonlySet<TaskPriority> = new Set(["P0", "P1"]);
 
@@ -197,16 +196,6 @@ function TaskCard({ task, group, needsYouCard, repositoryName, pullRequestAction
   );
 }
 
-function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<GroupKey, Task[]> {
-  const byGroup = new Map<GroupKey, Task[]>();
-  for (const task of tasks) {
-    const key = groupKeyOf(task, board);
-    if (task.integrationBranch && !FEATURE_GROUPS_SHOWN.has(key)) continue;
-    byGroup.set(key, [...(byGroup.get(key) ?? []), task]);
-  }
-  return byGroup;
-}
-
 export function TasksView({ activeAgentsByTask, tasks, board, isConnected, projects, selectedTaskId, onSelectTask, onStartTask, onHoldTask, onConfirmSetup, onTaskContextMenu, onSummarizeCard }: TasksViewProps) {
   useCardSummaries(tasks, board, isConnected, onSummarizeCard);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -342,6 +331,7 @@ export function TasksView({ activeAgentsByTask, tasks, board, isConnected, proje
     const count = column.groups.reduce((total, group) => total + (tasksByGroup.get(group.key)?.length ?? 0), 0);
     const isReceiving = column.groups.some((group) => group.key === acceptingGroup);
     const isAcceptingColumn = column.key === acceptingColumn;
+    if (column.isHiddenWhenEmpty && count === 0) return null;
     return (
       <section
         className={`task-column column-${column.key}${isAcceptingColumn ? " drop-target" : ""}`}

@@ -2031,7 +2031,7 @@ export class RunOrchestrator {
   }
 
   private async closeFixTasksOfSettledPullRequests(errors: string[]): Promise<SweepTaskNote[]> {
-    const closed: SweepTaskNote[] = [];
+    const closed: SweepTaskNote[] = (await this.taskCoordinator.closeReplacedFixTasks()).map(({ id, title, fixesPullRequest }) => ({ taskId: id, title, note: `Không cần làm nữa: đã có task mới hơn sửa pull request ${fixesPullRequest?.url ?? ""}.` }));
     for (const task of this.taskCoordinator.fixTasksToCheck()) {
       const url = task.fixesPullRequest?.url ?? "";
       let state: PullRequestState;

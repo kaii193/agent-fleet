@@ -47,7 +47,7 @@ function stopActionOf(task: Task): string {
   return rejectionTextOf(task) || task.needsPerson || summarizeFailure(task)?.needed || task.failureSummary || DEFAULT_STOP_ACTION;
 }
 
-const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request", "waiting-merge", "waiting-fix"]);
+const PULL_REQUEST_GROUPS: ReadonlySet<GroupKey> = new Set(["setup", "pull-request", "agents-stuck", "waiting-merge", "waiting-fix"]);
 
 export function pullRequestActionOf(task: Task, board: BoardContext): string | null {
   if (!PULL_REQUEST_GROUPS.has(groupKeyOf(task, board))) return null;

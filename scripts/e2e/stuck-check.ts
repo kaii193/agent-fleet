@@ -72,6 +72,7 @@ const repos = {
   contract: makeRepo("contract", { "api/openapi.yaml": "openapi: 3.0.0\n" }),
   shadow: makeRepo("shadow"),
   budgetpr: makeRepo("budgetpr"),
+  lands: makeRepo("lands"),
 };
 const projects = Object.entries(repos).map(([name, repoPath], index) => ({ id: `p${index + 1}`, name, repoPath }));
 const projectOf = (name: keyof typeof repos) => projects.find((project) => project.name === name)?.id ?? "";
@@ -117,8 +118,12 @@ interface Plan {
   qcCommand?: string;
   // QC writes Đạt but saves no file of its own output.
   qcForgetsFiles?: boolean;
+  // What QC finds outside the criteria, by developer round; the command that shows it goes with it.
+  qcFinding?: (round: number) => { text: string; rerun?: string } | null;
   // The code review blocks the first time it runs.
   codeReviewBlocksOnce?: boolean;
+  // How many code reviews in a row block on the same line.
+  codeReviewBlocks?: number;
   // The code reviews, by number, that write a report; the others end without one.
   codeReviewWritesOnly?: number[];
   // QC, by run number, ends without a report.
@@ -191,6 +196,12 @@ const plans: Record<string, Plan> = {
   "Code review forgets once": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocksOnce: true, codeReviewWritesOnly: [1, 3] },
   "QC forgets its report": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["c1"], qcCommand: GATE, qcSilentRuns: [1] },
   "Looks right by hand": { criteria: ["nhìn đẹp (kiểm tay)"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["nhìn đẹp (kiểm tay)"], qcCommand: GATE },
+  "Patches one case at a time": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `case ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => ({ text: `src/cli.mjs:${round} câu thứ ${round} vẫn mất giá` }) },
+  "Hands over the same bug": { criteria: ["c1"], dev: (round, worktree) => write(worktree, round < 3 ? `other-${round}.txt` : "feature.txt", "x\n"), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 3 ? { text: "accept.mjs:1 thiếu tính năng", rerun: "node accept.mjs" } : null) },
+  "Stops, then gets an answer": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `try ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
+  "Code review finds it twice": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocks: 2 },
+  "Diagnosed before": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `v ${round}\n`), met: (round) => (round >= 4 ? ["c1"] : []), qcCommand: GATE, qcFinding: (round) => (round >= 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
+  "Code review stops it": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocks: 4 },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -224,7 +235,7 @@ function act(role: string, title: string, text: string, worktree: string, model:
     codeReviews.set(title, reviews);
     if (plan.codeReviewWritesOnly !== undefined && !plan.codeReviewWritesOnly.includes(reviews)) return "done";
     const path = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
-    const isBlocking = plan.codeReviewBlocksOnce === true && reviews === 1;
+    const isBlocking = (plan.codeReviewBlocksOnce === true && reviews === 1) || reviews <= (plan.codeReviewBlocks ?? 0);
     if (path) writeFileSync(path, `# Review code\n\n${isBlocking ? "- calc.mjs:3 chia cho 0 khi giỏ hàng rỗng\n" : "Không có lỗi chặn.\n"}\n## Gợi ý\n- none\n\nSummary: ${isBlocking ? "Chia cho 0 khi giỏ rỗng." : "Ổn"}\nVerdict: ${isBlocking ? "blocking" : "clear"}\n`);
     return "done";
   }
@@ -242,8 +253,10 @@ function act(role: string, title: string, text: string, worktree: string, model:
       for (const [index, criterion] of plan.criteria.entries()) writeFileSync(join(dirname(reviewPath), "qc", `${index + 1}-proof.txt`), `${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n`);
     }
     const proofs = plan.criteria.map((criterion, index) => skip.has(criterion) ? "" : `### ${index + 1}. ${criterion}\n\n**Kết quả:** ${met.has(criterion) ? "Đạt" : "Chưa đạt"}\n\n**Bằng chứng:**\n\n\`\`\`\n${criterion}: ${met.has(criterion) ? "ok" : "missing"}\n\`\`\`\n\n**Tệp:** \`qc/${index + 1}-proof.txt\`\n${plan.qcCommand ? `\n<sub>Lệnh: \`${plan.qcCommand}\`</sub>\n` : ""}`).join("\n");
-    const isClear = plan.criteria.every((criterion) => met.has(criterion));
-    if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n${proofs}\n## Cần người làm\n- None\n\nSummary: ${isClear ? "Ổn" : "Chưa xong"}.\nVerdict: ${isClear ? "clear" : "blocking"}\n`);
+    const finding = plan.qcFinding?.(devRound) ?? null;
+    const isClear = plan.criteria.every((criterion) => met.has(criterion)) && !finding;
+    const findingSection = finding ? `\n## Lỗi phải sửa\n\n### 1. [Chặn] ${finding.text}\n${finding.rerun ? `Chạy lại: \`${finding.rerun}\`\n` : ""}\n` : "";
+    if (reviewPath) writeFileSync(reviewPath, `# Review\n\n## Tiêu chí hoàn thành\n\n${proofs}\n${findingSection}## Cần người làm\n- None\n\nSummary: ${isClear ? "Ổn" : "Chưa xong"}.\nVerdict: ${isClear ? "clear" : "blocking"}\n`);
     return "done";
   }
   if (role !== "dev") return "done";
@@ -298,6 +311,7 @@ const orchestrator = await RunOrchestrator.create({
         settings(projectOf("budgeted"), { budget: { rounds: 2, hours: 6, costUsd: null }, readyChecks: [{ command: "node ready.mjs", start: "node start.mjs", waitSeconds: 10 }] }),
         settings(projectOf("dead"), { readyChecks: [{ command: "node never-ready.mjs", start: null, waitSeconds: 5 }] }),
         settings(projectOf("contract")),
+        settings(projectOf("lands")),
         settings(projectOf("shadow"), { policy: "shadow" }, 3),
         settings(projectOf("budgetpr"), { budget: { rounds: 2, hours: 6, costUsd: null } }, 20, "pr"),
       ],
@@ -319,6 +333,8 @@ const orchestrator = await RunOrchestrator.create({
   issuePollMinutes: 0,
   prepareWorktree: prepareRunWorktree,
   schedulerIntervalMs: 0,
+  // This check runs the guard itself (B9); a minute's timer firing first would use up its hourly prune.
+  guardIntervalMs: 60 * 60_000,
   sweep: { intervalMinutes: 0, stuckMinutes: 20, reportsDir: join(WORK, "sweeps") },
   storage: {
     sizes: async () => ({ dataDir: WORK, runLogBytes: 0, taskFileBytes: 0, sweepReportBytes: 0, sweepReportCount: 0, daemonLogBytes: 0 }),
@@ -399,6 +415,10 @@ const noCodeReport = await create("Code review never reports", "calc");
 const forgetsOnce = await create("Code review forgets once", "calc");
 const qcForgets = await create("QC forgets its report", "calc");
 const byHandTask = await create("Looks right by hand", "calc");
+const patches = await create("Patches one case at a time", "calc");
+const sameBug = await create("Hands over the same bug", "calc");
+const codeTwice = await create("Code review finds it twice", "calc");
+const diagnosedBefore = await create("Diagnosed before", "lands");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -408,7 +428,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id, runsProduct.id, noCodeReport.id, forgetsOnce.id, qcForgets.id, byHandTask.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id, runsProduct.id, noCodeReport.id, forgetsOnce.id, qcForgets.id, byHandTask.id, patches.id, sameBug.id, codeTwice.id, diagnosedBefore.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -423,6 +443,32 @@ check(
   "T1b the ladder runs before the stop: after the first round without progress the next works on one criterion, after the second it runs on the escalation model",
   (roundsSeen.get("Never changes")?.[2] ?? "").includes("work only on this criterion: c1") && (devModels.get("Never changes")?.[3] ?? "") === "fake-strong-model" && (devModels.get("Never changes")?.[4] ?? "") === "default",
   `models=${JSON.stringify(devModels.get("Never changes"))}`,
+);
+const patchesTask = byId(patches.id);
+const patchesBody = draftOf("Patches one case at a time")?.body ?? "";
+const diagnosisPrompted = diagnosed.has("Patches one case at a time");
+check(
+  "R1 a review that blocks twice for the same problem starts a diagnosis and a stronger model instead of one more patch; the third time the task stops and says why in plain words",
+  devRounds.get("Patches one case at a time") === 3 && diagnosisPrompted && JSON.stringify(devModels.get("Patches one case at a time")) === JSON.stringify(["default", "default", "fake-strong-model"]) && patchesTask.stopKind === "stalled" && patchesBody.includes("Cùng một lỗi đã bị review trả lại 3 lần liền") && patchesBody.includes("Đề xuất:"),
+  `devRounds=${devRounds.get("Patches one case at a time")} models=${JSON.stringify(devModels.get("Patches one case at a time"))} diagnosed=${diagnosisPrompted} stop=${patchesTask.stopKind} body=${patchesBody.slice(-400)}`,
+);
+const sameBugTask = byId(sameBug.id);
+check(
+  "R2 Agent Fleet runs the command that shows the bug on the fix: while it fails the work goes back without another review",
+  sameBugTask.stage === "done" && sameBugTask.stopKind === null && devRounds.get("Hands over the same bug") === 3 && reviewRounds.get("Hands over the same bug") === 2,
+  `stage=${sameBugTask.stage} stop=${sameBugTask.stopKind} devRounds=${devRounds.get("Hands over the same bug")} reviews=${reviewRounds.get("Hands over the same bug")}`,
+);
+const codeTwiceTask = byId(codeTwice.id);
+check(
+  "R4 a code review that blocks twice for the same problem gets a diagnosis, a stronger model and another code review, instead of landing with the bug",
+  codeTwiceTask.stage === "done" && codeTwiceTask.stopKind === null && diagnosed.has("Code review finds it twice") && codeReviews.get("Code review finds it twice") === 3 && JSON.stringify(devModels.get("Code review finds it twice")) === JSON.stringify(["default", "default", "fake-strong-model"]) && !codeTwiceTask.personTodos.some((todo) => todo.includes("review code còn lại")),
+  `stage=${codeTwiceTask.stage} stop=${codeTwiceTask.stopKind} diagnosed=${diagnosed.has("Code review finds it twice")} codeReviews=${codeReviews.get("Code review finds it twice")} models=${JSON.stringify(devModels.get("Code review finds it twice"))} todos=${JSON.stringify(codeTwiceTask.personTodos)}`,
+);
+const diagnosedBeforeTask = byId(diagnosedBefore.id);
+check(
+  "R5 a diagnosis of an unmet criterion does not stand in for one of a problem reviews repeat later: that one is diagnosed too and gets a stronger model",
+  diagnosedBeforeTask.stopKind === "stalled" && diagnosedBeforeTask.diagnosesUsed === 2 && devModels.get("Diagnosed before")?.at(-1) === "opus",
+  `stop=${diagnosedBeforeTask.stopKind} diagnoses=${diagnosedBeforeTask.diagnosesUsed} models=${JSON.stringify(devModels.get("Diagnosed before"))} ledger=${diagnosedBeforeTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")} summary=${diagnosedBeforeTask.failureSummary}`,
 );
 const backTask = byId(back.id);
 check(
@@ -615,8 +661,8 @@ check(
 );
 const questionTask = byId(questions.id);
 check(
-  "T11 questions never stop a running task: both become assumptions in the pull request, and a high-impact one is a box the person ticks before merging",
-  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions to confirm") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] [before-merge] Xác nhận lựa chọn của developer: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
+  "T11 questions never stop a running task: both become assumptions in the pull request, and one about money is a box the person ticks before merging",
+  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions the developers made") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] [before-merge] Xác nhận giúp lựa chọn của developer: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
   `stage=${questionTask.stage} stop=${questionTask.stopKind} questions=${JSON.stringify(questionTask.questions.map((question) => `${question.impact}:${question.status}`))}`,
 );
 const shadowTask = byId(shadow.id);
@@ -685,6 +731,28 @@ check(
   "B10 a reopened task has its new code reviewed again",
   (codeReviews.get("Code review never reports") ?? 0) > reviewsBefore,
   `stage=${byId(noCodeReport.id).stage} codeReviews=${reviewsBefore}→${codeReviews.get("Code review never reports")}`,
+);
+
+const answered = await create("Stops, then gets an answer", "lands");
+const codeStopped = await create("Code review stops it", "lands");
+await orchestrator.startTasks([answered.id, codeStopped.id]);
+await runUntilSettled([answered.id, codeStopped.id]);
+const stoppedFirst = byId(answered.id).stopKind;
+const codeStoppedFirst = byId(codeStopped.id).stopKind;
+const codeRoundsBefore = devRounds.get("Code review stops it") ?? 0;
+const roundsBeforeAnswer = devRounds.get("Stops, then gets an answer") ?? 0;
+await orchestrator.startTasks([answered.id, codeStopped.id]);
+await runUntilSettled([answered.id, codeStopped.id]);
+check(
+  "R3 a task that stopped for a repeated problem goes on to a developer once it is started again, instead of stopping at the same review",
+  stoppedFirst === "stalled" && roundsBeforeAnswer === 3 && (devRounds.get("Stops, then gets an answer") ?? 0) === 4 && byId(answered.id).stage !== "failed",
+  `first=${stoppedFirst} devRounds=${roundsBeforeAnswer}→${devRounds.get("Stops, then gets an answer")} stage=${byId(answered.id).stage} stop=${byId(answered.id).stopKind} reason=${(byId(answered.id).failureReason ?? "").slice(0, 200)}`,
+);
+
+check(
+  "R6 a task the code review stopped goes back to a developer once it is started again, instead of landing with the bug",
+  codeStoppedFirst === "stalled" && codeRoundsBefore === 3 && devRounds.get("Code review stops it") === 4 && codeReviews.get("Code review stops it") === 5 && byId(codeStopped.id).stage !== "failed" && !byId(codeStopped.id).personTodos.some((todo) => todo.includes("review code còn lại")),
+  `first=${codeStoppedFirst} devRounds=${codeRoundsBefore}→${devRounds.get("Code review stops it")} codeReviews=${codeReviews.get("Code review stops it")} stage=${byId(codeStopped.id).stage} todos=${JSON.stringify(byId(codeStopped.id).personTodos)}`,
 );
 
 const failed = results.filter((passed) => !passed).length;

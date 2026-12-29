@@ -17,7 +17,7 @@ A pull request whose newest commit is reviewed clear and green in CI is not held
 
 ## Result
 ```
-outdated-task-verdict.test.ts   8 passed (new; with the change removed, the first one fails)
+outdated-task-verdict.test.ts   8 passed (new; with the change removed, 3 of them fail)
 vitest (whole repository)       1747 passed, 5 timed out at 5 s while agents were running on the machine
 the 3 files of those 5          passed when run again on their own
 typecheck, lint                 clean

@@ -151,6 +151,9 @@ export interface PullRequestReviewerHost {
   // Why the task that opened this pull request is not proven, none when the verifier reproduced every
   // completion criterion itself; null when no Agent Fleet task opened it.
   verificationOfPullRequest(url: string): MergeReason[] | null;
+  // What still holds the merge when the blocking result of that task is about older work than this
+  // commit; null when it is not.
+  outdatedVerdictReasonsOf?(url: string, headSha: string): MergeReason[] | null;
   // The suspicious changes a pull request of a task holds at one commit, read from that commit.
   readHeadChanges?(request: HeadChangesRequest): Promise<string[]>;
   // Those, with what the task that opened it recorded. Without this, no agent review confirms any.
@@ -965,8 +968,17 @@ export class PullRequestReviewer {
     return last?.closure?.kind === "replaced" ? newestFixTaskOf(fixTasks) : last;
   }
 
-  private unprovenReasonsOf(facts: Facts): MergeReason[] | null {
+  // A newer commit that CI passed and the agent review cleared is judged by that review. Every other
+  // reason of the task still holds the merge, and so does each criterion that was not run again.
+  private recordedReasonsOf(facts: Facts): MergeReason[] | null {
     const recorded = this.host.verificationOfPullRequest(facts.url);
+    const isHeadCleared = facts.checks === "passing" && facts.reviewVerdict === "clear" && facts.reviewedSha === facts.headSha;
+    if (!recorded || !isHeadCleared) return recorded;
+    return this.host.outdatedVerdictReasonsOf?.(facts.url, facts.headSha) ?? recorded;
+  }
+
+  private unprovenReasonsOf(facts: Facts): MergeReason[] | null {
+    const recorded = this.recordedReasonsOf(facts);
     if (!recorded || !this.host.suspectChangesOf) return recorded;
     const atHead = headLinesOf(facts);
     if (!atHead) return [...recorded, { code: "suspect-changes", text: HEAD_CHANGES_UNKNOWN }];

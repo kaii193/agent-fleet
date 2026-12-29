@@ -56,14 +56,14 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
   },
   {
     key: "agents-stuck",
-    title: "Agent chưa sửa được",
+    title: "Agents stuck",
     emptyText: "No task is stuck",
     isHiddenWhenEmpty: true,
     info: {
       meaning: "Những task và pull request mà agent đã thử hết lượt nhưng chưa sửa được lỗi kỹ thuật.",
       action: "Bạn không phải quyết gì. Muốn agent làm tiếp thì mở task, ghi thêm hướng dẫn hoặc bấm Resume.",
     },
-    groups: [{ key: "agents-stuck", title: "Agent chưa sửa được", info: "Agent đã hết lượt thử hoặc làm nhiều vòng không tiến thêm, phần đã làm vẫn được giữ.", order: "recent" }],
+    groups: [{ key: "agents-stuck", title: "Agents stuck", info: "Agent đã hết lượt thử hoặc làm nhiều vòng không tiến thêm, phần đã làm vẫn được giữ.", order: "recent" }],
   },
   {
     key: "waiting",

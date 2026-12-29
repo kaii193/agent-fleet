@@ -32,3 +32,6 @@ typecheck, lint                    clean
 ```
 - setup-gate-check gave 59/60 once while three other checks ran beside it, and 60/60 on its own.
 - The new column was not looked at in a real window yet; the layout check runs on a board without a stuck task.
+
+## Title in English
+The other column titles are English, so this one is now "Agents stuck" on the board, on the Pull requests page and in the README. The criteria above keep the first title.

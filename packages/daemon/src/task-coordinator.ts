@@ -6,6 +6,7 @@ import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, Task
 import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, existingProofFilesOf, isDoneElsewhere, isDoneForDependents, isNothingToDo, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, readSuspectChange, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
+import { withOwnerConfirmation } from "./owner-choice.ts";
 import { bestRoundOf, checkName, changedFilesOf, changesDependencies, hashText, judgeProgress, matchingPaths, regressedChecks, type ProgressJudgement } from "./progress.ts";
 import { HANDOFF_FILE, handoffInstruction, hasHandoffFor, renderRoundContext, ROUNDS_FILE } from "./round-context.ts";
 import { snapshotRef } from "./snapshot.ts";
@@ -29,6 +30,7 @@ import type { CardSummary, CardToSummarize, DescriptionToSummarize, FailureToSum
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
+import { countReturn, DIAGNOSE_AT_RETURN, STOP_AT_RETURN } from "./review-returns.ts";
 import { BLOCKING_RULES } from "./review-rules.ts";
 import { NEEDED_PATTERN, SUMMARY_PATTERN } from "./stop-cause.ts";
 import { activeMsOf, resumeBlocker } from "./run-continuation.ts";
@@ -346,8 +348,10 @@ const PROBE_FAILED = "Agent Fleet could not try the commands on the target branc
 const MAX_MISSING_REPORTS = 1;
 // Claude Code model aliases, strongest first.
 const CODE_REVIEW_MODELS = ["opus", "sonnet"];
+const RERUN_INSTRUCTION = "For each blocking problem that is not a criterion above, add a line `Chạy lại: `<command>`` right under it: one command, run from the worktree, that exits non-zero while the problem is there and zero once it is fixed. Agent Fleet runs it on the developer's fix before anyone reviews again. Make it cover the whole kind of problem with several different inputs, not one sentence or value, so a fix for that one case does not pass. Leave the line out when no such command can exist.";
 const QC_SKIPPED_MARKER = "<!-- agent-fleet: qc skipped -->";
 const MAX_CODE_REVIEW_BLOCKS = 2;
+const STRONGER_MODEL = "opus";
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGES = 24;
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
@@ -417,6 +421,7 @@ const FRESH_REVIEW = {
   codeReviewRunId: null,
   codeReviewed: false,
   codeReviewBlocks: 0,
+  reviewReturns: null,
   missingReports: { codeReview: 0, qc: 0 },
   isCodeUnreviewed: false,
 } satisfies Partial<Task>;
@@ -586,6 +591,18 @@ function describeDecisions(task: Task): string {
   if (task.decisions.length === 0) return "";
   const lines = task.decisions.map((decision) => `- by ${DECIDED_BY[decision.by]}: ${decision.note}`);
   return `Decisions taken after this task stopped. Follow them; where they contradict the task or the goal, the decision wins:\n${lines.join("\n")}`;
+}
+
+function describeAssumptions(task: Task): string {
+  const assumed = task.questions.filter((question) => question.status === "assumed");
+  if (assumed.length === 0) return "";
+  return `Where the task said nothing, the developer chose:\n${assumed.map(({ question, assumed: choice }) => `- ${question} → ${choice}`).join("\n")}\nJudge each one yourself, nobody else will: block when a choice contradicts the task or would surprise its owner in a harmful way. A choice you would merely have made differently is not a finding.`;
+}
+
+function describeRerunCommands(task: Task): string {
+  const commands = task.reviewReturns?.commands ?? [];
+  if (commands.length === 0) return "";
+  return `These commands show the problems. Run each one from the worktree before you change anything and see it fail, fix the cause, then run it again: Agent Fleet runs them itself on your work and sends it straight back while one fails. Fix the whole kind of problem, not the inputs in the report: the next review tries others.\n${commands.map((command) => `- \`${command}\``).join("\n")}`;
 }
 
 function describeConflictMerge(task: Task): string {
@@ -2126,6 +2143,11 @@ export class TaskCoordinator {
       await this.skipQc(taskId, reviewPath);
       return;
     }
+    const unfixed = await this.problemsStillThere(taskId);
+    if (unfixed.length > 0) {
+      await this.sendBackUnfixed(taskId, reviewPath, unfixed);
+      return;
+    }
     const criteria = this.criteriaFor(task);
     const fleetRun = this.fleetRunCriteriaOf(task);
     const fleetNumbers = new Set(fleetRun.map(({ number }) => number));
@@ -2205,6 +2227,7 @@ export class TaskCoordinator {
       `Then a \`${PERSON_TODO_HEADING}\` section: only what no agent can do on this machine, one \`- \` line each saying exactly what the person must do, or \`- None\`. It never makes the verdict blocking. ${PERSON_TODO_LABELS_INSTRUCTION}`,
       `Write your report to exactly ${reviewPath}.`,
       "Block only on what a developer can fix with the tools it has; never block on something only a person can do.",
+      RERUN_INSTRUCTION,
       BLOCKING_RULES,
       "Just before the verdict, write one line `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what does not work yet and why it matters, or that every criterion works>`; no file paths or jargon there.",
       "The last line of the report must be exactly `Verdict: blocking` if anything must be fixed before this work is gathered, otherwise `Verdict: clear`.",
@@ -2320,8 +2343,10 @@ export class TaskCoordinator {
       `Read the change, one diff per repository: ${diffs.join(", ")}, and the code around it in the worktrees: ${worktrees.join(", ")}.`,
       "Block only on: a real bug the change adds (name the file, the line and the input that breaks it); a security problem (a secret in code, injection, a missing permission check); a contract the repositories no longer agree on (an API, a shared type, an env key); a rule of this repository you can quote with its file and line. Style, naming and taste never block; list them under `## Gợi ý` if they help.",
       `Write your report to exactly ${path} in Vietnamese for the task's owner: each blocking finding with its file and line, then \`## Gợi ý\`. End with \`Summary: <one or two plain sentences>\` and \`Verdict: clear|blocking\`.`,
+      describeAssumptions(task),
+      RERUN_INSTRUCTION,
       "Do not change any code. You run unattended: never ask questions.",
-    ].join("\n");
+    ].filter(Boolean).join("\n");
     if (existsSync(path)) await rename(path, join(directory, PREVIOUS_CODE_REVIEW_FILE));
     const run = await this.startRun({ taskId, role: "review", projectId: task.homeProjectId, agentId: reviewStep.agentId, prompt, instructions: null, goalRounds: null, reuseRunId: null, extraDirs: [directory, ...worktrees], model: this.codeReviewModelOf(task) });
     this.update(taskId, { stage: "reviewing", codeReviewRunId: run.id });
@@ -2365,13 +2390,88 @@ export class TaskCoordinator {
     const blocks = (task.codeReviewBlocks ?? 0) + 1;
     const summary = SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? "Review code thấy lỗi phải sửa.";
     this.update(taskId, { codeReviewBlocks: blocks, reviewVerdict: "blocking", reviewSummary: `Review code: ${summary}` });
+    this.countReviewReturn(taskId, report, []);
     if (blocks >= MAX_CODE_REVIEW_BLOCKS) {
       // Two rounds of code review findings: the work lands, with the findings for the person.
       this.update(taskId, { codeReviewed: true, personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
       await this.finishStep(taskId);
       return;
     }
+    if (await this.changeCourseOnSameProblem(taskId, path)) {
+      await this.host.persist();
+      return;
+    }
     await this.startFixRound(taskId, path);
+  }
+
+  private countReviewReturn(taskId: string, report: string, commands: readonly string[]): void {
+    this.update(taskId, { reviewReturns: countReturn(this.requireTask(taskId).reviewReturns, report, commands) });
+  }
+
+  // Returns whether the task goes another way than one more fix round.
+  private async changeCourseOnSameProblem(taskId: string, reportPath: string): Promise<boolean> {
+    const task = this.requireTask(taskId);
+    const returns = task.reviewReturns;
+    if (!returns || returns.count < DIAGNOSE_AT_RETURN || task.devRunIds.length === 0) return false;
+    const reason = `Reviews sent this back ${returns.count} times in a row for the same problem (last report: ${reportPath}): ${task.reviewSummary ?? "see the report"}`;
+    if (!this.isEnforcing(task)) {
+      await this.noteShadow(taskId, `would change course: ${reason}`);
+      return false;
+    }
+    if (returns.count >= STOP_AT_RETURN) {
+      await this.finishAsDraft(taskId, "stalled", reason, await this.sameProblemLine(task, returns.count));
+      return true;
+    }
+    if (task.diagnosesUsed > 0) return false;
+    this.update(taskId, { ladderStep: 0 });
+    await this.recoverOrPark(taskId, "review", `${reason}. Patching the reported cases did not work: find the root cause and propose a different approach that covers the whole kind of problem, not another special case.`);
+    return true;
+  }
+
+  private async sameProblemLine(task: Task, count: number): Promise<string> {
+    const diagnosis = await this.readMasked(join(this.taskDirectory(task.id), DIAGNOSIS_FILE));
+    const cause = SUMMARY_PATTERN.exec(diagnosis ?? "")?.[1]?.trim();
+    return `Cùng một lỗi đã bị review trả lại ${count} lần liền: ${task.reviewSummary ?? "xem báo cáo review"}${cause ? ` Nguyên nhân gốc theo chẩn đoán: ${cause}` : ""} Đề xuất: đổi cách làm hoặc nới yêu cầu cho phần này, rồi trả lời để agent chạy tiếp.`;
+  }
+
+  // The commands of the last blocking review, run once on the fix. A command can be wrong itself, so
+  // the round after that goes to review whatever they say.
+  private async problemsStillThere(taskId: string): Promise<string[]> {
+    const task = this.requireTask(taskId);
+    const returns = task.reviewReturns;
+    if (!returns || returns.isRerun || !this.isEnforcing(task)) return [];
+    this.update(taskId, { reviewReturns: { ...returns, isRerun: true } });
+    const allowed = this.developerOf(task)?.commandAllowlist ?? [];
+    const results = await this.host.runInHomeWorktree(taskId, returns.commands.filter((command) => isCommandAllowed(command, allowed))).catch(() => []);
+    return results
+      .filter((result) => isFailure(result) && !result.isTimedOut && classifyCheckFailure(result) === "code")
+      .map((result) => `\`${result.command}\` (exit ${result.exitCode}): ${result.tail.trim().split(/\r?\n/).slice(-8).join(" / ").slice(0, 900)}`);
+  }
+
+  private async sendBackUnfixed(taskId: string, reviewPath: string, problems: readonly string[]): Promise<void> {
+    const report = (await this.readMasked(reviewPath)) ?? "";
+    const codeReview = (await this.readMasked(join(this.taskDirectory(taskId), CODE_REVIEW_FILE))) ?? "";
+    await this.setReviewAside(taskId);
+    await writeFile(reviewPath, [
+      QC_SKIPPED_MARKER,
+      "# Agent Fleet: lỗi review đã báo vẫn còn, chưa review lại",
+      "",
+      "Agent Fleet chạy lại các lệnh tái hiện lỗi của lần review trước trên code vừa sửa, và chúng vẫn fail:",
+      "",
+      ...problems.map((problem) => `- ${problem}`),
+      "",
+      "Tìm nguyên nhân chung của các lỗi này rồi sửa tới gốc. Nếu lệnh đòi điều trái với yêu cầu của task, ghi rõ vì sao vào ghi chú bàn giao: lần sau review sẽ xét lại.",
+      "",
+      "Báo cáo của lần review trước:",
+      "",
+      report.includes(QC_SKIPPED_MARKER) || !/Verdict:\s*blocking/i.test(report) ? codeReview : report,
+      "",
+      "Summary: Lỗi lần review trước báo vẫn còn, Agent Fleet chạy lại thì vẫn thấy.",
+      "Verdict: blocking",
+      "",
+    ].join("\n"), "utf8");
+    this.update(taskId, { qcCarried: [] });
+    await this.finishReview(taskId);
   }
 
   // One page with where the task stands, for the app's first tab; rebuilt from the task each time.
@@ -2465,6 +2565,14 @@ export class TaskCoordinator {
       await this.host.persist();
       return;
     }
+    if (!isQcSkipped && !isCheckFailing && review?.trim()) {
+      const failed = criterionProofsOf(acceptanceProofOf(review) ?? "").filter((proof) => proof.result === "not-met");
+      this.countReviewReturn(taskId, review, failed.flatMap((proof) => (proof.command ? [proof.command] : [])));
+      if (await this.changeCourseOnSameProblem(taskId, reviewPath)) {
+        await this.host.persist();
+        return;
+      }
+    }
     if (!(await this.decideNextRound(taskId, judgement))) {
       await this.host.persist();
       return;
@@ -2506,6 +2614,7 @@ export class TaskCoordinator {
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}, round ${task.reviewRound + 2}.`,
         `QC tested the feature and found problems. Their report is ${reviewPath}: make every criterion marked Chưa đạt work, and fix every finding that concerns ${project.name}, and any class of bug it names, in every place it occurs. Ignore findings about other repositories. Then make fresh evidence for the criteria you touched in ${join(directory, PROOF_DIRECTORY)} and update proof.md there.`,
         "Your earlier work is already in this worktree; build on it rather than starting over.",
+        describeRerunCommands(task),
         task.verification ? `Agent Fleet ran the repository's gates itself; their real output is ${task.verification.path}. ${task.verification.passed ? "They passed." : `These failed and must pass: ${task.verification.failures.join("; ")}.`}` : "",
         this.describeFailedFleetRun(task),
         this.describeRounds(this.requireTask(taskId)),
@@ -2689,6 +2798,7 @@ export class TaskCoordinator {
         goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
         reuseRunId: previousId,
         extraDirs: [directory],
+        model: this.modelAfterDiagnosis(task, previous),
       });
       replacements.set(previousId, run.id);
     }
@@ -2875,7 +2985,7 @@ export class TaskCoordinator {
       todoSection(NOTES_HEADING, "Chỉ để biết, không phải làm gì.", personTodosOfKind(manual, "note")),
     ].join("");
     const assumptions = task.questions.filter((question) => question.status !== "open");
-    const assumed = assumptions.length > 0 ? `## Assumptions to confirm\n\nChoices the developers made where the task said nothing. Check them before merging.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
+    const assumed = assumptions.length > 0 ? `## Assumptions the developers made\n\nChoices made where the task said nothing. Only the ones listed as a box below wait for a person.\n\n${assumptions.map((question) => `- ${question.question} → ${question.status === "answered" ? `answered: ${question.answer ?? ""}` : `assumed: ${question.assumed}`} (${question.impact} impact)`).join("\n")}\n\n` : "";
     const decided = task.decisions.length > 0 ? `## Decisions taken while it ran\n\nCheck these before merging; each one changed what the task asked for.\n\n${task.decisions.map((decision) => `- By ${DECIDED_BY[decision.by]}: ${decision.reason ? `${decision.reason} — ` : ""}${decision.note}`).join("\n")}\n\n` : "";
     const ending = task.passedSteps.length > 0 ? "Opened by Agent Fleet before every step finished, as listed above; check it before merging." : "Opened by Agent Fleet after QC tested every criterion and passed it.";
     return fitPullRequestBody({
@@ -3100,6 +3210,13 @@ export class TaskCoordinator {
 
   private ladderOf(task: Task): { model: string | null } {
     return { model: task.ladderStep === 2 ? this.antiStuckOf(task).escalationModel : null };
+  }
+
+  // Work sent back twice for the same problem is not given to the same model a third time.
+  private modelAfterDiagnosis(task: Task, previous: Run): string | null {
+    if ((task.reviewReturns?.count ?? 0) < DIAGNOSE_AT_RETURN) return null;
+    const used = (previous.modelUsed ?? previous.model ?? "").toLowerCase();
+    return this.antiStuckOf(task).escalationModel ?? (used.includes(STRONGER_MODEL) ? null : STRONGER_MODEL);
   }
 
   // Resuming the developer's own session keeps its reasoning, but only while it makes progress: a
@@ -3335,16 +3452,16 @@ export class TaskCoordinator {
   // While a task runs it is not stopped for a person: what is done is opened as a draft pull
   // request with what is left, so the person decides on the pull request. Work that cannot land as a
   // pull request of its own (local repositories, sub-tasks, pull request fixes) stops instead.
-  private async finishAsDraft(taskId: string, kind: Extract<StopKind, "budget" | "stalled" | "oscillating">, reason: string): Promise<void> {
+  private async finishAsDraft(taskId: string, kind: Extract<StopKind, "budget" | "stalled" | "oscillating">, reason: string, plainReason: string | null = null): Promise<void> {
     const task = this.requireTask(taskId);
     const canDraft = task.devRunIds.length > 0 && !task.parentId && !task.integrationBranch && !task.fixesPullRequest && task.devRunIds.every((runId) => this.host.landsByPullRequest(this.host.requireRun(runId).projectId));
     if (!canDraft) {
-      await this.stopEarly(taskId, kind, reason, null, true);
+      await this.stopEarly(taskId, kind, reason, null, true, null, plainReason);
       return;
     }
-    await this.stopEarly(taskId, kind, reason, null, false);
+    await this.stopEarly(taskId, kind, reason, null, false, null, plainReason);
     const budget = this.budgetOf(task);
-    const plain = plainStopLine(kind, this.requireTask(taskId), budget);
+    const plain = plainReason ?? plainStopLine(kind, this.requireTask(taskId), budget);
     const followUp = await this.splitRemaining(taskId);
     const rest = followUp ? ` Phần còn lại đã thành task ${followUp.id.slice(0, 8)} "${followUp.title}", đang giữ: Start nó sau khi merge pull request này.` : " Xem bảng tiêu chí ở trên; làm nốt hoặc đóng pull request này.";
     await this.landAsItIs(taskId, `Opened as a draft because ${reason}`, `[before-merge] Task chưa xong, mới làm một phần: ${plain}${rest}`);
@@ -3434,15 +3551,15 @@ export class TaskCoordinator {
     await this.stopEarly(taskId, "environment", `${this.host.requireProject(task.homeProjectId).name} is not ready, so the task was not queued: ${check.detail}`, "environment", true, { plain: servicesNotReadyText(this.host.requireProject(task.homeProjectId).name) });
   }
 
-  private async stopEarly(taskId: string, kind: StopKind, reason: string, failureKind: FailureKind | null, needsPerson: boolean, intake: IntakeStop | null = null): Promise<void> {
+  private async stopEarly(taskId: string, kind: StopKind, reason: string, failureKind: FailureKind | null, needsPerson: boolean, intake: IntakeStop | null = null, plainReason: string | null = null): Promise<void> {
     const task = this.requireTask(taskId);
     const budget = this.budgetOf(task);
     const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
     const path = join(this.taskDirectory(taskId), STOP_FILE);
     await mkdir(this.taskDirectory(taskId), { recursive: true });
-    await writeFile(path, this.host.maskSecrets(renderStopReport(task, kind, reason, budget, criteria, intake?.plain)), "utf8");
+    await writeFile(path, this.host.maskSecrets(renderStopReport(task, kind, reason, budget, criteria, intake?.plain ?? plainReason ?? undefined)), "utf8");
     const gaps = intake?.gaps ?? [];
-    const plain = intake?.plain ?? plainStopLine(kind, task, budget);
+    const plain = intake?.plain ?? plainReason ?? plainStopLine(kind, task, budget);
     this.update(taskId, { handoverGaps: gaps.length > 0 ? [...gaps] : undefined, stage: "failed", checkRunId: null, isChecking: false, stopKind: kind, failureReason: `${reason}\nStop report: ${path}`, failureSummary: plain, failureKind, isRetryable: false, recovery: null, needsPerson: needsPerson ? plain : null, ladderStep: 0 });
   }
 
@@ -3488,10 +3605,10 @@ export class TaskCoordinator {
     const raised = readQuestions(message).filter((question) => !known.has(question.question.toLowerCase()));
     if (raised.length === 0) return;
     const added = raised.map((question): TaskQuestion => ({ id: hashText(`${taskId}:${question.question}`), question: question.question, assumed: question.assumed, impact: question.impact, status: "assumed", answer: null, round: task.spent.rounds }));
-    // A choice that changes what gets built never stops the work; it is a box the person ticks on
-    // the pull request, which also keeps the PR Reviewer Worker from merging it unconfirmed.
-    const confirmations = added.filter((question) => question.impact === "high").map((question) => `[before-merge] Xác nhận lựa chọn của developer: ${question.question} → đã chọn: ${question.assumed}`);
-    this.update(taskId, { questions: [...task.questions, ...added], personTodos: mergePersonTodos(task.personTodos, confirmations) });
+    // A choice never stops the work. Reviews judge the ordinary ones; one about money, stored data
+    // or permissions becomes a box the owner ticks before the merge.
+    const questions = [...task.questions, ...added];
+    this.update(taskId, { questions, personTodos: withOwnerConfirmation(task.personTodos, questions) });
   }
 
   private async probeAcceptance(taskId: string, plan: readonly (string | null)[] | null): Promise<void> {

@@ -46,6 +46,7 @@ export type {
   HandoverGapCode,
   ManualCheckNote,
   TaskBudget,
+  ReviewReturns,
   TaskQuestion,
   TaskSpent,
   TaskStack,

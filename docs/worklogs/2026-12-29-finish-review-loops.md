@@ -1,0 +1,35 @@
+# Review loops end, and the owner confirms only what is theirs
+
+Date: 2026-12-29 · Status: DONE
+
+## Goal
+A review that keeps finding the same problem must change how the work is done, not ask for one more patch. A person confirms only choices about money, stored data or permissions.
+
+## Success criteria
+- S1: a finding outside the criteria comes with a command that shows it; Agent Fleet runs it on the fix and sends the work back without a review while it fails.
+- S2: the second review in a row that blocks on the same file starts a diagnosis, and the next round runs on a stronger model.
+- S3: the third time the task stops, with the problem, its cause and a proposal in plain words.
+- S4: an ordinary choice of the developer makes no box; choices about money, data or permissions share one box.
+- S5: criteria that stay unmet keep the ladder they had.
+
+## Decisions
+- "The same problem" is the same file named in a finding. Two different bugs in one file can count as one; the cost is an earlier diagnosis, and at the third time a stop.
+- The command of a finding is run once per review, because the command itself can be wrong. After that the review judges again.
+- A developer can report a money choice as an ordinary one, so a few words (price, payment, delete, permission) also make it the owner's.
+- Boxes already on open pull requests stay as they are.
+- The stronger model is `escalationModel`, else Opus when the last run was not on it.
+
+## Result
+```
+vitest (whole repository)          1674 passed
+stuck-check                        41/41, twice (R1 and R2 are new)
+review-stop-check                  54/54
+rescue-check                       21/21
+fix-task-ready-check               64/64
+needs-you-only-real-work-check     19/19
+setup-gate-check                   60/60
+typecheck, lint                    clean
+```
+- B9 of stuck-check failed at first: the two new scenarios made the check run past a minute, so the guard's own timer used up the hourly prune. The check now turns that timer off; the original code passed 39/39 twice.
+- Agents in these checks are fake. How a real reviewer writes the `Chạy lại:` line is not proven.
+- `review-loop-check.mjs` uses real agents; it stopped because the task wrote no `review.md`. It was not run again and not compared with master.

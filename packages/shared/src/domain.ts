@@ -173,6 +173,7 @@ export interface Task {
   codeReviewRunId?: string | null | undefined;
   codeReviewed?: boolean | undefined;
   codeReviewBlocks?: number | undefined;
+  reviewReturns?: ReviewReturns | null | undefined;
   // How often the code review or QC ended without writing its report, and whether the code review
   // never came through at all (a person must read the code).
   missingReports?: { codeReview: number; qc: number } | undefined;
@@ -338,11 +339,20 @@ export interface LedgerRound {
   tried?: string[] | undefined;
 }
 
+// How often reviews in a row sent the work back for the same problem, where it was, and the
+// commands that show it; isRerun once Agent Fleet has run those on the developer's fix.
+export interface ReviewReturns {
+  count: number;
+  places: string[];
+  commands: string[];
+  isRerun: boolean;
+}
+
 export interface TaskQuestion {
   id: string;
   question: string;
   assumed: string;
-  impact: "low" | "high";
+  impact: "low" | "high" | "owner";
   status: "assumed" | "open" | "answered";
   answer: string | null;
   round: number;

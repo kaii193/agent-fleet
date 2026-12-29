@@ -784,12 +784,13 @@ export class PullRequestReviewer {
     this.host.notify(this.list());
   }
 
-  // Oldest first, so each one sees where the older ones stand now.
+  // Oldest first, so each one sees where the older ones stand now. A worker that only reviews merges
+  // and fixes nothing, so an older one would hold the others for as long as a person leaves it open.
   private orderSharedFiles(): void {
     const oldestFirst = [...this.reviews.values()].sort((left, right) => left.number - right.number);
     for (const { id } of oldestFirst) {
       const review = this.reviews.get(id);
-      if (review && review.decision !== "merged") this.patch(review, { worksAfter: this.earlierOnSameFiles(review, oldestFirst) });
+      if (review && review.decision !== "merged") this.patch(review, { worksAfter: this.host.isMergeEnabled() ? this.earlierOnSameFiles(review, oldestFirst) : null });
     }
   }
 
@@ -1056,7 +1057,7 @@ export class PullRequestReviewer {
     if ("spec" in written) {
       try {
         await this.host.rewriteFixTask(taskId, written.spec);
-        this.patch(review, { fixError: null });
+        this.patch(review, { fixError: null, fixProblems: [...(this.current(review).fixProblems ?? []).slice(0, -1), problem] });
       } catch (error) {
         if (!(error instanceof TaskError)) throw error;
         await this.closeAndGiveUp(review, taskId, `task sửa không viết lại được (${error.message})`);

@@ -23,9 +23,10 @@ interface FleetOptions {
   reviewCostUsd?: number;
   fixCostUsd?: number;
   waitsFor?: (url: string) => string | null;
+  isMergeEnabled?: boolean;
 }
 
-function openFleet(files: Record<number, string[]>, { reviewCostUsd = 1, fixCostUsd = 3, waitsFor = () => null }: FleetOptions = {}) {
+function openFleet(files: Record<number, string[]>, { reviewCostUsd = 1, fixCostUsd = 3, waitsFor = () => null, isMergeEnabled = true }: FleetOptions = {}) {
   const open = new Map<number, OpenPullRequest>(Object.entries(files).map(([key, changed]) => [Number(key), { number: Number(key), title: `Change ${key}`, url: urlOf(Number(key)), body: "", headRef: `feat/pr-${key}`, headSha: `sha-${key}-1`, baseRef: "dev", isDraft: false, labels: [], mergeable: "MERGEABLE", checks: "passing", failingChecks: [], files: changed }]));
   const runs = new Map<string, Run>();
   const running: Array<{ number: number; run: Run; prompt: string }> = [];
@@ -45,7 +46,7 @@ function openFleet(files: Record<number, string[]>, { reviewCostUsd = 1, fixCost
     findRun: (runId) => runs.get(runId),
     removeRunWorktree: async () => undefined,
     isEnabled: () => true,
-    isMergeEnabled: () => true,
+    isMergeEnabled: () => isMergeEnabled,
     testAccountsOf: () => [],
     fixTasksOf: (url) => fixTasks.filter(({ spec }) => spec.url === url).map(({ task }) => task),
     fixTaskStandingOf: (_projectId, taskId) => ({ isRunning: fixTasks.find(({ task }) => task.id === taskId)?.task.stage === "developing", stop: null }),
@@ -220,6 +221,12 @@ describe("pull requests that change the same files", () => {
 
   it("do not wait for each other when the older one is built on the newer one", async () => {
     const fleet = openFleet({ 114: [POSTING], 117: [POSTING] }, { waitsFor: (url) => (url === urlOf(114) ? urlOf(117) : null) });
+    await fleet.reviewer.poll();
+    expect(fleet.running()).toEqual([114, 117]);
+  });
+
+  it("are all reviewed when the worker only reviews", async () => {
+    const fleet = openFleet({ 114: [POSTING], 117: [POSTING] }, { isMergeEnabled: false });
     await fleet.reviewer.poll();
     expect(fleet.running()).toEqual([114, 117]);
   });

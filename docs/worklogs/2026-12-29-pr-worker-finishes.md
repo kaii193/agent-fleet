@@ -10,7 +10,7 @@ A pull request no longer goes around "review, fix task, review again" without an
 
 - C1 From the second review round only a severe finding holds the merge. Another wording that reaches the same code as an earlier finding is a new finding, not the earlier one left unfixed.
 - C2 One fix task for review findings and one for CI per pull request; a refused task does not count, a conflict does not either, three in total. After that a person gets it.
-- C3 Reviews and fix tasks of one pull request stop at 15 USD; a fix task gets only what is left.
+- C3 No fix task starts once the reviews and fix tasks of one pull request cost 15 USD; a fix task gets only what is left.
 - C4 Open pull requests into the same branch that change the same files are reviewed and fixed one after another, oldest first. One that is ready still merges. None waits for one that needs a person or that itself waits for another.
 - C5 A test file that is new in the pull request does not hold it as "old test changed".
 - C6 The task with deferred findings stays On hold until a person starts it.
@@ -23,6 +23,9 @@ A pull request no longer goes around "review, fix task, review again" without an
 - The limit is checked before a fix starts and between its rounds, so one running round can go over it.
 - The cost of reviews made before this version is not known and counts as 0.
 - Fewer rounds means that some rare findings are merged as notes. That is the intended trade.
+- A review of a new commit still runs past 15 USD: without it a pull request that a person fixed could not merge.
+- Known limit: an older pull request whose CI never ends keeps newer ones on the same files waiting.
+- In review-only mode nothing waits for an older pull request, because nothing there merges or fixes it.
 - Files under `docs/` and Markdown files do not count as shared files.
 - Expectations changed on purpose, because the rule changed: `scripts/e2e/review-stop-check.ts` (round 2 instead of 3, no second fix task, follow-up stays On hold). Its fake pull requests, and those of `fix-task-ready-check`, now really change the old tests their task recorded. Fake pull requests in two other tests got files of their own.
 

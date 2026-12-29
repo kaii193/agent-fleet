@@ -82,6 +82,14 @@ export function unprovenReasonsOf(task: Task): MergeReason[] {
   ];
 }
 
+// The task stopped with a blocking result, and the pull request then moved on to a commit the task did
+// not push: the result says nothing about that commit.
+export function isVerdictOutdated(task: Task, url: string, headSha: string, isMoving: boolean): boolean {
+  if (isMoving || task.reviewVerdict !== "blocking") return false;
+  const pushedByTask = task.landings.filter((landing) => landing.prUrl === url).map((landing) => landing.agentHead);
+  return pushedByTask.length > 0 && pushedByTask.every((head) => Boolean(head) && head !== headSha);
+}
+
 export function mayMergeByItself(task: Task): boolean {
   return task.risk !== "high" && isProven(task);
 }

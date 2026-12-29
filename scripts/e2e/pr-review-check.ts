@@ -60,7 +60,7 @@ const pullRequest = (number: number, title: string, headSha: string, patch: Part
   mergeable: "MERGEABLE",
   checks: "passing",
   failingChecks: [],
-  files: ["src/feature.ts"],
+  files: [`src/feature-${number}.ts`],
   ...patch,
 });
 let openPullRequests: OpenPullRequest[] = [

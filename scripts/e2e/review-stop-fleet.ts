@@ -19,7 +19,8 @@ import { createFakeRepository, git, urlOf, type FakeRepository } from "./setup-g
 
 const CART = "export const total = (items) => items.length;\n";
 export const OLD_TEST_FILE = "test/cart.test.mjs";
-const CART_TEST = 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { total } from "../src/cart.mjs";\n\ntest("counts the items", () => assert.equal(total([1, 2]), 2));\n';
+export const oldTestFileOf = (number: number) => `test/old-${number}.test.mjs`;
+export const CART_TEST = 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { total } from "../src/cart.mjs";\n\ntest("counts the items", () => assert.equal(total([1, 2]), 2));\n';
 const SUPERVISOR_PROOF_PATTERN = /^Proof (\d+): `<command>` \| none {3}\(for: (.*)\)$/gm;
 const CRITERION_COMMAND_PATTERN = /Proof:\s*[^`]*`([^`]+)`/;
 const FIXED_PULL_REQUEST_PATTERN = /https:\/\/fake\.invalid\/pr\/(\d+)/;
@@ -54,9 +55,9 @@ export interface ReviewFleet {
   script: ReviewScript;
 }
 
-export function createShop(work: string): FakeRepository {
+export function createShop(work: string, changeOldTest: readonly number[] = []): FakeRepository {
   const shop = createFakeRepository(join(work, "shop-github"), join(work, "shop"));
-  commitFiles(shop, "main", { [CART_FILE]: CART, [OLD_TEST_FILE]: CART_TEST }, "add the cart");
+  commitFiles(shop, "main", { [CART_FILE]: CART, [OLD_TEST_FILE]: CART_TEST, ...Object.fromEntries(changeOldTest.map((number) => [oldTestFileOf(number), CART_TEST])) }, "add the cart");
   return shop;
 }
 

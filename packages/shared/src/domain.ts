@@ -595,6 +595,14 @@ export interface PullRequestHeadChanges {
   lines: string[];
 }
 
+export type PullRequestProblem = "conflict" | "failing-ci" | "review-findings";
+
+// An older open pull request that changes the same files.
+export interface EarlierPullRequest {
+  number: number;
+  files: string[];
+}
+
 export interface PullRequestReview {
   id: string;
   projectId: string;
@@ -626,6 +634,13 @@ export interface PullRequestReview {
   checkedAt: string;
   mergedAt?: string | null;
   fixTaskIds?: string[];
+  // What each task of fixTaskIds was made for; shorter than that list for tasks made before this was kept.
+  fixProblems?: PullRequestProblem[];
+  // What the agent reviews of this pull request cost, in US dollars.
+  reviewCostUsd?: number;
+  // How often the review of this commit was started again because its run broke off.
+  reviewRetries?: { sha: string; count: number } | null;
+  worksAfter?: EarlierPullRequest | null;
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
   fixTaskStop?: string | null;

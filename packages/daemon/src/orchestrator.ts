@@ -75,7 +75,7 @@ import { RunWatchdog, type WatchdogTrip } from "./run-watchdog.ts";
 import { computerBootedAt, isProcessAlive, killProcessTree, processStartedAt } from "./process-tree.ts";
 import { endRunProcesses, RUN_ID_ENV, type EndedRunProcesses, type RunProcessEnder } from "./run-processes.ts";
 import { activeMsOf, downtimeMs, remainingGoalRounds, replacementOf, resumePromptOf } from "./run-continuation.ts";
-import { isVerdictOutdated, mayMergeByItself, unprovenReasonsOf, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
+import { isVerdictOutdated, mayMergeByItself, reasonsWithoutVerdictOf, unprovenReasonsOf, LEGACY_TASK_GUIDE_PATH, TASK_GUIDE_PATH, type VerificationOutcome } from "./task-coordinator.ts";
 import { lockLandingGit, RepoLock } from "./repo-lock.ts";
 import { worktreeBranchName } from "./worktree-cleanup.ts";
 import { hashText, readTeamFile, resolveTeamFile, serializeTeam, slugify, TeamFileError, writeTeamFile, type RiskWorkflows } from "./team-file.ts";
@@ -625,9 +625,10 @@ export class RunOrchestrator {
         const task = this.taskOpening(url);
         return task ? unprovenReasonsOf(task) : null;
       },
-      isTaskVerdictOutdated: (url, headSha) => {
+      outdatedVerdictReasonsOf: (url, headSha) => {
         const task = this.taskOpening(url);
-        return task !== undefined && isVerdictOutdated(task, url, headSha, isTaskMoving(task, this.rescuerActsOn(this.projectOfPullRequest(url).id)));
+        if (!task || !isVerdictOutdated(task, url, headSha, isTaskMoving(task, this.rescuerActsOn(this.projectOfPullRequest(url).id)))) return null;
+        return reasonsWithoutVerdictOf(task);
       },
       readHeadChanges: (request) => this.readHeadChanges(request),
       suspectChangesOf: (url, atHead) => {

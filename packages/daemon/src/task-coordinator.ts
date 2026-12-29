@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, Task, TaskCardNote, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
+import type { HandoverGap, LandingPullRequest, MergeReason, PersonTodoKind, TaskCheckResult, ProofCheck, RunEvent, AntiStuckSettings, LedgerRound, StopKind, TaskBudget, TaskQuestion, TestAccount, AgentProfile, FailureKind, Project, ReviewVerdict, Run, RunRole, StepRole, SweepTaskNote, ReviewReturns, Task, TaskCardNote, TaskClosure, TaskClosureReference, TaskDecision, TaskRescueAttempt, TaskRescueGiveUp, TaskDocument, TaskDocuments, TaskGoal, TaskLanding, TaskMode, TaskPriority, TaskRecovery, TaskRisk, TaskSource, TaskStack, Workflow, WorkflowStep } from "@agent-fleet/shared";
 import { acceptanceProofOf, canMarkDoneElsewhere, criteriaOf, criterionProofsOf, existingProofFilesOf, isDoneElsewhere, isDoneForDependents, isNothingToDo, isSameCardNote, localImagesOf, mergePersonTodos, openSetupTodos, PERSON_TODO_HEADING, personTodosOfKind, personTodoText, readPersonTodo, sectionOf, PROOF_SECTION_HEADING, proofGapOf, handoverGapOf, readSuspectChange, rejectionTextFor, suspectSummaryOf, suspectTodoOf, USER_TEST_HEADING, userTestOf, withoutLocalImages, writtenSummaryOf } from "@agent-fleet/shared";
 import { z } from "zod";
 import { BLOCKED_AND_QUESTIONS_INSTRUCTION, GOAL_VERDICT_INSTRUCTION, readBlocked, readQuestions } from "./goal-verdict.ts";
@@ -2326,14 +2326,15 @@ export class TaskCoordinator {
 
   // QC proved the behaviour; one code review of the diff, on another model when set, looks at what
   // QC does not: bugs outside the criteria, security, contracts between repositories.
+  private awaitsCodeReview(task: Task): boolean {
+    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
+    return this.antiStuckOf(task).codeReview && this.isEnforcing(task) && criteria.length > 0 && !task.codeReviewed && hasReviewStep(task);
+  }
+
   private async startCodeReview(taskId: string): Promise<boolean> {
     const task = this.requireTask(taskId);
-    const settings = this.antiStuckOf(task);
-    const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
-    if (!settings.codeReview || !this.isEnforcing(task) || criteria.length === 0 || task.codeReviewed) return false;
-    if ((task.codeReviewBlocks ?? 0) >= MAX_CODE_REVIEW_BLOCKS) return false;
     const reviewStep = task.steps.find((step) => step.role === "review");
-    if (!reviewStep) return false;
+    if (!reviewStep || !this.awaitsCodeReview(task)) return false;
     const directory = this.taskDirectory(taskId);
     const path = join(directory, CODE_REVIEW_FILE);
     const diffs = task.devRunIds.map((runId) => join(directory, DIFF_DIRECTORY, `${this.host.requireProject(this.host.requireRun(runId).projectId).name}.diff`));
@@ -2391,14 +2392,15 @@ export class TaskCoordinator {
     const summary = SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? "Review code thấy lỗi phải sửa.";
     this.update(taskId, { codeReviewBlocks: blocks, reviewVerdict: "blocking", reviewSummary: `Review code: ${summary}` });
     this.countReviewReturn(taskId, report, [], "code");
-    if (blocks >= MAX_CODE_REVIEW_BLOCKS) {
+    if (await this.changeCourseOnSameProblem(taskId, path)) {
+      await this.host.persist();
+      return;
+    }
+    const isSameProblem = (this.requireTask(taskId).reviewReturns?.count ?? 0) >= DIAGNOSE_AT_RETURN;
+    if (blocks >= MAX_CODE_REVIEW_BLOCKS && !isSameProblem) {
       // Two rounds of code review findings: the work lands, with the findings for the person.
       this.update(taskId, { codeReviewed: true, personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
       await this.finishStep(taskId);
-      return;
-    }
-    if (await this.changeCourseOnSameProblem(taskId, path)) {
-      await this.host.persist();
       return;
     }
     await this.startFixRound(taskId, path);
@@ -2419,17 +2421,17 @@ export class TaskCoordinator {
       return false;
     }
     if (returns.count >= STOP_AT_RETURN) {
-      await this.finishAsDraft(taskId, "stalled", reason, await this.sameProblemLine(task, returns.count));
+      await this.finishAsDraft(taskId, "stalled", reason, await this.sameProblemLine(task, returns));
       return true;
     }
-    if (task.diagnosesUsed > 0) return false;
-    this.update(taskId, { ladderStep: 0 });
+    if (task.diagnosesUsed >= MAX_DIAGNOSES || task.diagnosisCount >= MAX_DIAGNOSES) return false;
+    this.update(taskId, { ladderStep: 0, reviewReturns: { ...returns, isDiagnosed: true } });
     await this.recoverOrPark(taskId, "review", `${reason}. Patching the reported cases did not work: find the root cause and propose a different approach that covers the whole kind of problem, not another special case.`);
     return true;
   }
 
-  private async sameProblemLine(task: Task, count: number): Promise<string> {
-    const diagnosis = await this.readMasked(join(this.taskDirectory(task.id), DIAGNOSIS_FILE));
+  private async sameProblemLine(task: Task, { count, isDiagnosed }: ReviewReturns): Promise<string> {
+    const diagnosis = isDiagnosed ? await this.readMasked(join(this.taskDirectory(task.id), DIAGNOSIS_FILE)) : null;
     const cause = SUMMARY_PATTERN.exec(diagnosis ?? "")?.[1]?.trim();
     return `Cùng một lỗi đã bị review trả lại ${count} lần liền: ${task.reviewSummary ?? "xem báo cáo review"}${cause ? ` Nguyên nhân gốc theo chẩn đoán: ${cause}` : ""} Đề xuất: đổi cách làm hoặc nới yêu cầu cho phần này, rồi trả lời để agent chạy tiếp.`;
   }
@@ -2613,6 +2615,7 @@ export class TaskCoordinator {
       const previous = this.host.requireRun(previousId);
       const project = this.host.requireProject(previous.projectId);
       const agent = this.host.devAgentFor(project.id) ?? stepAgent;
+      const strongerModel = this.modelAfterDiagnosis(this.requireTask(taskId), previous);
       const goal = this.goalFor(task, project);
       const instructions = [
         `You are the developer for agent-fleet task "${task.title}" in repository ${project.name}, round ${task.reviewRound + 2}.`,
@@ -2640,8 +2643,8 @@ export class TaskCoordinator {
         goalRounds: goal ? (task.goal?.rounds ?? DEFAULT_GOAL_ROUNDS) : null,
         reuseRunId: previousId,
         extraDirs: [directory],
-        model: ladder.model,
-        resumeSessionId: this.resumableSession(this.requireTask(taskId), previous),
+        model: ladder.model ?? strongerModel,
+        resumeSessionId: strongerModel ? null : this.resumableSession(this.requireTask(taskId), previous),
       });
       replacements.set(previousId, run.id);
     }
@@ -2780,6 +2783,7 @@ export class TaskCoordinator {
         `A diagnosis found the root cause and a new approach: ${diagnosisPath}. Follow its "Next approach"; do not repeat what already failed.`,
         "Your earlier work is already in this worktree; build on it rather than starting over. Resolve any conflict markers so both sides keep working.",
         this.describeFailedFleetRun(task),
+        describeRerunCommands(task),
         describeFeatureWorktree(task),
         describeEarlierWork(task, this.tasks.get(task.stack?.taskId ?? "")?.title),
         describeDecisions(task),
@@ -3615,7 +3619,7 @@ export class TaskCoordinator {
     // A choice never stops the work. Reviews judge the ordinary ones; one about money, stored data
     // or permissions becomes a box the owner ticks before the merge.
     const questions = [...task.questions, ...added];
-    this.update(taskId, { questions, personTodos: withOwnerConfirmation(task.personTodos, questions) });
+    this.update(taskId, { questions, personTodos: withOwnerConfirmation(task.personTodos, questions, this.awaitsCodeReview(task)) });
   }
 
   private async probeAcceptance(taskId: string, plan: readonly (string | null)[] | null): Promise<void> {

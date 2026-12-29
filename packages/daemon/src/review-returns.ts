@@ -61,5 +61,5 @@ export function isSafeToRerun(command: string): boolean {
 export function countReturn(earlier: ReviewReturns | null | undefined, report: string, commands: readonly string[], by: "qc" | "code"): ReviewReturns {
   const places = placesBlockedIn(report);
   const isSameProblem = earlier?.places.some((place) => places.some((other) => isSamePlace(place, other))) === true;
-  return { count: isSameProblem ? earlier.count + 1 : 1, places, commands: [...new Set([...commands, ...rerunCommandsIn(report)])], isRerun: false, by };
+  return { count: isSameProblem ? earlier.count + 1 : 1, places, commands: [...new Set([...commands, ...rerunCommandsIn(report)])], isRerun: false, by, isDiagnosed: isSameProblem && earlier.isDiagnosed === true };
 }

@@ -286,10 +286,11 @@ Progress at any step resets the ladder to the bottom, not the budget.
 
 ### 5.12 Non-blocking questions
 
-A developer can end with `Question: <question> — assumed: <assumption> — impact: low|high` and continue with the other criteria.
+A developer can end with `Question: <question> — assumed: <assumption> — impact: low|high|owner` and continue with the other criteria.
 
-- **low** (naming, order, wording): the agent proceeds on its assumption; the assumption is listed in the pull request as a decision for the person to confirm.
-- **high** (behaviour, data, API, anything a criterion depends on): the work goes on too. The pull request lists it under "Assumptions the developers made" and adds a box `Xác nhận lựa chọn của developer: …` that the person ticks; the PR Reviewer Worker does not merge while it is unticked.
+- **low** (naming, order, wording): the agent proceeds on its assumption; the assumption is listed in the pull request.
+- **high** (behaviour, data, API, anything a criterion depends on): the work goes on too. The pull request lists it under "Assumptions the developers made" and the code review judges it. Only when no code review will run does it need the person.
+- **owner** (money, stored data, who may do something; a few words also make a **high** one the owner's): one box `Xác nhận giúp lựa chọn của developer: …` for the whole pull request; the PR Reviewer Worker does not merge while it is unticked.
 
 The agent never weakens a criterion or moves it to manual checks to get past a question; only a person changes what is expected.
 

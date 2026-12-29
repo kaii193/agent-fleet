@@ -103,6 +103,8 @@ describe("choices the developer made", () => {
     [asked("Which role can edit orders?", "admin", "high"), true],
     [asked("Apply the discount before or after the shipping fee?", "before", "high"), true],
     [asked("Có tính thuế VAT không?", "có", "high"), true],
+    [asked("Ai được xem số điện thoại của khách?", "chủ tin", "high"), true],
+    [asked("Tên tiền tố của khoá cache là gì?", "gf", "high"), false],
     [asked("Migrate the button to the new component?", "yes", "high"), false],
     [asked("Should the dropdown show sample data?", "yes", "high"), false],
     [asked("Load the data on open or on scroll?", "on open", "high"), false],
@@ -115,10 +117,17 @@ describe("choices the developer made", () => {
 
   it("puts every owner choice in one box and keeps the other boxes", () => {
     const setup = "[before-merge] Thêm khoá vào server";
-    const one = withOwnerConfirmation([setup], [asked("Giá có VAT không?", "có", "high")]);
-    const both = withOwnerConfirmation(one, [asked("Giá có VAT không?", "có", "high"), asked("Ai được xoá tin?", "chủ tin", "owner"), asked("Đặt nút ở đâu?", "trên", "high")]);
+    const one = withOwnerConfirmation([setup], [asked("Giá có VAT không?", "có", "high")], true);
+    const both = withOwnerConfirmation(one, [asked("Giá có VAT không?", "có", "high"), asked("Ai được xoá tin?", "chủ tin", "owner"), asked("Đặt nút ở đâu?", "trên", "high")], true);
     expect(both).toHaveLength(2);
     expect(both[1]).toContain("Giá có VAT không? → đã chọn: có; Ai được xoá tin? → đã chọn: chủ tin");
-    expect(withOwnerConfirmation([setup], [asked("Đặt nút ở đâu?", "trên", "high")])).toEqual([setup]);
+    expect(withOwnerConfirmation([setup], [asked("Đặt nút ở đâu?", "trên", "high")], true)).toEqual([setup]);
+  });
+
+  it("asks about an ordinary behaviour choice when no code review will judge it", () => {
+    const question = asked("Send an e-mail on every edit?", "yes", "high");
+    expect(withOwnerConfirmation([], [question], true)).toEqual([]);
+    expect(withOwnerConfirmation([], [question], false)).toHaveLength(1);
+    expect(withOwnerConfirmation([], [asked("Tên nút là gì?", "Lưu", "low")], false)).toEqual([]);
   });
 });

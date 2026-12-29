@@ -122,6 +122,8 @@ interface Plan {
   qcFinding?: (round: number) => { text: string; rerun?: string } | null;
   // The code review blocks the first time it runs.
   codeReviewBlocksOnce?: boolean;
+  // How many code reviews in a row block on the same line.
+  codeReviewBlocks?: number;
   // The code reviews, by number, that write a report; the others end without one.
   codeReviewWritesOnly?: number[];
   // QC, by run number, ends without a report.
@@ -197,6 +199,8 @@ const plans: Record<string, Plan> = {
   "Patches one case at a time": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `case ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => ({ text: `src/cli.mjs:${round} câu thứ ${round} vẫn mất giá` }) },
   "Hands over the same bug": { criteria: ["c1"], dev: (round, worktree) => write(worktree, round < 3 ? `other-${round}.txt` : "feature.txt", "x\n"), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 3 ? { text: "accept.mjs:1 thiếu tính năng", rerun: "node accept.mjs" } : null) },
   "Stops, then gets an answer": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `try ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
+  "Code review finds it twice": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `real ${round}\n`), met: () => ["c1"], qcCommand: GATE, codeReviewBlocks: 2 },
+  "Diagnosed before": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `v ${round}\n`), met: (round) => (round >= 4 ? ["c1"] : []), qcCommand: GATE, qcFinding: (round) => (round >= 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -230,7 +234,7 @@ function act(role: string, title: string, text: string, worktree: string, model:
     codeReviews.set(title, reviews);
     if (plan.codeReviewWritesOnly !== undefined && !plan.codeReviewWritesOnly.includes(reviews)) return "done";
     const path = /Write your report to exactly (\S+?)\.?\s/.exec(text)?.[1];
-    const isBlocking = plan.codeReviewBlocksOnce === true && reviews === 1;
+    const isBlocking = (plan.codeReviewBlocksOnce === true && reviews === 1) || reviews <= (plan.codeReviewBlocks ?? 0);
     if (path) writeFileSync(path, `# Review code\n\n${isBlocking ? "- calc.mjs:3 chia cho 0 khi giỏ hàng rỗng\n" : "Không có lỗi chặn.\n"}\n## Gợi ý\n- none\n\nSummary: ${isBlocking ? "Chia cho 0 khi giỏ rỗng." : "Ổn"}\nVerdict: ${isBlocking ? "blocking" : "clear"}\n`);
     return "done";
   }
@@ -412,6 +416,8 @@ const qcForgets = await create("QC forgets its report", "calc");
 const byHandTask = await create("Looks right by hand", "calc");
 const patches = await create("Patches one case at a time", "calc");
 const sameBug = await create("Hands over the same bug", "calc");
+const codeTwice = await create("Code review finds it twice", "calc");
+const diagnosedBefore = await create("Diagnosed before", "lands");
 await waitForChecks([passes.id, cannotRun.id]);
 await runUntilSettled([passes.id, cannotRun.id]);
 
@@ -421,7 +427,7 @@ check("T4 an acceptance command that already passes on the target branch is reco
 const unrunnable = byId(cannotRun.id);
 check("T5 an acceptance command that cannot run here stops the task at intake, before any round, for a person, with a stop report", unrunnable.stage === "failed" && unrunnable.stopKind === "probe" && unrunnable.needsPerson !== null && !unrunnable.isRetryable && unrunnable.spent.rounds === 0 && unrunnable.devRunIds.length === 0 && existsSync(join(WORK, "tasks", cannotRun.id, "stop.md")), `stage=${unrunnable.stage} stop=${unrunnable.stopKind} rounds=${unrunnable.spent.rounds} reason=${(unrunnable.failureReason ?? "").slice(0, 120)}`);
 
-const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id, runsProduct.id, noCodeReport.id, forgetsOnce.id, qcForgets.id, byHandTask.id, patches.id, sameBug.id];
+const firstWave = [never.id, back.id, blocked.id, budget.id, flaky.id, regress.id, narrow.id, questions.id, dead.id, shadow.id, budgetDraft.id, contradict.id, cheats.id, wrongQc.id, editsTest.id, noOutput.id, buildsUp.id, codeBug.id, runsProduct.id, noCodeReport.id, forgetsOnce.id, qcForgets.id, byHandTask.id, patches.id, sameBug.id, codeTwice.id, diagnosedBefore.id];
 await orchestrator.startTasks(firstWave);
 await runUntilSettled(firstWave);
 
@@ -450,6 +456,18 @@ check(
   "R2 Agent Fleet runs the command that shows the bug on the fix: while it fails the work goes back without another review",
   sameBugTask.stage === "done" && sameBugTask.stopKind === null && devRounds.get("Hands over the same bug") === 3 && reviewRounds.get("Hands over the same bug") === 2,
   `stage=${sameBugTask.stage} stop=${sameBugTask.stopKind} devRounds=${devRounds.get("Hands over the same bug")} reviews=${reviewRounds.get("Hands over the same bug")}`,
+);
+const codeTwiceTask = byId(codeTwice.id);
+check(
+  "R4 a code review that blocks twice for the same problem gets a diagnosis, a stronger model and another code review, instead of landing with the bug",
+  codeTwiceTask.stage === "done" && codeTwiceTask.stopKind === null && diagnosed.has("Code review finds it twice") && codeReviews.get("Code review finds it twice") === 3 && JSON.stringify(devModels.get("Code review finds it twice")) === JSON.stringify(["default", "default", "fake-strong-model"]) && !codeTwiceTask.personTodos.some((todo) => todo.includes("review code còn lại")),
+  `stage=${codeTwiceTask.stage} stop=${codeTwiceTask.stopKind} diagnosed=${diagnosed.has("Code review finds it twice")} codeReviews=${codeReviews.get("Code review finds it twice")} models=${JSON.stringify(devModels.get("Code review finds it twice"))} todos=${JSON.stringify(codeTwiceTask.personTodos)}`,
+);
+const diagnosedBeforeTask = byId(diagnosedBefore.id);
+check(
+  "R5 a diagnosis of an unmet criterion does not stand in for one of a problem reviews repeat later: that one is diagnosed too and gets a stronger model",
+  diagnosedBeforeTask.stopKind === "stalled" && diagnosedBeforeTask.diagnosesUsed === 2 && devModels.get("Diagnosed before")?.at(-1) === "opus",
+  `stop=${diagnosedBeforeTask.stopKind} diagnoses=${diagnosedBeforeTask.diagnosesUsed} models=${JSON.stringify(devModels.get("Diagnosed before"))} ledger=${diagnosedBeforeTask.ledger.map((round) => round.judgement.split(":")[0]).join(" / ")} summary=${diagnosedBeforeTask.failureSummary}`,
 );
 const backTask = byId(back.id);
 check(
@@ -643,7 +661,7 @@ check(
 const questionTask = byId(questions.id);
 check(
   "T11 questions never stop a running task: both become assumptions in the pull request, and one about money is a box the person ticks before merging",
-  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions the developers made") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] [before-merge] Xác nhận giúp lựa chọn về tiền, dữ liệu hoặc quyền: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
+  questionTask.stage === "done" && questionTask.stopKind === null && (draftOf("Asks questions")?.body ?? "").includes("## Assumptions the developers made") && (draftOf("Asks questions")?.body ?? "").includes("- [ ] [before-merge] Xác nhận giúp lựa chọn của developer: show prices with VAT? → đã chọn: yes") && draftOf("Asks questions")?.draft === false,
   `stage=${questionTask.stage} stop=${questionTask.stopKind} questions=${JSON.stringify(questionTask.questions.map((question) => `${question.impact}:${question.status}`))}`,
 );
 const shadowTask = byId(shadow.id);

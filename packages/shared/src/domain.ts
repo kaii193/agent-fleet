@@ -348,6 +348,8 @@ export interface ReviewReturns {
   isRerun: boolean;
   // Who sent the work back last: only a clear review of the same kind ends the count.
   by: "qc" | "code";
+  // A diagnosis looked for the root cause of this problem, not of an earlier one.
+  isDiagnosed?: boolean | undefined;
 }
 
 export interface TaskQuestion {

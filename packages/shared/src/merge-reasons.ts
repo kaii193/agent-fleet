@@ -25,6 +25,8 @@ const PERSON_MERGES = "Cần bạn xem rồi merge";
 const TEST_FILE_PATTERN = /(?:^|\/)(?:[^/]+\.(?:[\w-]+-)?(?:test|spec|cy)\.[cm]?[jt]sx?|test_[^/]+\.py|[^/]+_test\.(?:py|go)|[^/]+_spec\.rb)$/i;
 // What tests read or replace, whatever the file is called.
 const TEST_DATA_FOLDER_PATTERN = /(?:^|\/)(?:(?:__)?(?:fixtures?|snapshots?|mocks?)(?:__)?|testdata|fakes?|stubs?)\//i;
+// pytest loads only this exact name, in any folder. In .github/ it is a file of the CI, which only a person may confirm.
+const CONFTEST_PATTERN = /^(?!\.github\/)(?:.*\/)?conftest\.py$/;
 const KIND_WORDS: ReadonlyArray<readonly [string, SuspectKind]> = [
   ["CI or test config", "config"],
   ["existing test", "test"],
@@ -62,11 +64,21 @@ export function isTestFile(path: string): boolean {
   return TEST_FILE_PATTERN.test(path) && !TEST_DATA_FOLDER_PATTERN.test(path);
 }
 
-// The one kind of change an agent review may confirm instead of a person. The path is checked too: a
-// line saved by an older version calls every file of a test folder an existing test.
+export function isConftest(path: string): boolean {
+  return CONFTEST_PATTERN.test(path);
+}
+
+export function isConftestChange(line: string): boolean {
+  const change = readSuspectChange(line);
+  return change?.kind === "config" && change.verb === "changed" && isConftest(change.path);
+}
+
+// The changes an agent review may confirm instead of a person: an existing test, or the conftest.py
+// its tests load. The path is checked too: a line saved by an older version calls every file of a
+// test folder an existing test.
 export function isExistingTestChange(line: string): boolean {
   const change = readSuspectChange(line);
-  return change?.kind === "test" && change.verb === "changed" && isTestFile(change.path);
+  return (change?.kind === "test" && change.verb === "changed" && isTestFile(change.path)) || isConftestChange(line);
 }
 
 function changeKeyOf(line: string): string | null {

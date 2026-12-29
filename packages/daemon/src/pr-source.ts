@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { runGit } from "./git.ts";
 import { STATUS_COMMENT_MARKER, type MergeableState, type OpenPullRequest, type PullRequestBody, type PullRequestSource } from "./pr-reviewer.ts";
-import { failingCheckNamesOf, summarizeChecks } from "./task-sweep.ts";
+import { failingCheckNamesOf, summarizeChecks, withoutReplacedRuns } from "./task-sweep.ts";
 
 const GH_TIMEOUT_MS = 120_000;
 const MAX_LISTED = 50;
@@ -129,7 +129,7 @@ export const ghPullRequestSource: PullRequestSource = {
   },
   async failureLog(repoPath, number) {
     const rollup = rollupSchema.parse(JSON.parse(await runGh(["pr", "view", String(number), "--json", "statusCheckRollup"], repoPath)));
-    const failing = (rollup.statusCheckRollup ?? []).filter((check) => FAILING_CONCLUSIONS.has(check.conclusion ?? "") || FAILING_CONCLUSIONS.has(check.state ?? ""));
+    const failing = withoutReplacedRuns(rollup.statusCheckRollup ?? []).filter((check) => FAILING_CONCLUSIONS.has(check.conclusion ?? "") || FAILING_CONCLUSIONS.has(check.state ?? ""));
     const sections: string[] = [];
     for (const check of failing) {
       const name = check.name ?? check.context ?? "unnamed check";

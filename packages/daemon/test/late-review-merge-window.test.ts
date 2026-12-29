@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => removeFolder(dataDir));
 
-// Two pull requests at round 3: the first may merge, the second is still being reviewed.
+// Two pull requests at a late round: the first may merge, the second is still being reviewed.
 async function openReviewer({ canCreateTask = true, earlierTask = false } = {}) {
   const reportPath = join(dataDir, "pr-reviews", "shop-2.md");
   const saved = (number: number, url: string, changes: object) => {
@@ -65,8 +65,6 @@ async function openReviewer({ canCreateTask = true, earlierTask = false } = {}) 
       removeUnstarted: async (url) => {
         for (const [id, spec] of tasks) if (spec.url === url) tasks.delete(id);
       },
-      start: async () => undefined,
-      startMerged: async () => undefined,
     },
     maxParallelReviews: () => 1,
     notify: () => undefined,

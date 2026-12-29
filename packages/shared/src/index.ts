@@ -15,6 +15,8 @@ export type {
   PullRequestBaseUpdate,
   PullRequestChecks,
   PullRequestDecision,
+  EarlierPullRequest,
+  PullRequestProblem,
   PullRequestReview,
   RepositorySettings,
   SetupConfirmation,

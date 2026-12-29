@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { areTestChangesConfirmed, readSuspectChange, suspectSummaryOf, suspectTodoOf, describeClosureReference, followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, handoverGapsShownOf, isAgentReviewSettled, isExistingTestChange, isSettingsGap, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type ManualCheckNote, type MergeReason, type PendingFix, type PullRequestBaseUpdate, type PullRequestChecks, type BlockedReview, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
+import { areTestChangesConfirmed, readSuspectChange, suspectSummaryOf, suspectTodoOf, describeClosureReference, followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, handoverGapsShownOf, isAgentReviewSettled, isExistingTestChange, isSettingsGap, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type ManualCheckNote, type MergeReason, type PendingFix, type PullRequestBaseUpdate, type PullRequestChecks, type BlockedReview, type EarlierPullRequest, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { BaseUpdateRequest, BaseUpdateResult } from "./base-update.ts";
 import type { FixProblem, FixTaskContext, PreviousFixTask, WrittenFixTask } from "./fix-task-writer.ts";
@@ -24,6 +24,15 @@ const SUMMARY_PATTERN = /^\s*\**Summary:\**\s*(.+)$/im;
 const MAX_BODY_LENGTH = 4_000;
 const MAX_ACTIVITY = 200;
 const MAX_FIX_TASKS_PER_PULL_REQUEST = 3;
+// A second fix of the same kind means the first did not hold: reviewing and fixing again would go on
+// for as long as reviews find something. A conflict comes from another merge, so it is not counted.
+const MAX_FIX_TASKS_PER_PROBLEM = 1;
+export const MAX_PULL_REQUEST_COST_USD = 15;
+const MAX_REVIEW_RETRIES = 2;
+const USAGE_LIMIT_PATTERN = /usage limit/i;
+const MAX_SHARED_FILES_SHOWN = 3;
+// Files that a merge does not make anyone review or fix again.
+const NOTES_PATTERN = /(?:^|\/)docs\/|\.mdx?$/i;
 const MAX_LOG_LENGTH = 6_000;
 const MAX_REPORT_LENGTH = 40_000;
 const MAX_REPORT_LENGTH_IN_TASK = 12_000;
@@ -77,6 +86,7 @@ export interface FixTaskSpec {
   goal: string | null;
   mergeBase: string | null;
   previousHead?: string | null;
+  maxCostUsd?: number;
 }
 
 export interface FollowUpTaskSpec {
@@ -87,15 +97,13 @@ export interface FollowUpTaskSpec {
   targetBranch: string;
 }
 
-// The task that fixes what a late review round found but did not block on. It is made before the
-// merge and starts after it, when its base branch holds the code of the pull request.
+// The task that keeps what a late review round found but did not block on. It is made before the
+// merge and stays On hold: started by itself it would open a pull request with findings of its own.
 export interface FollowUpTasks {
   exists(taskId: string): boolean;
   gapsOf(spec: FollowUpTaskSpec): HandoverGap[];
   ensure(spec: FollowUpTaskSpec): Promise<Task>;
   removeUnstarted(url: string): Promise<void>;
-  start(taskId: string): Promise<void>;
-  startMerged(): Promise<void>;
 }
 
 export interface PullRequestSource {
@@ -207,6 +215,10 @@ const reviewSchema = z.object({
   checkedAt: z.string(),
   mergedAt: z.string().nullable().default(null),
   fixTaskIds: z.array(z.string()).default([]),
+  fixProblems: z.array(z.enum(["conflict", "failing-ci", "review-findings"])).default([]),
+  reviewCostUsd: z.number().default(0),
+  reviewRetries: z.object({ sha: z.string(), count: z.number().int() }).nullable().default(null),
+  worksAfter: z.object({ number: z.number().int(), files: z.array(z.string()) }).nullable().default(null),
   fixRequestedSha: z.string().nullable().default(null),
   unfixableReason: z.string().nullable().default(null),
   fixTaskStop: z.string().nullable().default(null),
@@ -425,6 +437,24 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function costOf(review: PullRequestReview, fixTasks: readonly Task[]): number {
+  return (review.reviewCostUsd ?? 0) + fixTasks.reduce((total, task) => total + task.spent.costUsd, 0);
+}
+
+// A task that intake refused changed nothing, so it was no try.
+function fixesTriedFor({ fixTaskIds = [], fixProblems = [] }: PullRequestReview, problem: FixProblem, fixTasks: readonly Task[]): number {
+  const known = fixTaskIds.slice(-fixProblems.length);
+  return fixProblems.filter((made, index) => made === problem && fixTasks.find((task) => task.id === known[index])?.stage !== "rejected").length;
+}
+
+function limitReachedOf(review: PullRequestReview, problem: FixProblem, fixTasks: readonly Task[]): string | null {
+  const cost = costOf(review, fixTasks);
+  if (cost >= MAX_PULL_REQUEST_COST_USD) return `review và sửa pull request này đã tốn $${cost.toFixed(2)}, quá mức $${MAX_PULL_REQUEST_COST_USD}; cần bạn xem và quyết định`;
+  const sameKind = fixesTriedFor(review, problem, fixTasks);
+  const isTriedEnough = fixTasks.length >= MAX_FIX_TASKS_PER_PULL_REQUEST || (problem !== "conflict" && sameKind >= MAX_FIX_TASKS_PER_PROBLEM);
+  return isTriedEnough ? `đã thử ${fixTasks.length} task sửa mà pull request vẫn bị chặn; cần bạn xem và sửa` : null;
+}
+
 function describeAttention(reviews: Iterable<PullRequestReview>): string {
   const waiting = [...reviews].filter((review) => review.decision === "blocked" || review.decision === "needs-human");
   if (waiting.length === 0) return "";
@@ -535,6 +565,15 @@ export function holdForEarlier(decided: { decision: PullRequestDecision; reasons
   return { decision: "waiting", reasons: [waitsForEarlierText(earlierUrl)] };
 }
 
+// Reviewing or fixing it now would be done again once the older one is merged. One that is ready
+// merges, and what already runs goes on.
+export function holdForSharedFiles(decided: Decided, { worksAfter, reviewRunId, isFixTaskRunning }: Pick<PullRequestReview, "worksAfter" | "reviewRunId" | "isFixTaskRunning">): Decided {
+  if (!worksAfter || reviewRunId || isFixTaskRunning || (decided.decision !== "reviewing" && decided.decision !== "blocked")) return decided;
+  const { number, files } = worksAfter;
+  const more = files.length > MAX_SHARED_FILES_SHOWN ? ` và ${files.length - MAX_SHARED_FILES_SHOWN} file khác` : "";
+  return { decision: "waiting", reasons: [`Chờ pull request #${number} xong trước, vì cùng sửa ${files.slice(0, MAX_SHARED_FILES_SHOWN).join(", ")}${more}`] };
+}
+
 // Outermost of the gates: it can only hold a merge every other gate allows, or warn the person who
 // is about to merge.
 export function holdForFollowUp(decided: Decided, { followUpError, followUps = [] }: Pick<PullRequestReview, "followUpError" | "followUps">): Decided {
@@ -599,7 +638,8 @@ export class PullRequestReviewer {
       parsed.data.map((review) => {
         const known = { ...review, blockedReviews: blockedReviewsOf(review) };
         const isLost = known.reviewRunId !== null && !this.isReviewRunning(known);
-        return [review.id, isLost ? { ...known, reviewRunId: null, reviewedSha: null } : known];
+        const wasCutOff = USAGE_LIMIT_PATTERN.test(known.reviewError ?? "");
+        return [review.id, isLost || wasCutOff ? { ...known, reviewRunId: null, reviewedSha: null, reviewError: null } : known];
       }),
     );
     const activityText = await readFile(this.activityPath, "utf8").catch(() => null);
@@ -662,7 +702,7 @@ export class PullRequestReviewer {
     const manualChecksDone = verdict && report ? manualChecksDoneOf(report, checksForReviewOf(this.current(review))) : [];
     const followUps = isLate && verdict && report ? followUpsOf(report) : [];
     const blockedReviews = verdict ? this.blockedReviewsAfter(this.current(review), verdict, summary) : (this.current(review).blockedReviews ?? []);
-    this.patch(review, { reviewRunId: null, reviewVerdict: verdict, reviewSummary: summary, reviewError, manualChecksDone, manualCheckNotes: report ? manualCheckNotesOf(report, manualChecksDone) : [], blockedReviews, followUps, followUpTaskId: null, followUpError: null });
+    this.patch(review, { reviewRunId: null, reviewVerdict: verdict, reviewSummary: summary, reviewError, manualChecksDone, manualCheckNotes: report ? manualCheckNotesOf(report, manualChecksDone) : [], blockedReviews, followUps, followUpTaskId: null, followUpError: null, reviewCostUsd: (this.current(review).reviewCostUsd ?? 0) + (run.totalCostUsd ?? 0) });
     const durationMs = run.startedAt && run.finishedAt ? Date.parse(run.finishedAt) - Date.parse(run.startedAt) : null;
     this.record({
       kind: "review-finished",
@@ -673,9 +713,20 @@ export class PullRequestReviewer {
       durationMs,
       costUsd: run.totalCostUsd,
     });
+    if (!verdict) this.reviewOnceMore(this.current(review), run);
     await this.save();
     this.host.notify(this.list());
     await this.poll();
+  }
+
+  // A run that broke off says nothing about the change, so nobody has to ask for the review again. One
+  // cut off by the usage limit is no try: the next one waits in the queue until the limit is over.
+  private reviewOnceMore(review: PullRequestReview, { status, failureReason }: Run): void {
+    if (status !== "failed" || review.reviewedSha !== review.headSha) return;
+    const isLimit = USAGE_LIMIT_PATTERN.test(failureReason ?? "");
+    const used = review.reviewRetries?.sha === review.headSha ? review.reviewRetries.count : 0;
+    if (!isLimit && used >= MAX_REVIEW_RETRIES) return;
+    this.patch(review, { reviewedSha: null, reviewError: null, reviewRetries: { sha: review.headSha, count: isLimit ? used : used + 1 } });
   }
 
   private blockedReviewsAfter({ headSha, reviewPath, blockedReviews = [] }: PullRequestReview, verdict: ReviewVerdict, summary: string | null): BlockedReview[] {
@@ -712,6 +763,7 @@ export class PullRequestReviewer {
       const isRecentMerge = review.decision === "merged" && Date.parse(review.mergedAt ?? "") >= keepMergedSince;
       if (!seen.has(id) && !isRecentMerge) this.reviews.delete(id);
     }
+    this.orderSharedFiles();
     if (this.host.isMergeEnabled()) {
       await this.mergeReady();
       await this.updateBases();
@@ -730,6 +782,34 @@ export class PullRequestReviewer {
     });
     await this.save();
     this.host.notify(this.list());
+  }
+
+  // Oldest first, so each one sees where the older ones stand now. A worker that only reviews merges
+  // and fixes nothing, so an older one would hold the others for as long as a person leaves it open.
+  private orderSharedFiles(): void {
+    const oldestFirst = [...this.reviews.values()].sort((left, right) => left.number - right.number);
+    for (const { id } of oldestFirst) {
+      const review = this.reviews.get(id);
+      if (review && review.decision !== "merged") this.patch(review, { worksAfter: this.host.isMergeEnabled() ? this.earlierOnSameFiles(review, oldestFirst) : null });
+    }
+  }
+
+  private earlierOnSameFiles(review: PullRequestReview, oldestFirst: readonly PullRequestReview[]): EarlierPullRequest | null {
+    const own = new Set((this.files.get(review.id) ?? []).filter((file) => !NOTES_PATTERN.test(file)));
+    for (const { id } of oldestFirst) {
+      const other = this.reviews.get(id);
+      if (!other || other.number >= review.number || other.projectId !== review.projectId || other.baseRef !== review.baseRef || !this.isOnItsWay(other)) continue;
+      const files = (this.files.get(id) ?? []).filter((file) => own.has(file));
+      if (files.length > 0) return { number: other.number, files };
+    }
+    return null;
+  }
+
+  // One that needs a person, or waits for another pull request itself, holds nobody up.
+  private isOnItsWay(review: PullRequestReview): boolean {
+    if (this.host.waitsForPullRequest(review.url)) return false;
+    if (review.decision === "blocked") return problemOf(review) !== null && !review.fixError;
+    return ["waiting", "reviewing", "would-merge"].includes(review.decision);
   }
 
   private async readHeadChanges(id: string, repoPath: string): Promise<void> {
@@ -778,6 +858,10 @@ export class PullRequestReviewer {
       reviewError: isSameCommit ? (previous?.reviewError ?? null) : null,
       checkedAt: this.host.now().toISOString(),
       fixTaskIds: previous?.fixTaskIds ?? [],
+      fixProblems: previous?.fixProblems ?? [],
+      reviewCostUsd: previous?.reviewCostUsd ?? 0,
+      reviewRetries: previous?.reviewRetries ?? null,
+      worksAfter: previous?.worksAfter ?? null,
       fixRequestedSha: previous?.fixRequestedSha ?? null,
       unfixableReason: previous?.unfixableReason ?? null,
       fixError: isSameCommit ? (previous?.fixError ?? null) : null,
@@ -832,7 +916,7 @@ export class PullRequestReviewer {
     const pendingFix = wanted === "update-base" && !this.host.updateBase ? null : wanted;
     const isFixPushed = hasPushedFix(this.host.fixTasksOf(facts.url).find((task) => task.id === lastFixTaskId));
     const known = { ...facts, fixTaskStop: fixTask?.stop ?? null, isFixTaskRunning: fixTask?.isRunning ?? false, pendingFix, isFixPushed };
-    const decided = requireVerification(holdForEarlier(decide(known), this.host.waitsForPullRequest(facts.url)), this.unprovenReasonsOf(known));
+    const decided = requireVerification(holdForSharedFiles(holdForEarlier(decide(known), this.host.waitsForPullRequest(facts.url)), known), this.unprovenReasonsOf(known));
     this.reviews.set(facts.id, { ...known, mergedAt: null, ...holdForFollowUp(decided, known) });
   }
 
@@ -884,8 +968,9 @@ export class PullRequestReviewer {
       if (review.fixRequestedSha === review.headSha) continue;
       const fixTasks = this.host.fixTasksOf(review.url);
       if (fixTasks.some((task) => !FINISHED_TASK_STAGES.has(task.stage))) continue;
-      if (fixTasks.length >= MAX_FIX_TASKS_PER_PULL_REQUEST) {
-        this.handToPerson(review, `đã thử ${fixTasks.length} task sửa mà pull request vẫn bị chặn; cần bạn xem và sửa`);
+      const limit = limitReachedOf(review, problem, fixTasks);
+      if (limit) {
+        this.handToPerson(review, limit);
         continue;
       }
       const repository = this.host.repositories().find((candidate) => candidate.projectId === review.projectId);
@@ -972,7 +1057,7 @@ export class PullRequestReviewer {
     if ("spec" in written) {
       try {
         await this.host.rewriteFixTask(taskId, written.spec);
-        this.patch(review, { fixError: null });
+        this.patch(review, { fixError: null, fixProblems: [...(this.current(review).fixProblems ?? []).slice(0, -1), problem] });
       } catch (error) {
         if (!(error instanceof TaskError)) throw error;
         await this.closeAndGiveUp(review, taskId, `task sửa không viết lại được (${error.message})`);
@@ -1026,11 +1111,11 @@ export class PullRequestReviewer {
   private async requestProblemFix(review: PullRequestReview, repoPath: string, problem: FailureProblem): Promise<void> {
     const materials = await this.fixMaterialsOf(review, repoPath, problem);
     if (this.waitsForSettings(review, materials.standardGaps)) return;
-    await this.startWrittenFix(review, await this.writeUntilAccepted(review, materials));
+    await this.startWrittenFix(review, problem, await this.writeUntilAccepted(review, materials));
   }
 
-  private async startWrittenFix(review: PullRequestReview, written: WrittenFix): Promise<void> {
-    if ("spec" in written) await this.startFixTask(review, written.spec);
+  private async startWrittenFix(review: PullRequestReview, problem: FixProblem, written: WrittenFix): Promise<void> {
+    if ("spec" in written) await this.startFixTask(review, written.spec, problem);
     else if ("blocker" in written) this.handToPerson(review, written.blocker);
     else this.giveUpFixing(review, written.giveUp);
   }
@@ -1102,9 +1187,10 @@ export class PullRequestReviewer {
     return { projectId, url, number, branch, title: written.title, goal: written.goal, mergeBase, description: `${written.description}\n\n${branchNoteFor({ number, url, branch })}` };
   }
 
-  private async startFixTask(review: PullRequestReview, spec: FixTaskSpec): Promise<void> {
-    const task = await this.host.createFixTask(spec);
-    this.patch(review, { fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixRequestedSha: review.headSha, unfixableReason: null, fixError: null });
+  private async startFixTask(review: PullRequestReview, spec: FixTaskSpec, problem: FixProblem): Promise<void> {
+    const maxCostUsd = MAX_PULL_REQUEST_COST_USD - costOf(this.current(review), this.host.fixTasksOf(review.url));
+    const task = await this.host.createFixTask({ ...spec, maxCostUsd });
+    this.patch(review, { fixTaskIds: [...(review.fixTaskIds ?? []), task.id], fixProblems: [...(review.fixProblems ?? []), problem], fixRequestedSha: review.headSha, unfixableReason: null, fixError: null });
     this.record({ kind: "fix-task-created", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Agent Fleet task ${task.id.slice(0, 8)}: ${task.title}` });
   }
 
@@ -1126,12 +1212,11 @@ export class PullRequestReviewer {
     const materials = await this.fixMaterialsOf(review, repoPath, "conflict");
     const { standard, standardGaps } = materials;
     if (this.waitsForSettings(review, standardGaps)) return;
-    if (standardGaps.length === 0) await this.startFixTask(review, standard);
-    else await this.startWrittenFix(review, await this.writeUntilAccepted(review, materials, { description: standard.description, goal: null, gaps: standardGaps.map((gap) => gap.detail) }));
+    if (standardGaps.length === 0) await this.startFixTask(review, standard, "conflict");
+    else await this.startWrittenFix(review, "conflict", await this.writeUntilAccepted(review, materials, { description: standard.description, goal: null, gaps: standardGaps.map((gap) => gap.detail) }));
   }
 
   private async mergeReady(): Promise<void> {
-    await this.host.followUpTasks?.startMerged();
     for (const review of this.reviews.values()) await this.prepareFollowUp(review);
     for (const listed of this.reviews.values()) {
       if (listed.decision !== "would-merge") continue;
@@ -1151,7 +1236,6 @@ export class PullRequestReviewer {
         const mergedAt = this.host.now().toISOString();
         this.reviews.set(review.id, { ...this.current(review), decision: "merged", mergedAt, reasons: [`Squash-merged into ${review.baseRef} by the PR Reviewer Worker`] });
         this.record({ kind: "merged", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Squash-merged into ${review.baseRef} at ${review.headSha.slice(0, 7)}` });
-        await this.startFollowUp(review);
       } catch (error) {
         this.host.reportError(`Could not merge ${review.repository} #${review.number}`, error);
         this.patch(review, { reviewError: `Merging failed: ${error instanceof Error ? error.message : String(error)}. Use Review again to retry.` });
@@ -1202,12 +1286,6 @@ export class PullRequestReviewer {
     const { projectId, url, number, title, headRef: branch, baseRef, followUps = [] } = review;
     const description = followUpTaskText({ number, title, url, branch, baseRef, round: reviewRoundOf(review), followUps }, await this.proofMeansOf(review), MAX_DESCRIPTION_LENGTH);
     return { projectId, url, title: `Fix the deferred review findings of PR #${number}`, description, targetBranch: baseRef };
-  }
-
-  private async startFollowUp(review: PullRequestReview): Promise<void> {
-    const { followUpTaskId } = this.current(review);
-    if (!followUpTaskId) return;
-    await this.host.followUpTasks?.start(followUpTaskId).catch((error: unknown) => this.host.reportError(`Could not start the follow-up task of ${review.repository} #${review.number} yet; the next check tries again`, error));
   }
 
   private isReviewRunning(review: PullRequestReview): boolean {

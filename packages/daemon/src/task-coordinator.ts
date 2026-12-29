@@ -223,6 +223,8 @@ export interface NewTask extends TaskDraft {
   hold: boolean;
   fixesPullRequest?: Task["fixesPullRequest"];
   followsPullRequest?: Task["followsPullRequest"];
+  // Without one the task gets the budget of its repository.
+  budget?: TaskBudget | null;
   // Leaves the task On hold without intake, which then runs when the task is started.
   isCheckedLater?: boolean;
   checked?: Task["preChecked"];
@@ -815,7 +817,7 @@ export class TaskCoordinator {
 
   async createTask(input: NewTask): Promise<Task> {
     this.host.requireProject(input.homeProjectId);
-    const { hold, fixesPullRequest, followsPullRequest, isCheckedLater = false, checked, ...fields } = input;
+    const { hold, fixesPullRequest, followsPullRequest, isCheckedLater = false, checked, budget = null, ...fields } = input;
     const draft = this.validateDraft(fields, null);
     this.assertValidParent(draft.parentId, input.homeProjectId, null);
     if (!hold) this.assertNoHeldDependency(draft.dependsOn);
@@ -827,6 +829,7 @@ export class TaskCoordinator {
       acceptance: draft.acceptance ?? [],
       ...FRESH_PROGRESS,
       ...ANTI_STUCK_START,
+      budget,
       stage: "on-hold",
       source: input.source,
       fixesPullRequest: fixesPullRequest ?? null,

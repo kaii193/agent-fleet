@@ -323,9 +323,15 @@ const EVERY_REASON = 15;
 const BOXED = 16;
 const PROVEN = 17;
 
+function oldTestFiles(content: string): Record<string, string> {
+  return Object.fromEntries(Array.from({ length: OLD_TEST_COUNT }, (_, index) => [`test/old-${index + 1}.test.mjs`, content]));
+}
+
 function finishedTasksIn(shop: FakeRepository): Task[] {
-  for (const number of [...REASON_CASES.map((reason) => reason.number), EVERY_REASON, PROVEN]) openPullRequestWith(shop, number, `Finished ${number}`, { [`src/done-${number}.mjs`]: "export {};\n" });
-  openPullRequestWith(shop, BOXED, "Finished with boxes", { "src/boxed.mjs": "export {};\n" }, {}, bodyWithBoxes(OLD_TESTS.map(suspectTodoOf)));
+  commitFiles(shop, "main", oldTestFiles("export {};\n"), "add the old tests");
+  const changesOldTests = [14, EVERY_REASON];
+  for (const number of [...REASON_CASES.map((reason) => reason.number), EVERY_REASON, PROVEN]) openPullRequestWith(shop, number, `Finished ${number}`, { [`src/done-${number}.mjs`]: "export {};\n", ...(changesOldTests.includes(number) ? oldTestFiles("export const changed = true;\n") : {}) });
+  openPullRequestWith(shop, BOXED, "Finished with boxes", { "src/boxed.mjs": "export {};\n", ...oldTestFiles("export const changed = true;\n") }, {}, bodyWithBoxes(OLD_TESTS.map(suspectTodoOf)));
   const all = { criteria: [MANUAL_CRITERION, ...PROVEN_CRITERIA], proofChecks: checksOf(PROVEN_CRITERIA, "weak"), isCodeUnreviewed: true, suspectChanges: OLD_TESTS };
   return [
     ...REASON_CASES.map(({ number, fields }) => finishedTask(`case-${number}`, number, fields)),
@@ -339,8 +345,8 @@ async function checkMergeReasons(work: string): Promise<void> {
   const fleet = await startFleet(work, { developerCommands: ["*"], reportOf, write, tasks: finishedTasksIn });
   const { shop, orchestrator } = fleet;
   await orchestrator.saveWorkerSettings(workerSettingsOf("pr-reviewer", true));
-  await poll(fleet);
-  await poll(fleet);
+  // These change the same files, so each is reviewed once the one before it waits for a person.
+  for (let round = 0; round < 4; round++) await poll(fleet);
   const taskOf = (number: number) => orchestrator.listTasks().find((task) => task.id === `case-${number}`) ?? makeTask({});
   const cardFor = (number: number) => cardOf(fleet, taskOf(number));
 

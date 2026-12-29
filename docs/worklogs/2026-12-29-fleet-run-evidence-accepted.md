@@ -10,14 +10,14 @@ A task stopped in round 1 of 8 with its code finished. Agent Fleet had run the w
 2. The developer's instructions said Agent Fleet runs that gate. The goal did not say so.
 
 ## Decisions
-- `compileall` and `py_compile` are known to run no tests. An unknown gate such as `make check` still counts as one that may.
+- `compileall` and `py_compile` are known to run no tests, also when they are given the tests folder. An unknown gate such as `make check` still counts as one that may.
 - The goal names the gates Agent Fleet runs for a criterion the developer shares, and says their missing output does not hold the goal.
-- When the goal was the reason, a criterion waits for such a gate, and nothing was reviewed yet, a diagnosis of "spec" goes to the review once. The verifier tests every criterion there, so nothing is accepted without a check. If the review blocks and the developer ends the same way again, the person is asked as before.
+- The diagnosis now says whether the output of those gates was the only thing missing (`Only gate output missing: yes`). Only then, with nothing for a person to choose and nothing reviewed yet, a diagnosis of "spec" goes to the review once. A real question still reaches the person. The verifier tests every criterion there, so nothing is accepted without a check. If the review blocks and the developer ends the same way again, the person is asked as before.
 
 ## Result
 ```
-fleet-run-evidence-accepted.test.ts   6 passed (old code: 4 of them fail)
-vitest (whole repository)             1849 passed, 3 timed out on a busy machine (5 s limit)
-the files of those 3, on their own    12 passed
+fleet-run-evidence-accepted.test.ts   11 passed (first version of this change: a real question skipped the person)
+vitest (whole repository)             1853 passed, 4 timed out on a busy machine (5 s limit)
+the files of those 4, on their own    29 passed
 typecheck, lint                       clean
 ```

@@ -426,6 +426,8 @@ const ACTIVE_STAGES: ReadonlySet<Task["stage"]> = new Set(["planning", "awaiting
 const ROUNDS_GUIDE = `Read it first: what earlier rounds changed and how Agent Fleet checked them, which criteria are already met (do not break them), what was ruled out, and the hand-over notes of earlier developers. Do not repeat an approach it lists as ruled out.`;
 const DIAGNOSIS_SUMMARY_LENGTH = 400;
 const DIAGNOSIS_PATTERN = /^\s*\**Diagnosis:\s*(code|conflict|environment|permission|spec)\b/im;
+const ONLY_GATE_OUTPUT_PATTERN = /^\s*\**Only gate output missing:\**\s*yes\b/im;
+const ONLY_GATE_OUTPUT_LINE_PATTERN = /^\s*\**Only gate output missing:/i;
 const STEP_LABELS: Record<StepRole, string> = { plan: "Plan", dev: "Develop", review: "Review" };
 const FIXABLE_DIAGNOSES: ReadonlySet<FailureKind> = new Set(["code", "conflict"]);
 const PERSON_ONLY_KINDS: ReadonlySet<FailureKind> = new Set(["permission", "spec"]);
@@ -657,7 +659,7 @@ function summarizeDiagnosis(report: string): string {
   const lines = report
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line) && !NEEDED_PATTERN.test(line) && !SUMMARY_PATTERN.test(line));
+    .filter((line) => line.length > 0 && !line.startsWith("#") && !DIAGNOSIS_PATTERN.test(line) && !NEEDED_PATTERN.test(line) && !SUMMARY_PATTERN.test(line) && !ONLY_GATE_OUTPUT_LINE_PATTERN.test(line));
   const text = lines.join(" ");
   return text.length <= DIAGNOSIS_SUMMARY_LENGTH ? text : `${text.slice(0, DIAGNOSIS_SUMMARY_LENGTH)}…`;
 }
@@ -2738,6 +2740,7 @@ export class TaskCoordinator {
       "Find the root cause; do not restate the symptom. A check that fails at the base commit too, or fails because of a missing file, path, service, credential or setting, is an environment or pre-existing problem, not the task's code.",
       `Write your report to exactly ${diagnosisPath}: the root cause with evidence (file and line, output lines), then a "## Next approach" section with a concrete plan the developer has not tried. Never include secret values.`,
       FAILURE_RULES,
+      this.mayLetReviewDecide(task, kind) ? `Agent Fleet runs ${commandsOf(this.ownCriteriaWithGates(task))} itself after the developer's session, and the review sees that output. When the only thing the goal check still missed is that output, and nobody has to choose anything about the task, write the line \`Only gate output missing: yes\` just before the Summary line, with \`Needed: nothing\`. In every other case write \`Only gate output missing: no\`.` : "",
       "End the report with exactly three lines: `Summary: <one or two short sentences in Vietnamese, in plain words for the task's owner: what went wrong and what they need to do; no file paths, command output or jargon>`, then `Needed: <exactly what a person must do, or nothing for code and conflict>`, then `Diagnosis: code|conflict|environment|permission|spec`.",
       "Do not change any code. You run unattended: never ask questions.",
     ]
@@ -2775,7 +2778,7 @@ export class TaskCoordinator {
         return;
       }
       if (diagnosis === "spec") {
-        if (recovery.kind === "goal" && this.mayLetReviewDecide(this.requireTask(taskId))) {
+        if (!neededText && ONLY_GATE_OUTPUT_PATTERN.test(report) && this.mayLetReviewDecide(this.requireTask(taskId), recovery.kind)) {
           this.update(taskId, { diagnosisNote: null, failureKind: null, failureSummary: null });
           await (task.fixRunIds.length > 0 ? this.continueFixRound(taskId) : this.continueDevelopment(taskId));
           return;
@@ -2797,8 +2800,8 @@ export class TaskCoordinator {
 
   // The goal check could not see evidence that Agent Fleet makes itself after the session. The verifier
   // sees it and tests every criterion, so it decides once before a person is asked.
-  private mayLetReviewDecide(task: Task): boolean {
-    return hasReviewStep(task) && task.ledger.length === 0 && this.ownCriteriaWithGates(task).length > 0;
+  private mayLetReviewDecide(task: Task, kind: TaskRecovery["kind"]): boolean {
+    return kind === "goal" && hasReviewStep(task) && task.ledger.length === 0 && this.ownCriteriaWithGates(task).length > 0;
   }
 
   private async startRecoveryRound(taskId: string, recovery: TaskRecovery, diagnosisPath: string): Promise<void> {

@@ -25,8 +25,9 @@ const TYPECHECK_NAMES = "tsc|tsgo|mypy|types?[-:_]?[cC]heck|check[-:_]?[tT]ypes?
 const namePattern = (names: string) => new RegExp(`(?<![A-Za-z0-9])(?:${names})(?![A-Za-z0-9])`);
 const LINT_NAME_PATTERN = namePattern(LINT_NAMES);
 const TYPECHECK_NAME_PATTERN = namePattern(TYPECHECK_NAMES);
-const CHECKER_NAME_PATTERN = namePattern(`${LINT_NAMES}|${TYPECHECK_NAMES}|prettier`);
-const BUILD_NAME_PATTERN = namePattern("build|format|fmt|audit|compileall|py_compile");
+// Python's byte compilers read the files they are given and never run them, tests included.
+const CHECKER_NAME_PATTERN = namePattern(`${LINT_NAMES}|${TYPECHECK_NAMES}|prettier|compileall|py_compile`);
+const BUILD_NAME_PATTERN = namePattern("build|format|fmt|audit");
 const TEST_NAME_PATTERN = namePattern("(?:unit)?tests?|pytest|vitest|jest|ctest");
 const JOINED_NAME_PATTERN = namePattern("and");
 // Words before the program or script that a command really runs.

@@ -30,7 +30,7 @@ import type { CardSummary, CardToSummarize, DescriptionToSummarize, FailureToSum
 import { ANY_COMMAND, describeAnyCommand } from "./command-rules.ts";
 import { REMOVE_FILE_COMMAND } from "./claude-command.ts";
 import { contradictedCommands, fullGoal, GOAL_CONDITION_LIMIT, MAX_DECISION_LENGTH, maxGoalLength, unacceptedScripts, unprovableEvidenceIn } from "./goal-text.ts";
-import { countReturn, DIAGNOSE_AT_RETURN, STOP_AT_RETURN } from "./review-returns.ts";
+import { countReturn, DIAGNOSE_AT_RETURN, isSafeToRerun, MAX_RERUN_COMMANDS, RERUN_TIMEOUT_MS, STOP_AT_RETURN } from "./review-returns.ts";
 import { BLOCKING_RULES } from "./review-rules.ts";
 import { NEEDED_PATTERN, SUMMARY_PATTERN } from "./stop-cause.ts";
 import { activeMsOf, resumeBlocker } from "./run-continuation.ts";
@@ -288,7 +288,7 @@ export interface TaskHost {
   developerLogOf(taskId: string): Promise<string>;
   runEventsOf(runId: string): Promise<RunEvent[]>;
   // Runs commands in the task's home worktree, as Agent Fleet runs its gates.
-  runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]>;
+  runInHomeWorktree(taskId: string, commands: readonly string[], timeoutMs?: number): Promise<CheckResult[]>;
   gatesOf(projectId: string): string[];
   testAccountsOf(projectId: string): TestAccount[];
   prepareConflictResolution(taskId: string): Promise<string[]>;
@@ -2383,14 +2383,14 @@ export class TaskCoordinator {
       return;
     }
     if (verdict !== "blocking") {
-      this.update(taskId, { codeReviewed: true });
+      this.update(taskId, { codeReviewed: true, reviewReturns: null });
       await this.finishStep(taskId);
       return;
     }
     const blocks = (task.codeReviewBlocks ?? 0) + 1;
     const summary = SUMMARY_PATTERN.exec(report)?.[1]?.trim() ?? "Review code thấy lỗi phải sửa.";
     this.update(taskId, { codeReviewBlocks: blocks, reviewVerdict: "blocking", reviewSummary: `Review code: ${summary}` });
-    this.countReviewReturn(taskId, report, []);
+    this.countReviewReturn(taskId, report, [], "code");
     if (blocks >= MAX_CODE_REVIEW_BLOCKS) {
       // Two rounds of code review findings: the work lands, with the findings for the person.
       this.update(taskId, { codeReviewed: true, personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Xem các lỗi review code còn lại trước khi merge: ${summary} (code-review.md)`]) });
@@ -2404,8 +2404,8 @@ export class TaskCoordinator {
     await this.startFixRound(taskId, path);
   }
 
-  private countReviewReturn(taskId: string, report: string, commands: readonly string[]): void {
-    this.update(taskId, { reviewReturns: countReturn(this.requireTask(taskId).reviewReturns, report, commands) });
+  private countReviewReturn(taskId: string, report: string, commands: readonly string[], by: "qc" | "code"): void {
+    this.update(taskId, { reviewReturns: countReturn(this.requireTask(taskId).reviewReturns, report, commands, by) });
   }
 
   // Returns whether the task goes another way than one more fix round.
@@ -2439,10 +2439,11 @@ export class TaskCoordinator {
   private async problemsStillThere(taskId: string): Promise<string[]> {
     const task = this.requireTask(taskId);
     const returns = task.reviewReturns;
-    if (!returns || returns.isRerun || !this.isEnforcing(task)) return [];
+    // The commands do not say which repository they belong to, so only a task in one is rechecked.
+    if (!returns || returns.isRerun || !this.isEnforcing(task) || task.devRunIds.length !== 1) return [];
     this.update(taskId, { reviewReturns: { ...returns, isRerun: true } });
     const allowed = this.developerOf(task)?.commandAllowlist ?? [];
-    const results = await this.host.runInHomeWorktree(taskId, returns.commands.filter((command) => isCommandAllowed(command, allowed))).catch(() => []);
+    const results = await this.host.runInHomeWorktree(taskId, returns.commands.filter((command) => isSafeToRerun(command) && isCommandAllowed(command, allowed)).slice(0, MAX_RERUN_COMMANDS), RERUN_TIMEOUT_MS).catch(() => []);
     return results
       .filter((result) => isFailure(result) && !result.isTimedOut && classifyCheckFailure(result) === "code")
       .map((result) => `\`${result.command}\` (exit ${result.exitCode}): ${result.tail.trim().split(/\r?\n/).slice(-8).join(" / ").slice(0, 900)}`);
@@ -2456,6 +2457,8 @@ export class TaskCoordinator {
       QC_SKIPPED_MARKER,
       "# Agent Fleet: lỗi review đã báo vẫn còn, chưa review lại",
       "",
+      "Summary: Lỗi lần review trước báo vẫn còn, Agent Fleet chạy lại thì vẫn thấy.",
+      "",
       "Agent Fleet chạy lại các lệnh tái hiện lỗi của lần review trước trên code vừa sửa, và chúng vẫn fail:",
       "",
       ...problems.map((problem) => `- ${problem}`),
@@ -2466,7 +2469,6 @@ export class TaskCoordinator {
       "",
       report.includes(QC_SKIPPED_MARKER) || !/Verdict:\s*blocking/i.test(report) ? codeReview : report,
       "",
-      "Summary: Lỗi lần review trước báo vẫn còn, Agent Fleet chạy lại thì vẫn thấy.",
       "Verdict: blocking",
       "",
     ].join("\n"), "utf8");
@@ -2541,6 +2543,8 @@ export class TaskCoordinator {
     if (review) this.update(taskId, { personTodos: mergePersonTodos(task0.personTodos, personTodosOf(review)) });
     const judgement = await this.recordRound(taskId, review ?? "", verdict, new Set(rerunFailed.map((check) => check.criterion)));
     if (verdict === "clear") {
+      // QC runs again after every fix, so its clear says nothing about what the code review found.
+      if (this.requireTask(taskId).reviewReturns?.by !== "code") this.update(taskId, { reviewReturns: null });
       const weak = proofChecks.filter((check) => check.strength === "weak");
       if (weak.length > 0) this.update(taskId, { personTodos: mergePersonTodos(this.requireTask(taskId).personTodos, weak.map((check) => `Kiểm tay tiêu chí "${check.criterion}": ${check.detail}`)) });
       const weakKeys = new Set(weak.map((check) => criterionKey(check.criterion)));
@@ -2567,7 +2571,7 @@ export class TaskCoordinator {
     }
     if (!isQcSkipped && !isCheckFailing && review?.trim()) {
       const failed = criterionProofsOf(acceptanceProofOf(review) ?? "").filter((proof) => proof.result === "not-met");
-      this.countReviewReturn(taskId, review, failed.flatMap((proof) => (proof.command ? [proof.command] : [])));
+      this.countReviewReturn(taskId, review, failed.flatMap((proof) => (proof.command ? [proof.command] : [])), "qc");
       if (await this.changeCourseOnSameProblem(taskId, reviewPath)) {
         await this.host.persist();
         return;
@@ -3567,7 +3571,7 @@ export class TaskCoordinator {
     const task = this.requireTask(taskId);
     if (!task.stopKind) return;
     const at = this.host.now().toISOString();
-    const patch: Partial<Task> = { stopKind: null, needsPerson: null, handoverGaps: undefined, ladderStep: 0 };
+    const patch: Partial<Task> = { stopKind: null, needsPerson: null, handoverGaps: undefined, ladderStep: 0, reviewReturns: null };
     if (task.stopKind === "budget") {
       const budget = this.budgetOf(task);
       patch.spent = { ...task.spent, granted: task.spent.granted + GRANTED_ROUNDS };

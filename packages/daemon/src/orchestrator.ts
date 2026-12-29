@@ -1442,11 +1442,12 @@ export class RunOrchestrator {
     }
   }
 
-  private async runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]> {
+  private async runInHomeWorktree(taskId: string, commands: readonly string[], timeoutMs?: number): Promise<CheckResult[]> {
     const task = this.findTask(taskId);
     const run = task?.devRunIds.map((runId) => this.requireRun(runId)).find((candidate) => candidate.projectId === task.homeProjectId);
     if (!run?.worktreePath || commands.length === 0) return [];
-    return this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
+    const results = await runChecks(commands, run.worktreePath, timeoutMs);
+    return timeoutMs === undefined ? this.rerunPassingFailures(results, run.worktreePath) : results;
   }
 
   // Measuring scripts a repository declared (antiStuck.protectedPaths) that the developer changed are
@@ -1710,7 +1711,7 @@ export class RunOrchestrator {
       requiresIssue: (projectId) => this.requiresIssue(projectId),
       probeOnTarget: (projectId, targetBranch, acceptance, extraCommands) => this.probeOnTarget(projectId, targetBranch, acceptance, extraCommands),
       runEventsOf: (runId) => this.deps.runLog.read(runId),
-      runInHomeWorktree: (taskId, commands) => this.runInHomeWorktree(taskId, commands),
+      runInHomeWorktree: (taskId, commands, timeoutMs) => this.runInHomeWorktree(taskId, commands, timeoutMs),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId, requiredGates) => this.verifyTask(taskId, requiredGates),

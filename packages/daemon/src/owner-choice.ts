@@ -4,7 +4,7 @@ import type { RaisedQuestion } from "./goal-verdict.ts";
 // Only a choice about money, stored data or who may see or do something is the owner's to make.
 // The words catch one the developer reported as an ordinary behaviour change.
 const OWNER_TOPIC_PATTERN =
-  /(?<!\p{L})(?:(?<!đánh )giá(?! trị)|tiền|thanh toán|trả phí|phí|hoàn tiền|mua|xo[áa]|xóa|mất dữ liệu|dữ liệu cá nhân|quyền|phân quyền|đăng nhập|prices?|pay(?:ment)?s?|charges?|refunds?|billing|delet\w*|personal data|permissions?|access|sign[- ]?in)(?!\p{L})/iu;
+  /(?<!\p{L})(?:(?<!đánh )giá(?! trị)|tiền|thanh toán|phí|thuế|cọc|khuyến mãi|mua|xo[áa]|xóa|ghi đè|(?:mất )?dữ liệu(?: (?:cá nhân|cũ|đã lưu|khách|người dùng))|mất dữ liệu|quyền|vai trò|đăng nhập|prices?|pay(?:ment)?s?|paid|charg\w*|fees?|tax(?:es)?|vat|discounts?|deposits?|refunds?|billing|delet\w*|overwrit\w*|migrat\w*|drop\w* (?:\S+ ){0,4}(?:columns?|tables?|records?|data)|(?:existing|saved|stored|old|personal|customers?'?|users?'?) (?:\S+ )?(?:data|records?|rows?)|permissions?|roles?|access|sign[- ]?in|log[- ]?in)(?!\p{L})/iu;
 const CONFIRMATION_START = "[before-merge] Xác nhận giúp lựa chọn về tiền, dữ liệu hoặc quyền: ";
 
 export function isOwnersChoice({ question, assumed, impact }: Pick<RaisedQuestion, "question" | "assumed" | "impact">): boolean {

@@ -2,7 +2,8 @@ import type { TaskQuestion } from "@agent-fleet/shared";
 import { describe, expect, it } from "vitest";
 import { readQuestions } from "../src/goal-verdict.ts";
 import { isOwnersChoice, withOwnerConfirmation } from "../src/owner-choice.ts";
-import { countReturn, placesBlockedIn, rerunCommandsIn } from "../src/review-returns.ts";
+import { runCheck } from "../src/check-compare.ts";
+import { countReturn, isSafeToRerun, placesBlockedIn, rerunCommandsIn } from "../src/review-returns.ts";
 
 const REPORT = (file: string) => `## Tiêu chí hoàn thành
 
@@ -22,21 +23,57 @@ Verdict: blocking`;
 
 describe("reviews that send work back for the same problem", () => {
   it("reads the place and the command of a finding, not of the other sections", () => {
-    expect(placesBlockedIn(REPORT("src/price.ts:12"))).toEqual(["price.ts"]);
+    expect(placesBlockedIn(REPORT("src/price.ts:12"))).toEqual(["src/price.ts"]);
     expect(rerunCommandsIn(REPORT("src/price.ts:12"))).toEqual(["node qc/price.mjs"]);
   });
 
   it("counts the same file at another line, as the same problem", () => {
-    const first = countReturn(null, REPORT("src/price.ts:12"), ["node qc/one.mjs"]);
-    const second = countReturn(first, REPORT("app/src/price.ts:80"), []);
+    const first = countReturn(null, REPORT("src/price.ts:12"), ["node qc/one.mjs"], "qc");
+    const second = countReturn(first, REPORT("app/src/price.ts:80"), [], "qc");
     expect([first.count, second.count]).toEqual([1, 2]);
     expect(first.commands).toEqual(["node qc/one.mjs", "node qc/price.mjs"]);
   });
 
   it("starts again at one when the problem is somewhere else", () => {
-    const first = countReturn(null, REPORT("src/price.ts:12"), []);
-    expect(countReturn(first, REPORT("src/login.ts:3"), []).count).toBe(1);
+    const first = countReturn(null, REPORT("src/price.ts:12"), [], "qc");
+    expect(countReturn(first, REPORT("src/login.ts:3"), [], "qc").count).toBe(1);
   });
+});
+
+describe("what does not count as the same problem", () => {
+  it("tells files with the same name in different folders apart", () => {
+    const first = countReturn(null, REPORT("app/cart/page.tsx:9"), [], "qc");
+    expect(countReturn(first, REPORT("app/login/page.tsx:9"), [], "qc").count).toBe(1);
+  });
+
+  it("does not count the document a finding quotes its rule from", () => {
+    const first = countReturn(null, REPORT("src/a.ts:1` trái `CLAUDE.md:10"), [], "code");
+    expect(first.places).toEqual(["src/a.ts"]);
+    expect(countReturn(first, REPORT("src/b.ts:1` trái `CLAUDE.md:55"), [], "code").count).toBe(1);
+  });
+});
+
+describe("the command that shows a problem", () => {
+  it.each([
+    ["node qc/price.mjs", true],
+    [".venv/Scripts/python -m pytest tests/test_price.py -q", true],
+    ["pnpm test --run src/digit.test.ts 2>&1", true],
+    ["git checkout origin/master -- src && node x.mjs", false],
+    ["cd app; git stash", false],
+    ['bash -c "git push origin x"', false],
+    ["gh pr merge 3", false],
+    ["node x.mjs > src/a.ts", false],
+    ["node $(cat f)", false],
+  ])("is run by Agent Fleet only when it leaves git and files alone: %s", (command, expected) => {
+    expect(isSafeToRerun(command)).toBe(expected);
+  });
+
+  it("is given up at its time limit even while something it started keeps running", async () => {
+    const startedAt = Date.now();
+    const result = await runCheck(`node -e "setTimeout(() => {}, 20000)"; echo done`, process.cwd(), 1000);
+    expect(result.isTimedOut).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+  }, 15_000);
 });
 
 const asked = (question: string, assumed: string, impact: TaskQuestion["impact"]): TaskQuestion => ({ id: question, question, assumed, impact, status: "assumed", answer: null, round: 1 });
@@ -50,6 +87,13 @@ describe("choices the developer made", () => {
     [asked("Khách đã trả tiền thì có cho mua thêm không?", "có", "high"), true],
     [asked("May an editor delete a post?", "yes", "high"), true],
     [asked("Where does the button go?", "top right", "owner"), true],
+    [asked("Overwrite existing saved records on import?", "yes", "high"), true],
+    [asked("Drop the old phone column in the migration?", "yes", "high"), true],
+    [asked("Ghi đè dữ liệu cũ khi nhập lại?", "có", "high"), true],
+    [asked("Which role can edit orders?", "admin", "high"), true],
+    [asked("Apply the discount before or after the shipping fee?", "before", "high"), true],
+    [asked("Có tính thuế VAT không?", "có", "high"), true],
+    [asked("Load the data on open or on scroll?", "on open", "high"), false],
     [asked("May the tool description go beyond the plan's wording?", "yes", "high"), false],
     [asked("Hiện đánh giá ở đầu hay cuối trang?", "đầu trang", "high"), false],
     [asked("Tên nút là gì, Giá hay Tiền?", "Giá", "low"), false],

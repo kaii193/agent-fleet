@@ -346,6 +346,8 @@ export interface ReviewReturns {
   places: string[];
   commands: string[];
   isRerun: boolean;
+  // Who sent the work back last: only a clear review of the same kind ends the count.
+  by: "qc" | "code";
 }
 
 export interface TaskQuestion {

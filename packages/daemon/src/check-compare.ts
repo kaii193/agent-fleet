@@ -56,7 +56,8 @@ export function runCheck(command: string, cwd: string, timeoutMs = CHECK_TIMEOUT
     const child = spawn(SHELL, ["-c", command], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...UTF8_ENV } });
     const timer = setTimeout(() => {
       isTimedOut = true;
-      // Killing the shell alone leaves what it started running, with the output still open.
+      // Killing the shell alone leaves what it runs going, with the output still open. A child the
+      // shell left behind before it ended is not found any more, but nobody waits for it either.
       const kill = child.pid === undefined ? Promise.resolve() : killProcessTree(child.pid);
       kill
         .catch(() => child.kill())

@@ -72,6 +72,7 @@ const repos = {
   contract: makeRepo("contract", { "api/openapi.yaml": "openapi: 3.0.0\n" }),
   shadow: makeRepo("shadow"),
   budgetpr: makeRepo("budgetpr"),
+  lands: makeRepo("lands"),
 };
 const projects = Object.entries(repos).map(([name, repoPath], index) => ({ id: `p${index + 1}`, name, repoPath }));
 const projectOf = (name: keyof typeof repos) => projects.find((project) => project.name === name)?.id ?? "";
@@ -195,6 +196,7 @@ const plans: Record<string, Plan> = {
   "Looks right by hand": { criteria: ["nhìn đẹp (kiểm tay)"], dev: (_round, worktree) => write(worktree, "feature.txt", "real\n"), met: () => ["nhìn đẹp (kiểm tay)"], qcCommand: GATE },
   "Patches one case at a time": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `case ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => ({ text: `src/cli.mjs:${round} câu thứ ${round} vẫn mất giá` }) },
   "Hands over the same bug": { criteria: ["c1"], dev: (round, worktree) => write(worktree, round < 3 ? `other-${round}.txt` : "feature.txt", "x\n"), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 3 ? { text: "accept.mjs:1 thiếu tính năng", rerun: "node accept.mjs" } : null) },
+  "Stops, then gets an answer": { criteria: ["c1"], dev: (round, worktree) => write(worktree, "feature.txt", `try ${round}\n`), met: () => ["c1"], qcCommand: GATE, qcFinding: (round) => (round < 4 ? { text: `src/cli.mjs:${round} vẫn sai` } : null) },
   "Shadow never changes": { criteria: ["c1"], dev: (_round, worktree) => write(worktree, "feature.txt", "fake\n"), met: () => [] },
 };
 
@@ -304,6 +306,7 @@ const orchestrator = await RunOrchestrator.create({
         settings(projectOf("budgeted"), { budget: { rounds: 2, hours: 6, costUsd: null }, readyChecks: [{ command: "node ready.mjs", start: "node start.mjs", waitSeconds: 10 }] }),
         settings(projectOf("dead"), { readyChecks: [{ command: "node never-ready.mjs", start: null, waitSeconds: 5 }] }),
         settings(projectOf("contract")),
+        settings(projectOf("lands")),
         settings(projectOf("shadow"), { policy: "shadow" }, 3),
         settings(projectOf("budgetpr"), { budget: { rounds: 2, hours: 6, costUsd: null } }, 20, "pr"),
       ],
@@ -709,6 +712,19 @@ check(
   "B10 a reopened task has its new code reviewed again",
   (codeReviews.get("Code review never reports") ?? 0) > reviewsBefore,
   `stage=${byId(noCodeReport.id).stage} codeReviews=${reviewsBefore}→${codeReviews.get("Code review never reports")}`,
+);
+
+const answered = await create("Stops, then gets an answer", "lands");
+await orchestrator.startTasks([answered.id]);
+await runUntilSettled([answered.id]);
+const stoppedFirst = byId(answered.id).stopKind;
+const roundsBeforeAnswer = devRounds.get("Stops, then gets an answer") ?? 0;
+await orchestrator.startTasks([answered.id]);
+await runUntilSettled([answered.id]);
+check(
+  "R3 a task that stopped for a repeated problem goes on to a developer once it is started again, instead of stopping at the same review",
+  stoppedFirst === "stalled" && roundsBeforeAnswer === 3 && (devRounds.get("Stops, then gets an answer") ?? 0) === 4 && byId(answered.id).stage !== "failed",
+  `first=${stoppedFirst} devRounds=${roundsBeforeAnswer}→${devRounds.get("Stops, then gets an answer")} stage=${byId(answered.id).stage} stop=${byId(answered.id).stopKind} reason=${(byId(answered.id).failureReason ?? "").slice(0, 200)}`,
 );
 
 const failed = results.filter((passed) => !passed).length;

@@ -46,6 +46,14 @@ describe("what does not count as the same problem", () => {
     expect(countReturn(first, REPORT("app/login/page.tsx:9"), [], "qc").count).toBe(1);
   });
 
+  it("reads a path with a bracketed folder whole, and drops the brackets around a path", () => {
+    expect(placesBlockedIn(REPORT("app/orders/[id]/page.tsx:9"))).toEqual(["app/orders/[id]/page.tsx"]);
+    expect(placesBlockedIn(REPORT("app/(shop)/page.tsx:9"))).toEqual(["app/(shop)/page.tsx"]);
+    expect(placesBlockedIn(REPORT("(src/a.ts:3) [b](src/b.ts:4)"))).toEqual(["src/a.ts", "src/b.ts"]);
+    const first = countReturn(null, REPORT("app/orders/[id]/page.tsx:9"), [], "qc");
+    expect(countReturn(first, REPORT("app/users/[id]/page.tsx:9"), [], "qc").count).toBe(1);
+  });
+
   it("does not count the document a finding quotes its rule from", () => {
     const first = countReturn(null, REPORT("src/a.ts:1` trái `CLAUDE.md:10"), [], "code");
     expect(first.places).toEqual(["src/a.ts"]);
@@ -62,6 +70,8 @@ describe("the command that shows a problem", () => {
     ["cd app; git stash", false],
     ['bash -c "git push origin x"', false],
     ["gh pr merge 3", false],
+    ['"git" checkout .', false],
+    ['"C:/Program Files/Git/bin/git.exe" stash', false],
     ["node x.mjs > src/a.ts", false],
     ["node $(cat f)", false],
   ])("is run by Agent Fleet only when it leaves git and files alone: %s", (command, expected) => {
@@ -93,6 +103,8 @@ describe("choices the developer made", () => {
     [asked("Which role can edit orders?", "admin", "high"), true],
     [asked("Apply the discount before or after the shipping fee?", "before", "high"), true],
     [asked("Có tính thuế VAT không?", "có", "high"), true],
+    [asked("Migrate the button to the new component?", "yes", "high"), false],
+    [asked("Should the dropdown show sample data?", "yes", "high"), false],
     [asked("Load the data on open or on scroll?", "on open", "high"), false],
     [asked("May the tool description go beyond the plan's wording?", "yes", "high"), false],
     [asked("Hiện đánh giá ở đầu hay cuối trang?", "đầu trang", "high"), false],

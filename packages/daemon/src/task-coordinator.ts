@@ -602,7 +602,7 @@ function describeAssumptions(task: Task): string {
 function describeRerunCommands(task: Task): string {
   const commands = task.reviewReturns?.commands ?? [];
   if (commands.length === 0) return "";
-  return `These commands show the problems. Run each one from the worktree before you change anything and see it fail, fix the cause, then run it again: Agent Fleet runs them itself on your work and sends it straight back while one fails. Fix the whole kind of problem, not the inputs in the report: the next review tries others.\n${commands.map((command) => `- \`${command}\``).join("\n")}`;
+  return `These commands show the problems. Run each one from the worktree before you change anything and see it fail, fix the cause, then run it again: Agent Fleet runs those it can itself on your work and sends it straight back while one fails. Fix the whole kind of problem, not the inputs in the report: the next review tries others.\n${commands.map((command) => `- \`${command}\``).join("\n")}`;
 }
 
 function describeConflictMerge(task: Task): string {
@@ -3572,6 +3572,9 @@ export class TaskCoordinator {
     if (!task.stopKind) return;
     const at = this.host.now().toISOString();
     const patch: Partial<Task> = { stopKind: null, needsPerson: null, handoverGaps: undefined, ladderStep: 0, reviewReturns: null };
+    // With the answer the work can go another way: a first round without progress is diagnosed again
+    // instead of stopping the task before any developer has read the answer.
+    if (task.stopKind === "stalled" || task.stopKind === "oscillating") patch.diagnosesUsed = 0;
     if (task.stopKind === "budget") {
       const budget = this.budgetOf(task);
       patch.spent = { ...task.spent, granted: task.spent.granted + GRANTED_ROUNDS };

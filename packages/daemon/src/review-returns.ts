@@ -11,10 +11,10 @@ export const RERUN_TIMEOUT_MS = 2 * 60 * 1000;
 
 const HEADING_PATTERN = /^##\s+(.+)$/;
 const NOT_A_FINDING_PATTERN = /tiêu chí hoàn thành|cách người dùng|cần người|gợi ý|làm sau|follow[- ]?up|nits?\b|suggestions?/iu;
-const FILE_PATTERN = /[\w@.+/\\-]*\w\.[A-Za-z]\w*(?=:\d+)/g;
+const FILE_PATTERN = /[\w@.+/\\()[\]-]*\w\.[A-Za-z]\w*(?=:\d+)/g;
 // A finding quotes the rule it rests on by file and line too; documents are not where the bug is.
 const DOCUMENT_PATTERN = /\.(?:md|mdx|txt|rst)$/i;
-const GIT_COMMAND_PATTERN = /(?:^|[\s;&|("'/\\])(?:git|gh)(?:\.exe)?(?=\s|$)/i;
+const GIT_COMMAND_PATTERN = /(?:^|[\s;&|("'/\\])(?:git|gh)(?:\.exe)?(?=["'\s]|$)/i;
 const RERUN_PATTERN = /^\s*[-*]?\s*\**Chạy lại:?\**:?\s*`([^`]+)`/gimu;
 
 function findingTextOf(report: string): string {
@@ -30,9 +30,16 @@ function findingTextOf(report: string): string {
     .join("\n");
 }
 
+// Brackets can be part of a path (app/[id]/page.tsx) or stand around it ("(src/a.ts:3)", a link).
+function pathOf(match: string): string {
+  let path = match.split(/[\])][([]/).at(-1) ?? match;
+  while (/^[([](?![^/]*[)\]])/.test(path)) path = path.slice(1);
+  return path.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
 export function placesBlockedIn(report: string): string[] {
   const files = findingTextOf(report).match(FILE_PATTERN) ?? [];
-  return [...new Set(files.map((file) => file.replaceAll("\\", "/").replace(/^\.\//, "")).filter((file) => !DOCUMENT_PATTERN.test(file)))];
+  return [...new Set(files.map(pathOf).filter((file) => !DOCUMENT_PATTERN.test(file)))];
 }
 
 export function rerunCommandsIn(report: string): string[] {

@@ -26,7 +26,7 @@ const namePattern = (names: string) => new RegExp(`(?<![A-Za-z0-9])(?:${names})(
 const LINT_NAME_PATTERN = namePattern(LINT_NAMES);
 const TYPECHECK_NAME_PATTERN = namePattern(TYPECHECK_NAMES);
 const CHECKER_NAME_PATTERN = namePattern(`${LINT_NAMES}|${TYPECHECK_NAMES}|prettier`);
-const BUILD_NAME_PATTERN = namePattern("build|format|fmt|audit");
+const BUILD_NAME_PATTERN = namePattern("build|format|fmt|audit|compileall|py_compile");
 const TEST_NAME_PATTERN = namePattern("(?:unit)?tests?|pytest|vitest|jest|ctest");
 const JOINED_NAME_PATTERN = namePattern("and");
 // Words before the program or script that a command really runs.

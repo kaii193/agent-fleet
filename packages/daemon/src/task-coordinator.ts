@@ -2048,7 +2048,9 @@ export class TaskCoordinator {
       const except = fleetRun.length > 0 ? ` (except criterion ${fleetRun.map(({ number }) => number).join(", ")}, counted from the top of the list: Agent Fleet runs ${commands} itself after this session and judges it, so it is not part of this goal)` : "";
       const ownGates = hasReviewStep(task) ? [] : this.ownCriteriaWithGates(task, project.id);
       const own = ownGates.length > 0 ? ` No review follows this session, so ${commandsOf(ownGates)} is yours to run for criterion ${ownGates.map(({ number }) => number).join(", ")}, and its output in this session decides that part, whatever the rules below say about gates; the behaviour a criterion promises must be shown too.` : "";
-      return fullGoal(`Every acceptance criterion in ${source} that belongs to ${project.name}${except} really works on the code path the product uses, and ${proofPath} shows each one with the evidence the criterion names, made in this session in this worktree (never the main checkout): a screenshot you opened and checked, a curl request with its response, or a script with its output. Work only a person can do is listed under Cần người làm there instead.${own}`, task.decisions);
+      const sharedGates = hasReviewStep(task) ? this.ownCriteriaWithGates(task, project.id) : [];
+      const shared = sharedGates.length > 0 ? ` Criterion ${sharedGates.map(({ number }) => number).join(", ")} also names ${commandsOf(sharedGates)} as evidence: this session is not allowed to run that, Agent Fleet runs it afterwards and judges it, so its missing output never makes this goal not met; only the rest of what the criterion promises must be shown here.` : "";
+      return fullGoal(`Every acceptance criterion in ${source} that belongs to ${project.name}${except} really works on the code path the product uses, and ${proofPath} shows each one with the evidence the criterion names, made in this session in this worktree (never the main checkout): a screenshot you opened and checked, a curl request with its response, or a script with its output. Work only a person can do is listed under Cần người làm there instead.${own}${shared}`, task.decisions);
     }
     return task.goal && project.id === task.homeProjectId ? fullGoal(task.goal.condition, task.decisions) : null;
   }
@@ -2773,6 +2775,11 @@ export class TaskCoordinator {
         return;
       }
       if (diagnosis === "spec") {
+        if (recovery.kind === "goal" && this.mayLetReviewDecide(this.requireTask(taskId))) {
+          this.update(taskId, { diagnosisNote: null, failureKind: null, failureSummary: null });
+          await (task.fixRunIds.length > 0 ? this.continueFixRound(taskId) : this.continueDevelopment(taskId));
+          return;
+        }
         this.update(taskId, { specEscape: { at: this.host.now().toISOString(), reason: plainSummary || summary || recovery.reason } });
         if (neededText) this.update(taskId, { personTodos: mergePersonTodos(task.personTodos, [`[before-merge] Trả lời câu hỏi về yêu cầu của task: ${neededText}`]) });
         await this.finishAsDraft(taskId, "stalled", `the diagnosis found the task's own criteria are the problem, which no code change fixes: ${summary || recovery.reason}`);
@@ -2786,6 +2793,12 @@ export class TaskCoordinator {
       return;
     }
     await this.startRecoveryRound(taskId, recovery, diagnosisPath);
+  }
+
+  // The goal check could not see evidence that Agent Fleet makes itself after the session. The verifier
+  // sees it and tests every criterion, so it decides once before a person is asked.
+  private mayLetReviewDecide(task: Task): boolean {
+    return hasReviewStep(task) && task.ledger.length === 0 && this.ownCriteriaWithGates(task).length > 0;
   }
 
   private async startRecoveryRound(taskId: string, recovery: TaskRecovery, diagnosisPath: string): Promise<void> {

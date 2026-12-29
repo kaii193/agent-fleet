@@ -24,7 +24,7 @@ A pull request no longer goes around "review, fix task, review again" without an
 - The cost of reviews made before this version is not known and counts as 0.
 - Fewer rounds means that some rare findings are merged as notes. That is the intended trade.
 - Files under `docs/` and Markdown files do not count as shared files.
-- Expectations changed on purpose, because the rule changed: `scripts/e2e/review-stop-check.ts` (round 2 instead of 3, no second fix task, follow-up stays On hold). Its fake pull requests now really change the old test their task recorded. Fake pull requests in two other tests got files of their own.
+- Expectations changed on purpose, because the rule changed: `scripts/e2e/review-stop-check.ts` (round 2 instead of 3, no second fix task, follow-up stays On hold). Its fake pull requests, and those of `fix-task-ready-check`, now really change the old tests their task recorded. Fake pull requests in two other tests got files of their own.
 
 ## How to verify
 
@@ -33,16 +33,18 @@ pnpm exec vitest run packages/daemon/test/pr-worker-finishes.test.ts
 node scripts/e2e/review-stop-check.ts
 node scripts/e2e/reviewed-test-change-check.ts
 node scripts/e2e/pr-review-check.ts
+node scripts/e2e/fix-task-ready-check.ts
 ```
 
 ## Result
 
 ```
-pnpm test                                   Test Files 121 passed, Tests 1572 passed (before C8 was added)
+pnpm test on GitHub                         passed on the commit that opened the pull request
 pr-worker-finishes, late-review-merge-window, fix-task-rewrite   Tests 35 passed (with C8)
 review-stop-check                           54/54 checks passed
 reviewed-test-change-check                  41/41 checks passed
 pr-review-check                             33/33 checks passed
+fix-task-ready-check                        64/64 checks passed
 pnpm -r typecheck, pnpm lint                no error
 ```
 

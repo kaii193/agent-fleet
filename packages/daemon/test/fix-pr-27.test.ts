@@ -6,6 +6,7 @@ import { suspectTodoOf, withHeadChanges, type PullRequestReview, type Run } from
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CONFTEST_CHANGE_RULES, PullRequestReviewer, type OpenPullRequest, type PullRequestReviewerHost, type PullRequestSource } from "../src/pr-reviewer.ts";
 import { removeFolder } from "./fixtures/reopenable-fleet.ts";
+import { expectStuckColumnNamed } from "./fixtures/stuck-column-name.ts";
 
 const FILES_THAT_WERE_IN_CONFLICT = ["README.md", "packages/daemon/src/pr-reviewer.ts"];
 const CONFLICT_MARKER = /^(?:<{7}|\|{7}|={7}|>{7})/m;
@@ -109,8 +110,12 @@ describe("the files that were in conflict", () => {
     expect(await textOf(file)).not.toMatch(CONFLICT_MARKER);
   });
 
-  it.each(["PR chỉ sửa file test cũ hoặc `conftest.py` (ngoài `.github/`) thì agent review", "cột riêng **Agent chưa sửa được**", "đang chặn mà chưa có task sửa nào"])("keep in the README what either side wrote: %s", async (sentence) => {
+  it.each(["PR chỉ sửa file test cũ hoặc `conftest.py` (ngoài `.github/`) thì agent review", "đang chặn mà chưa có task sửa nào"])("keep in the README what either side wrote: %s", async (sentence) => {
     expect(await textOf("README.md")).toContain(sentence);
+  });
+
+  it("name the stuck column in the README as the app does", async () => {
+    expectStuckColumnNamed(await textOf("packages/app/src/renderer/src/board-groups.ts"), await textOf("README.md"));
   });
 });
 

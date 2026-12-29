@@ -91,11 +91,13 @@ function changedFileOf(line: string): string {
   return change ? JSON.stringify([change.repository, change.path]) : line;
 }
 
-// What the pull request holds now says more about a file than what was recorded before; a recorded
-// file it no longer changes stays, because its box is still open.
-export function withHeadChanges(recorded: readonly string[], atHead: readonly string[]): string[] {
+// What the pull request holds now says more about a file than what was recorded before. A recorded
+// change of an existing test in its repository that is not in it any more is gone: the file is new in this pull request,
+// or it is as it was on the base branch. Any other recorded file stays, because its box is still open.
+export function withHeadChanges(recorded: readonly string[], atHead: readonly string[], repository: string): string[] {
   const files = new Set(atHead.map(changedFileOf));
-  return [...recorded.filter((line) => !files.has(changedFileOf(line))), ...atHead];
+  const isUndone = (line: string) => isExistingTestChange(line) && readSuspectChange(line)?.repository === repository;
+  return [...recorded.filter((line) => !files.has(changedFileOf(line)) && !isUndone(line)), ...atHead];
 }
 
 export function areTestChangesConfirmed(lines: readonly string[], confirmed: readonly string[]): boolean {

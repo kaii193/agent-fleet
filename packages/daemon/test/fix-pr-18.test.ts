@@ -55,8 +55,6 @@ async function reviewerWith(savedReview: { fixTaskIds?: string[]; [field: string
       gapsOf: () => [],
       ensure: async () => Promise.reject(new Error("no disk")),
       removeUnstarted: async () => undefined,
-      start: async () => undefined,
-      startMerged: async () => undefined,
     },
     maxParallelReviews: () => 1,
     notify: () => undefined,

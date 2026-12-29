@@ -71,7 +71,7 @@ describe("tasks that depend on a closed task", () => {
     expect(findBlockedTasks(tasks)).toEqual([]);
   });
 
-  it.each(["pull-request-merged", "pull-request-closed"] as const)("wait and are reported as blocked after Agent Fleet closed it: %s", (kind) => {
+  it.each(["pull-request-merged", "pull-request-closed", "replaced"] as const)("wait and are reported as blocked after Agent Fleet closed it: %s", (kind) => {
     const tasks = [closedAs(kind), dependent];
 
     expect(pickTasksToStart(tasks, 5)).toEqual([]);

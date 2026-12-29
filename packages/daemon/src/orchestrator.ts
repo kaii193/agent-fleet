@@ -45,7 +45,7 @@ import type {
   WorkspaceContext,
   WorktreeDeletionResult,
 } from "@agent-fleet/shared";
-import { DEFAULT_ANTI_STUCK, isExistingTestChange, readSuspectChange, withHeadChanges, type AntiStuckSettings } from "@agent-fleet/shared";
+import { DEFAULT_ANTI_STUCK, isExistingTestChange, readSuspectChange, withHeadChanges, type AntiStuckSettings, type TaskBudget } from "@agent-fleet/shared";
 import { buildClaudeArgs } from "./claude-command.ts";
 import type { GitClient } from "./git.ts";
 import { describeRunActivity, describeRunEnd } from "./run-activity.ts";
@@ -413,7 +413,6 @@ export class RunOrchestrator {
   private readonly confirmingSetup = new Map<string, Promise<unknown>>();
   private setupConfirmations: SetupConfirmation[] = [];
   private readonly workerSettings = new Map<string, WorkerSettings>();
-  private readonly closedFollowUpUrls = new Set<string>();
   private pullRequestTimer: ReturnType<typeof setInterval> | null = null;
   private readonly taskRescuer: TaskRescuer | null;
   private taskRescueTimer: ReturnType<typeof setInterval> | null = null;
@@ -629,7 +628,7 @@ export class RunOrchestrator {
       readHeadChanges: (request) => this.readHeadChanges(request),
       suspectChangesOf: (url, atHead) => {
         const task = this.taskOpening(url);
-        const lines = withHeadChanges(task ? this.suspectChangesHeldBy(task, url) : [], atHead);
+        const lines = withHeadChanges(task ? this.suspectChangesHeldBy(task, url) : [], atHead, this.projectOfPullRequest(url).name);
         return { lines, mayAgentConfirm: task !== undefined && lines.every((line) => isExistingTestChange(line) && !changesMeasuredFile(task, line)) };
       },
       updateBase: async (request) => {
@@ -698,10 +697,6 @@ export class RunOrchestrator {
       removeUnstarted: async (url) => {
         for (const task of this.unstartedFollowUps().filter((candidate) => candidate.followsPullRequest === url)) await this.deleteTask(task.id);
       },
-      start: async (taskId) => {
-        if (this.unstartedFollowUps().some((task) => task.id === taskId)) await this.startTasks([taskId]);
-      },
-      startMerged: () => this.startMergedFollowUps(),
     };
   }
 
@@ -720,22 +715,6 @@ export class RunOrchestrator {
       await this.deleteTask(existing.id);
     }
     return this.taskCoordinator.createTask({ ...followUpDraftOf(spec), source: null, hold: true, isCheckedLater: true, followsPullRequest: spec.url });
-  }
-
-  // Also covers a pull request a person merged, and a start that failed right after the merge.
-  private async startMergedFollowUps(): Promise<void> {
-    for (const task of this.unstartedFollowUps()) {
-      const url = task.followsPullRequest ?? "";
-      const isReopened = this.pullRequestReviewer?.reviewOf(url) !== undefined;
-      if (this.closedFollowUpUrls.has(url) && !isReopened) continue;
-      try {
-        const state = await this.deps.landingGit.pullRequestState(this.requireProject(task.homeProjectId).repoPath, url);
-        if (state === "MERGED") await this.startTasks([task.id]);
-        if (state === "CLOSED") this.closedFollowUpUrls.add(url);
-      } catch (error) {
-        this.deps.reportError(`Could not start the follow-up task ${shortId(task.id)} of ${url} yet`, error);
-      }
-    }
   }
 
   private pullRequestReviewAgentId(): string | null {
@@ -926,8 +905,15 @@ export class RunOrchestrator {
     };
   }
 
+  // What is left of the money one pull request may cost, so a single fix cannot use more than all of it.
+  private fixTaskBudgetOf({ projectId, maxCostUsd }: FixTaskSpec): TaskBudget | null {
+    if (maxCostUsd === undefined) return null;
+    const budget = (this.repositorySettings.get(projectId)?.antiStuck ?? DEFAULT_ANTI_STUCK).budget;
+    return { ...budget, costUsd: Math.min(budget.costUsd ?? maxCostUsd, maxCostUsd) };
+  }
+
   private async createPullRequestFixTask(spec: FixTaskSpec): Promise<Task> {
-    const task = await this.taskCoordinator.createTask({ ...this.fixTaskDraftOf(spec), source: null, hold: false, fixesPullRequest: fixedPullRequestOf(spec) });
+    const task = await this.taskCoordinator.createTask({ ...this.fixTaskDraftOf(spec), source: null, hold: false, fixesPullRequest: fixedPullRequestOf(spec), budget: this.fixTaskBudgetOf(spec) });
     this.pumpTasks();
     return task;
   }
@@ -1456,11 +1442,12 @@ export class RunOrchestrator {
     }
   }
 
-  private async runInHomeWorktree(taskId: string, commands: readonly string[]): Promise<CheckResult[]> {
+  private async runInHomeWorktree(taskId: string, commands: readonly string[], timeoutMs?: number): Promise<CheckResult[]> {
     const task = this.findTask(taskId);
     const run = task?.devRunIds.map((runId) => this.requireRun(runId)).find((candidate) => candidate.projectId === task.homeProjectId);
     if (!run?.worktreePath || commands.length === 0) return [];
-    return this.rerunPassingFailures(await runChecks(commands, run.worktreePath), run.worktreePath);
+    const results = await runChecks(commands, run.worktreePath, timeoutMs);
+    return timeoutMs === undefined ? this.rerunPassingFailures(results, run.worktreePath) : results;
   }
 
   // Measuring scripts a repository declared (antiStuck.protectedPaths) that the developer changed are
@@ -1724,7 +1711,7 @@ export class RunOrchestrator {
       requiresIssue: (projectId) => this.requiresIssue(projectId),
       probeOnTarget: (projectId, targetBranch, acceptance, extraCommands) => this.probeOnTarget(projectId, targetBranch, acceptance, extraCommands),
       runEventsOf: (runId) => this.deps.runLog.read(runId),
-      runInHomeWorktree: (taskId, commands) => this.runInHomeWorktree(taskId, commands),
+      runInHomeWorktree: (taskId, commands, timeoutMs) => this.runInHomeWorktree(taskId, commands, timeoutMs),
       landRun: (runId, request) => this.landRun(runId, request),
       compareChecks: (taskId) => this.compareChecks(taskId),
       verify: (taskId, requiredGates) => this.verifyTask(taskId, requiredGates),
@@ -2044,7 +2031,7 @@ export class RunOrchestrator {
   }
 
   private async closeFixTasksOfSettledPullRequests(errors: string[]): Promise<SweepTaskNote[]> {
-    const closed: SweepTaskNote[] = [];
+    const closed: SweepTaskNote[] = (await this.taskCoordinator.closeReplacedFixTasks()).map(({ id, title, fixesPullRequest }) => ({ taskId: id, title, note: `Không cần làm nữa: đã có task mới hơn sửa pull request ${fixesPullRequest?.url ?? ""}.` }));
     for (const task of this.taskCoordinator.fixTasksToCheck()) {
       const url = task.fixesPullRequest?.url ?? "";
       let state: PullRequestState;

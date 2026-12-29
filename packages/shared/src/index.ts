@@ -15,12 +15,15 @@ export type {
   PullRequestBaseUpdate,
   PullRequestChecks,
   PullRequestDecision,
+  EarlierPullRequest,
+  PullRequestProblem,
   PullRequestReview,
   RepositorySettings,
   SetupConfirmation,
   PullRequestRules,
   TestAccount,
   ReviewVerdict,
+  UnfixableCode,
   Run,
   RunMergeState,
   RunRole,
@@ -44,6 +47,7 @@ export type {
   HandoverGapCode,
   ManualCheckNote,
   TaskBudget,
+  ReviewReturns,
   TaskQuestion,
   TaskSpent,
   TaskStack,
@@ -115,9 +119,10 @@ export { isFenceLine } from "./code-fence.ts";
 export { firstSentences, HIDDEN_FILE_TEXT, labelLineOf, namesFile, quotedLinesOf, withoutFileNames, withShortFileNames, writtenSummaryOf, type LabelLine } from "./task-summary.ts";
 export { canMarkDoneElsewhere, describeClosure, describeClosureReference, isDoneElsewhere, isDoneForDependents, neverFinishesForDependents } from "./task-closure.ts";
 export { isNothingToDo, mergePersonTodos, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, type PersonTodo, type PersonTodoKind } from "./person-todo.ts";
-export { fixTaskStandingOf, isTaskMoving, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
+export { fixTaskStandingOf, isTaskMoving, newestFixTaskOf, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
 export { followUpHeadingOf, followUpLinesOf, reviewRoundOf, reviewRoundText } from "./review-rounds.ts";
 export { areTestChangesDue, comingFixOf, isAgentReviewSettled, setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
+export { areAgentsStuckOn } from "./stuck-task.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
 export { DEVELOPER_MAY_NOT_RUN, gapCardTodoOf, gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, isSettingsGap, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
 export { areTestChangesConfirmed, isConftest, isConftestChange, isExistingTestChange, isSuspectTodo, isManualCriterionTodo, isTestFile, mergeReasonLinesOf, mergeReasonsShownOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, withHeadChanges, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";

@@ -80,7 +80,7 @@ export interface IssueSource {
 export type TaskClosureReference = { kind: "commit"; commit: string } | { kind: "pull-request"; url: string };
 
 export interface TaskClosure {
-  kind: "pull-request-merged" | "pull-request-closed" | "done-elsewhere";
+  kind: "pull-request-merged" | "pull-request-closed" | "done-elsewhere" | "replaced";
   closedBy: "agent-fleet" | "app-user" | "mcp-user";
   reference: TaskClosureReference;
   at: string;
@@ -173,6 +173,7 @@ export interface Task {
   codeReviewRunId?: string | null | undefined;
   codeReviewed?: boolean | undefined;
   codeReviewBlocks?: number | undefined;
+  reviewReturns?: ReviewReturns | null | undefined;
   // How often the code review or QC ended without writing its report, and whether the code review
   // never came through at all (a person must read the code).
   missingReports?: { codeReview: number; qc: number } | undefined;
@@ -338,11 +339,24 @@ export interface LedgerRound {
   tried?: string[] | undefined;
 }
 
+// How often reviews in a row sent the work back for the same problem, where it was, and the
+// commands that show it; isRerun once Agent Fleet has run those on the developer's fix.
+export interface ReviewReturns {
+  count: number;
+  places: string[];
+  commands: string[];
+  isRerun: boolean;
+  // Who sent the work back last: only a clear review of the same kind ends the count.
+  by: "qc" | "code";
+  // A diagnosis looked for the root cause of this problem, not of an earlier one.
+  isDiagnosed?: boolean | undefined;
+}
+
 export interface TaskQuestion {
   id: string;
   question: string;
   assumed: string;
-  impact: "low" | "high";
+  impact: "low" | "high" | "owner";
   status: "assumed" | "open" | "answered";
   answer: string | null;
   round: number;
@@ -595,6 +609,18 @@ export interface PullRequestHeadChanges {
   lines: string[];
 }
 
+export type PullRequestProblem = "conflict" | "failing-ci" | "review-findings";
+
+// An older open pull request that changes the same files.
+export interface EarlierPullRequest {
+  number: number;
+  files: string[];
+}
+
+// Why the PR Reviewer Worker makes no fix task any more: a person has to clear something, one of its
+// two limits is reached, or it could not get a usable fix task.
+export type UnfixableCode = "blocker" | "tried-enough" | "cost-limit" | "fix-not-created";
+
 export interface PullRequestReview {
   id: string;
   projectId: string;
@@ -626,8 +652,19 @@ export interface PullRequestReview {
   checkedAt: string;
   mergedAt?: string | null;
   fixTaskIds?: string[];
+  // What each task of fixTaskIds was made for; shorter than that list for tasks made before this was kept.
+  fixProblems?: PullRequestProblem[];
+  // What the agent reviews of this pull request cost, in US dollars.
+  reviewCostUsd?: number;
+  // How often the review of this commit was started again because its run broke off.
+  reviewRetries?: { sha: string; count: number } | null;
+  worksAfter?: EarlierPullRequest | null;
   fixRequestedSha?: string | null;
   unfixableReason?: string | null;
+  unfixableCode?: UnfixableCode | null;
+  // The fix task that fixTaskStop, isFixTaskRunning and isFixPushed describe: the last of fixTaskIds,
+  // or the newest one on the pull request once that was replaced.
+  reportedFixTaskId?: string | null;
   fixTaskStop?: string | null;
   isFixTaskRunning?: boolean;
   isFixPushed?: boolean;

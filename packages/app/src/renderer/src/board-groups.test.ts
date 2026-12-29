@@ -12,8 +12,8 @@ function groupOf(overrides: Partial<Task>, { rescuerActs = true, others = [] }: 
 }
 
 describe("BOARD_COLUMNS", () => {
-  it("lists the four columns with what needs a person first", () => {
-    expect(BOARD_COLUMNS.map((column) => column.title)).toEqual(["Needs you", "Waiting", "Agents working", "Finished"]);
+  it("lists the columns with what needs a person first", () => {
+    expect(BOARD_COLUMNS.map((column) => column.title)).toEqual(["Needs you", "Agent chưa sửa được", "Waiting", "Agents working", "Finished"]);
   });
 
   it("collapses only rejected, no longer needed and archived at the start", () => {

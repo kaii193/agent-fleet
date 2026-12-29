@@ -84,12 +84,21 @@ export function unprovenReasonsOf(task: Task): MergeReason[] {
 
 // What still holds the merge once the verdict is dropped as outdated. The verdict also stood for the
 // criteria the verifier did not find met, which have no proof check: those count as not run again here.
+// It stood for a failed acceptance command too.
 export function reasonsWithoutVerdictOf(task: Task): MergeReason[] {
   const criteria = task.criteria.length > 0 ? task.criteria : criteriaOf(task.description);
   const recorded = task.proofChecks ?? [];
   const recordedKeys = new Set(recorded.map((check) => criterionKey(check.criterion)));
   const missing = criteria.filter((criterion) => !recordedKeys.has(criterionKey(criterion))).map((criterion): ProofCheck => ({ criterion, strength: "weak", command: null, detail: "" }));
-  return unprovenReasonsOf({ ...task, proofChecks: [...recorded, ...missing] }).filter(({ code }) => code !== "not-reviewed");
+  const unproven = unprovenReasonsOf({ ...task, proofChecks: [...recorded, ...missing] }).filter(({ code }) => code !== "not-reviewed");
+  return isAcceptanceFailing(task) ? [...unproven, { code: "not-rerun", text: "Lệnh nghiệm thu của task chạy lần cuối không đạt" }] : unproven;
+}
+
+// CI runs the gates again on a newer commit, but not the acceptance commands of the task.
+function isAcceptanceFailing(task: Task): boolean {
+  if (!task.verification || task.verification.passed) return false;
+  const { failures } = task.verification;
+  return failures.length === 0 || failures.some((failure) => task.acceptance.some((command) => failure.includes(`\`${command}\``)));
 }
 
 // The task stopped with a blocking result, and the pull request then moved on to a commit the task did

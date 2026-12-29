@@ -14,10 +14,22 @@ export interface CheckRollupEntry {
   status?: string | null | undefined;
   conclusion?: string | null | undefined;
   state?: string | null | undefined;
+  name?: string | null | undefined;
+  context?: string | null | undefined;
+  workflowName?: string | null | undefined;
+  startedAt?: string | null | undefined;
 }
 
-export function failingCheckNamesOf(rollup: readonly (CheckRollupEntry & { name?: string | null | undefined; context?: string | null | undefined })[]): string[] {
-  return rollup
+// GitHub can start the same workflow twice for one commit and cancel the first run. The cancelled
+// checks say nothing once a later run of the same check exists. A cancelled check on its own still fails.
+export function withoutReplacedRuns<Entry extends CheckRollupEntry>(rollup: readonly Entry[]): Entry[] {
+  const isLaterRunOf = (cancelled: Entry, other: Entry) =>
+    other.conclusion !== "CANCELLED" && other.name === cancelled.name && other.workflowName === cancelled.workflowName && Date.parse(other.startedAt ?? "") >= Date.parse(cancelled.startedAt ?? "");
+  return rollup.filter((entry) => entry.conclusion !== "CANCELLED" || !entry.name || !rollup.some((other) => isLaterRunOf(entry, other)));
+}
+
+export function failingCheckNamesOf(rollup: readonly CheckRollupEntry[]): string[] {
+  return withoutReplacedRuns(rollup)
     .filter((check) => [check.conclusion, check.state].some((outcome) => FAILING_CONCLUSIONS.has(outcome ?? "") || FAILING_STATES.has(outcome ?? "")))
     .map((check) => check.name ?? check.context ?? "unnamed check");
 }
@@ -53,8 +65,9 @@ export function summarizeChecks(rollup: readonly CheckRollupEntry[]): PullReques
   if (rollup.length === 0) return "none";
   const isFailing = (entry: CheckRollupEntry) => FAILING_CONCLUSIONS.has(entry.conclusion ?? "") || FAILING_STATES.has(entry.state ?? "");
   const isPending = (entry: CheckRollupEntry) => (entry.status ? entry.status !== "COMPLETED" : PENDING_STATES.has(entry.state ?? ""));
-  if (rollup.some(isFailing)) return "failing";
-  if (rollup.some(isPending)) return "pending";
+  const current = withoutReplacedRuns(rollup);
+  if (current.some(isFailing)) return "failing";
+  if (current.some(isPending)) return "pending";
   return "passing";
 }
 

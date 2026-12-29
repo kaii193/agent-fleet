@@ -636,6 +636,8 @@ export interface PullRequestReview {
   baseUpdate?: PullRequestBaseUpdate | null | undefined;
   fixRewrites?: FixRewrites | null | undefined;
   headChanges?: PullRequestHeadChanges | null | undefined;
+  // Whether the review of this commit was told what loosening a conftest.py means.
+  knowsConftestRules?: boolean;
   statusComment?: string | null;
   blockedReviews?: BlockedReview[];
   followUps?: FollowUpFinding[];

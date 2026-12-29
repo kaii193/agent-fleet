@@ -3,7 +3,7 @@
 // a mock, fake or stub added outside the tests. They are not wrong in themselves; a task may have to
 // change a test whose behaviour it changes. They only keep the pull request from merging on its own.
 
-import { isTestFile } from "@agent-fleet/shared";
+import { isConftest, isTestFile } from "@agent-fleet/shared";
 import { isPickedBy } from "./test-selectors.ts";
 
 // Everything in a test folder, not only tests: isTestFile says which of these files is a test.
@@ -59,7 +59,9 @@ function whereRunnersLook(path: string): string {
 function isMovedAwayFromChecks(from: string, to: string): boolean {
   const kind = watchedKindOf(from);
   if (kind === null) return false;
-  return kind !== watchedKindOf(to) || (kind === "test" && whereRunnersLook(from) !== whereRunnersLook(to));
+  // An agent may confirm a changed test or conftest.py, so a move that takes one away must not read as a change.
+  const isPlaceKept = kind === "test" || isConftest(from) || isConftest(to);
+  return kind !== watchedKindOf(to) || (isPlaceKept && whereRunnersLook(from) !== whereRunnersLook(to));
 }
 
 // A file moved to where no test runner or CI finds it is gone from the checks, like a deleted one.
@@ -74,8 +76,10 @@ function describeChange({ path, kind }: FileChange, measuring: readonly string[]
   if (kind === "added") return FAKE_PATH.test(path) && !isInTests(path) ? "mock, fake or stub added outside the tests" : null;
   const verb = kind === "deleted" ? "deleted" : "changed";
   const watched = watchedKindOf(path);
-  if (watched === "config") return `CI or test config ${verb}`;
+  const isChangedConftest = isConftest(path) && verb === "changed";
+  if (watched === "config" && !isChangedConftest) return `CI or test config ${verb}`;
   if (isRunByAcceptance(path, measuring)) return `run by the task's acceptance command, and ${verb} by the developer`;
+  if (isChangedConftest) return "CI or test config changed";
   if (watched === "support" && verb === "changed") return "test support file changed";
   return watched ? `existing test ${verb}` : null;
 }

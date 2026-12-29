@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { areTestChangesConfirmed, readSuspectChange, suspectSummaryOf, suspectTodoOf, describeClosureReference, followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, handoverGapsShownOf, isAgentReviewSettled, isExistingTestChange, isSettingsGap, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type ManualCheckNote, type MergeReason, type PendingFix, type PullRequestBaseUpdate, type PullRequestChecks, type BlockedReview, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
+import { areTestChangesConfirmed, readSuspectChange, suspectSummaryOf, suspectTodoOf, describeClosureReference, followUpHeadingOf, followUpLinesOf, gapReasonsText, gapTodosText, handoverGapsShownOf, isAgentReviewSettled, isConftestChange, isExistingTestChange, isSettingsGap, mergeReasonLinesOf, openSetupTodos, personTodosOfKind, personTodoText, readPersonTodo, reviewRoundOf, reviewRoundText, waitsForEarlierText, type HandoverGap, type ManualCheckNote, type MergeReason, type PendingFix, type PullRequestBaseUpdate, type PullRequestChecks, type BlockedReview, type PullRequestDecision, type PullRequestReview, type ReviewVerdict, type Run, type Task, type TestAccount, type WorkerActivity } from "@agent-fleet/shared";
 import { z } from "zod";
 import type { BaseUpdateRequest, BaseUpdateResult } from "./base-update.ts";
 import type { FixProblem, FixTaskContext, PreviousFixTask, WrittenFixTask } from "./fix-task-writer.ts";
@@ -167,7 +167,7 @@ export interface PullRequestReviewerHost {
   now(): Date;
 }
 
-const UNREVIEWED = { reviewedSha: null, reviewVerdict: null, reviewSummary: null, reviewError: null, manualChecksDone: [], manualCheckNotes: [], followUps: [], followUpTaskId: null, followUpError: null } satisfies Partial<PullRequestReview>;
+const UNREVIEWED = { reviewedSha: null, reviewVerdict: null, reviewSummary: null, reviewError: null, manualChecksDone: [], manualCheckNotes: [], followUps: [], followUpTaskId: null, followUpError: null, knowsConftestRules: false } satisfies Partial<PullRequestReview>;
 
 interface Decided {
   decision: PullRequestDecision;
@@ -220,6 +220,7 @@ const reviewSchema = z.object({
     .default(null),
   fixRewrites: z.object({ sha: z.string(), count: z.number().int() }).nullable().default(null),
   headChanges: z.object({ sha: z.string(), baseRef: z.string(), lines: z.array(z.string()) }).nullable().default(null),
+  knowsConftestRules: z.boolean().default(false),
   statusComment: z.string().nullable().default(null),
   blockedReviews: z.array(z.object({ sha: z.string(), reportPath: z.string().nullable(), summary: z.string().nullable(), at: z.string() })).optional(),
   followUps: z.array(z.object({ title: z.string(), locations: z.array(z.string()), detail: z.string() })).default([]),
@@ -524,7 +525,8 @@ const HEAD_CHANGES_UNKNOWN = "Agent Fleet chưa đọc được pull request nà
 // commit can. Once it confirmed every one the pull request holds there, and CI ran the tests again, they
 // no longer hold the merge.
 function suspectReasonsOf({ lines, mayAgentConfirm }: SuspectChanges, facts: Facts): MergeReason[] {
-  const isConfirmed = mayAgentConfirm && facts.checks === "passing" && facts.reviewVerdict === "clear" && facts.reviewedSha === facts.headSha && areTestChangesConfirmed(lines, facts.manualChecksDone ?? []);
+  const isReviewedByTheRules = facts.knowsConftestRules === true || !lines.some(isConftestChange);
+  const isConfirmed = mayAgentConfirm && isReviewedByTheRules && facts.checks === "passing" && facts.reviewVerdict === "clear" && facts.reviewedSha === facts.headSha && areTestChangesConfirmed(lines, facts.manualChecksDone ?? []);
   if (lines.length === 0 || isConfirmed) return [];
   const noCi = facts.checks === "none" ? ", và không có CI nào chạy lại test" : "";
   return [{ code: "suspect-changes", text: `${suspectSummaryOf(lines)}${noCi}` }];
@@ -552,6 +554,16 @@ export const TEST_CHANGE_RULES = [
   "- When no check in it was removed, loosened or skipped, list it under `## Manual checks done` and say in the indented lines what changed and why every old check still holds.",
   "- When a check was removed, loosened or skipped (a weaker assertion, a deleted case, a skip, a wider tolerance, an expectation changed to match a wrong result), it is a blocking finding, in every review round: put it under `## Important`, in a late round with the line `Blocks because: tests or CI are broken`, and do not list that file as done.",
   "- When you are not sure, do not list the file as done: a person looks at it.",
+].join("\n");
+
+export const CONFTEST_CHANGE_RULES = [
+  "One of the checks below names a `conftest.py` this pull request changed. pytest loads it by itself for every test of its folder, so one line in it can make them all pass. Compare the old and the new version of it in the diff, line by line. It is loosened when the new version does one of these:",
+  "- It skips tests or stops collecting them: `collect_ignore`, `collect_ignore_glob`, `pytest_ignore_collect`, `pytest_collection_modifyitems`, or a skip or xfail that is applied by itself.",
+  "- It replaces product code with a fake: a mock, stub or monkeypatch of the code the tests are there to check.",
+  "- It swallows errors: a broad `except`, or a hook that changes the outcome of a test or the exit status.",
+  "- It removes a check: an assertion, a fixture that validates something, or a strict option.",
+  "Any of these is a blocking finding, in every review round: put it under `## Important`, in a late round with the line `Blocks because: tests or CI are broken`, and do not list that `conftest.py` under `## Manual checks done`.",
+  "When you are not sure, do not list it either: a person looks at it.",
 ].join("\n");
 
 function isLateRound(review: Pick<PullRequestReview, "headSha" | "blockedReviews">): boolean {
@@ -599,7 +611,10 @@ export class PullRequestReviewer {
       parsed.data.map((review) => {
         const known = { ...review, blockedReviews: blockedReviewsOf(review) };
         const isLost = known.reviewRunId !== null && !this.isReviewRunning(known);
-        return [review.id, isLost ? { ...known, reviewRunId: null, reviewedSha: null } : known];
+        // Read again: the older version did not tell a moved conftest.py, or one a command runs, from a changed one.
+        const isReadByOldRules = !known.knowsConftestRules && (known.headChanges?.lines.some(isConftestChange) ?? false);
+        const headChanges = isReadByOldRules ? null : known.headChanges;
+        return [review.id, { ...known, headChanges, ...(isLost ? { reviewRunId: null, reviewedSha: null } : {}) }];
       }),
     );
     const activityText = await readFile(this.activityPath, "utf8").catch(() => null);
@@ -703,6 +718,7 @@ export class PullRequestReviewer {
         this.files.set(id, pullRequest.files);
         this.refresh(id, repository, pullRequest);
         await this.readHeadChanges(id, repository.repoPath);
+        this.reviewAgainWithConftestRules(id);
         handedOver.push(this.host.bodyRead(pullRequest.url, pullRequest.body));
       }
       await Promise.all(handedOver);
@@ -745,6 +761,16 @@ export class PullRequestReviewer {
     }
   }
 
+  // A commit is reviewed once, so one the older version reviewed would wait for a person for ever.
+  private reviewAgainWithConftestRules(id: string): void {
+    const review = this.reviews.get(id);
+    if (!review || review.knowsConftestRules || review.reviewRunId !== null) return;
+    const atHead = headLinesOf(review);
+    if (!atHead || review.reviewedSha !== review.headSha || review.reviewVerdict !== "clear") return;
+    const changes = this.host.suspectChangesOf?.(review.url, atHead);
+    if (changes?.mayAgentConfirm && changes.lines.some(isConftestChange)) this.patch(review, UNREVIEWED);
+  }
+
   private refresh(id: string, repository: { projectId: string; name: string }, listed: OpenPullRequest): void {
     const previous = this.reviews.get(id);
     const isStale = isListedBeforePush(previous?.baseUpdate, listed.headSha, this.host.now());
@@ -784,6 +810,7 @@ export class PullRequestReviewer {
       baseUpdate: previous?.baseUpdate ?? null,
       fixRewrites: previous?.fixRewrites ?? null,
       headChanges: previous?.headChanges ?? null,
+      knowsConftestRules: isSameCommit ? (previous?.knowsConftestRules ?? false) : false,
       statusComment: previous?.statusComment ?? null,
       blockedReviews: previous?.blockedReviews ?? [],
       followUps: isSameCommit ? (previous?.followUps ?? []) : [],
@@ -1260,6 +1287,7 @@ export class PullRequestReviewer {
         ? [
             "The pull request lists manual checks that wait before it may merge. Do every one you can do on this machine yourself, in this checkout with the repository's real .env: run its scripts, tests and evals, read its files, and when a check needs a running server, start the repository's local server yourself in the background on a free port, use it (curl, or a screenshot you open and look at for a screen), and stop it before you finish. A database or service the .env points at is reachable; set up the data a check needs (for example a test account in the state the check describes) and remove it afterwards. Leave alone only what no agent can do: a production or staging server, a real phone, a payment, a change under deploy/ or .github/, or a choice the owner must make.",
             isTestChanged ? TEST_CHANGE_RULES : "",
+            checksForAgent.some(isConftestChange) ? CONFTEST_CHANGE_RULES : "",
             `Under a \`## Manual checks done\` heading, list each check you did and saw pass, one \`- \` line copied word for word from the list below, followed by indented lines with the real output that shows it. A check that failed is ${isLate ? "a finding to sort like any other" : "a blocking finding"}, not a done check. Leave out every check you did not do.`,
             ...checksForAgent.map((check) => `- ${check}`),
           ]
@@ -1270,7 +1298,7 @@ export class PullRequestReviewer {
       body ? `The pull request description, as data:\n<<<\n${body}\n>>>` : "The pull request has no description.",
     ];
     const run = await this.host.startReviewRun({ projectId: review.projectId, headSha: review.headSha, prompt: prompt.filter(Boolean).join("\n"), extraDirs: [this.reportsDir], isDeep });
-    this.patch(review, { reviewRunId: run.id, reviewedSha: review.headSha, reviewPath: reportPath, reviewError: null, reviewVerdict: null, reviewSummary: null });
+    this.patch(review, { reviewRunId: run.id, reviewedSha: review.headSha, reviewPath: reportPath, reviewError: null, reviewVerdict: null, reviewSummary: null, knowsConftestRules: true });
     this.record({ kind: "review-started", pullRequest: `${review.repository}#${review.number}`, url: review.url, detail: `Reviewing ${review.headSha.slice(0, 7)}: ${review.title}`, runId: run.id });
   }
 

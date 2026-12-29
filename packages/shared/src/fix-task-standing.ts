@@ -28,10 +28,15 @@ export function isTaskMoving(task: Task, rescuerActs: boolean): boolean {
   return task.isRetryable || (rescuerActs && task.steps.length > 0);
 }
 
+export function newestFixTaskOf(fixTasks: readonly Task[]): Task | undefined {
+  return fixTasks.toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+}
+
 function whyItEnded(task: Task | undefined): string | null {
   if (!task) return "task đã bị xoá";
   if (task.stage === "done") return null;
   if (isDoneElsewhere(task) && task.closure) return `lỗi đã được sửa ở ${describeClosureReference(task.closure.reference)}`;
+  if (task.stage === "not-needed" && task.closure?.kind === "replaced") return "đã có task mới hơn sửa pull request này thay cho nó";
   if (task.stage === "not-needed") return "agent kết luận không có gì phải sửa";
   if (task.stage === "rejected") return "task đã bị từ chối";
   if (task.stage !== "failed") return task.needsPerson ?? WAITS_FOR_PERSON;

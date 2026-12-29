@@ -121,6 +121,7 @@ export function isNeedsYouGroup(group: GroupKey): boolean {
   return NEEDS_YOU_GROUPS.has(group);
 }
 
+const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "agents-stuck", "waiting-fix", "waiting-merge"]);
 const PRIORITY_RANK: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 function isHandledByAgentFleet(task: Task, rescuerActs: boolean): boolean {
@@ -189,6 +190,16 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
     case "not-needed":
       return "not-needed";
   }
+}
+
+export function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<GroupKey, Task[]> {
+  const byGroup = new Map<GroupKey, Task[]>();
+  for (const task of tasks) {
+    const key = groupKeyOf(task, board);
+    if (task.integrationBranch && !FEATURE_GROUPS_SHOWN.has(key)) continue;
+    byGroup.set(key, [...(byGroup.get(key) ?? []), task]);
+  }
+  return byGroup;
 }
 
 export function sortForGroup(tasks: readonly Task[], order: GroupOrder): Task[] {

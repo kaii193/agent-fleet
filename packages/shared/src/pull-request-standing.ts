@@ -1,5 +1,5 @@
-import type { LandingPullRequest, PendingFix, PullRequestChecks, PullRequestReview, Task, TaskLanding } from "./domain.ts";
-import { fixTaskStandingOf, isTaskMoving } from "./fix-task-standing.ts";
+import type { LandingPullRequest, PendingFix, PullRequestChecks, PullRequestReview, Task, TaskLanding, UnfixableCode } from "./domain.ts";
+import { fixTaskStandingOf, isTaskMoving, newestFixTaskOf } from "./fix-task-standing.ts";
 import { isExistingTestChange, shortSetupTextsOf } from "./merge-reasons.ts";
 import { openSetupTodos, personTodoText } from "./person-todo.ts";
 import type { WorkerInfo } from "./protocol.ts";
@@ -33,6 +33,7 @@ interface KnownState {
 }
 
 const SETTLED_STAGES: ReadonlySet<Task["stage"]> = new Set(["done", "failed", "rejected", "not-needed"]);
+const LIMITS_OF_THE_WORKER: ReadonlySet<UnfixableCode> = new Set(["tried-enough", "cost-limit"]);
 const UNLISTED_AFTER_CHECKS = 2;
 const MS_PER_MINUTE = 60_000;
 const SAYS_WHAT_TO_DO = /bạn cần|cần bạn/iu;
@@ -159,20 +160,23 @@ function fixNotCreatedText(fixError: string): string {
   return `The fix task could not be created: ${fixError}`;
 }
 
-function newestOf(fixTasks: readonly Task[]): Task | undefined {
-  return fixTasks.toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+// The worker gave this commit up for something other than its limits, so a person has to act. A
+// reason saved without a code counts as that too: shown once too often is better than hidden.
+function isHandedToPerson({ unfixableReason, unfixableCode, fixRequestedSha, headSha }: PullRequestReview): boolean {
+  if (!unfixableReason || fixRequestedSha !== headSha) return false;
+  return !unfixableCode || !LIMITS_OF_THE_WORKER.has(unfixableCode);
 }
 
 // A conflict, a failing check or a review finding is the agents' work, also after their fixes ended
 // without solving it. A fix task that stopped for something only a person has is not.
 function areAgentsStuckOnPullRequest(review: PullRequestReview, fixTasks: readonly Task[]): boolean {
-  const newest = newestOf(fixTasks);
-  if (!newest || review.fixError || !hasFixableProblem(review)) return false;
+  const newest = newestFixTaskOf(fixTasks);
+  if (!newest || review.fixError || isHandedToPerson(review) || !hasFixableProblem(review)) return false;
   return newest.stage === "done" || areAgentsStuckOn(newest);
 }
 
 function stopOfNewestFixTask({ fixTasks, rescuerActs }: PullRequestStandingInput): string | null {
-  const newest = newestOf(fixTasks);
+  const newest = newestFixTaskOf(fixTasks);
   return newest ? fixTaskStandingOf({ taskId: newest.id, task: newest, rescuerActs }).stop : null;
 }
 

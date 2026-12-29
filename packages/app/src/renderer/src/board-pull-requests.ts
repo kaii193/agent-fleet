@@ -28,7 +28,7 @@ interface PullRequestSubject {
   landing: TaskLanding | null;
 }
 
-const URGENCY: Record<PullRequestStandingKind, number> = { setup: 0, "needs-person": 1, fixing: 2, waiting: 3 };
+const URGENCY: Record<PullRequestStandingKind, number> = { setup: 0, "needs-person": 1, "agents-stuck": 2, fixing: 3, waiting: 4 };
 
 export function collectPullRequestData(tasks: readonly Task[], reviews: readonly PullRequestReview[], worker: WorkerInfo | null): PullRequestData {
   const fixTasksByUrl = new Map<string, Task[]>();

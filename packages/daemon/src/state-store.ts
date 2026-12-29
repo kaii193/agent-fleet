@@ -208,7 +208,7 @@ const taskSchema = z.object({
   followsPullRequest: z.string().nullable().default(null),
   closure: z
     .object({
-      kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere"]),
+      kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere", "replaced"]),
       closedBy: z.enum(["agent-fleet", "app-user", "mcp-user"]),
       reference: z.discriminatedUnion("kind", [z.object({ kind: z.literal("commit"), commit: z.string() }), z.object({ kind: z.literal("pull-request"), url: z.string() })]),
       at: z.string(),

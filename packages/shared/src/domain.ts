@@ -80,7 +80,7 @@ export interface IssueSource {
 export type TaskClosureReference = { kind: "commit"; commit: string } | { kind: "pull-request"; url: string };
 
 export interface TaskClosure {
-  kind: "pull-request-merged" | "pull-request-closed" | "done-elsewhere";
+  kind: "pull-request-merged" | "pull-request-closed" | "done-elsewhere" | "replaced";
   closedBy: "agent-fleet" | "app-user" | "mcp-user";
   reference: TaskClosureReference;
   at: string;

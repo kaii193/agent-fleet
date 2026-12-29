@@ -342,6 +342,7 @@ export function TasksView({ activeAgentsByTask, tasks, board, isConnected, proje
     const count = column.groups.reduce((total, group) => total + (tasksByGroup.get(group.key)?.length ?? 0), 0);
     const isReceiving = column.groups.some((group) => group.key === acceptingGroup);
     const isAcceptingColumn = column.key === acceptingColumn;
+    if (column.isHiddenWhenEmpty && count === 0) return null;
     return (
       <section
         className={`task-column column-${column.key}${isAcceptingColumn ? " drop-target" : ""}`}

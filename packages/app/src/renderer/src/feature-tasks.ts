@@ -1,5 +1,5 @@
 import type { Task } from "@agent-fleet/shared";
-import { describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
+import { areAgentsStuckOn, describeClosure, isDoneElsewhere } from "@agent-fleet/shared";
 
 export interface FeatureProgress {
   merged: number;
@@ -63,8 +63,10 @@ export function describeFeatureStatus(parent: Task, tasks: readonly Task[]): Fea
   if (parent.stage === "not-needed") return { ...base, text: parent.closure ? describeClosure(parent.closure) : "No longer needed", tone: "done" };
   if (STOPPED_STAGES.has(parent.stage)) return { ...base, text: parent.failureReason ?? "The final check stopped", tone: "attention", startLabel: "Restart feature" };
   if (ACTIVE_STAGES.has(parent.stage)) return { ...base, text: "Checking the whole branch before the pull request", tone: "active" };
-  const needsPerson = subTasksOf(parent, tasks).some((part) => STOPPED_STAGES.has(part.stage) && !part.isRetryable);
+  const stoppedParts = subTasksOf(parent, tasks).filter((part) => STOPPED_STAGES.has(part.stage) && !part.isRetryable);
+  const needsPerson = stoppedParts.some((part) => !areAgentsStuckOn(part));
   if (parts.stopped > 0 && needsPerson) return { ...base, text: `${parts.stopped} part(s) stopped; at least one needs you`, tone: "attention" };
+  if (stoppedParts.length > 0) return { ...base, text: `${parts.stopped} part(s) stopped; the agents could not finish them`, tone: "attention" };
   if (parts.stopped > 0) return { ...base, text: `${parts.stopped} part(s) hit a problem and will fix themselves`, tone: "active" };
   if (parent.stage === "on-hold") return { ...base, text: parts.running > 0 ? "On hold after the running parts finish" : "On hold", tone: "waiting" };
   if (parts.running > 0) return { ...base, text: "Parts in progress", tone: "active" };

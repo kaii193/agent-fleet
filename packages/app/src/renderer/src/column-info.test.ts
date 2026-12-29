@@ -23,6 +23,7 @@ describe("the explanations of the board", () => {
 
   const actions: [ColumnKey, string][] = [
     ["needs-you", "Cần bạn quyết hoặc làm"],
+    ["agents-stuck", "Bạn không phải quyết gì"],
     ["waiting", "Bạn không cần làm gì"],
     ["working", "Bạn không cần làm gì"],
     ["finished", "Bạn không cần làm gì"],

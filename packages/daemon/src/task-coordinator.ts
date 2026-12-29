@@ -3721,6 +3721,24 @@ export class TaskCoordinator {
     await this.host.persist();
   }
 
+  // A stopped fix task has nothing left to do once a newer task works on the same pull request. Its
+  // worktree stays: the newer task may not have taken over what was unfinished there.
+  async closeReplacedFixTasks(): Promise<Task[]> {
+    const live = this.listTasks().filter((task) => task.fixesPullRequest?.url && !task.archivedAt && task.stage !== "rejected" && task.stage !== "not-needed");
+    const isReplaced = (task: Task): boolean => live.some((newer) => newer.fixesPullRequest?.url === task.fixesPullRequest?.url && newer.createdAt > task.createdAt);
+    const openedIt = (task: Task): boolean => task.landings.some((landing) => landing.prUrl === task.fixesPullRequest?.url);
+    const replaced = live.filter((task) => task.stage === "failed" && !task.isRetryable && !task.isStoppedByPerson && !openedIt(task) && isReplaced(task));
+    if (replaced.length === 0) return [];
+    for (const task of replaced) {
+      const url = task.fixesPullRequest?.url ?? "";
+      const closure: TaskClosure = { kind: "replaced", closedBy: "agent-fleet", reference: { kind: "pull-request", url }, at: this.host.now().toISOString() };
+      this.update(task.id, { ...SETTLED_PROGRESS, stage: "not-needed", closure, failureReason: null, failureSummary: null });
+      await this.removeHelperWorktrees(task.id);
+    }
+    await this.host.persist();
+    return replaced;
+  }
+
   async stopForClosedPullRequest(taskId: string, url: string): Promise<void> {
     this.stopByPerson(taskId, closedWithoutMergeReason(url));
     await this.host.persist();

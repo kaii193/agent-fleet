@@ -121,6 +121,7 @@ export { isNothingToDo, mergePersonTodos, openSetupTodos, personTodosOfKind, per
 export { fixTaskStandingOf, isTaskMoving, type FixTaskFacts, type FixTaskStanding } from "./fix-task-standing.ts";
 export { followUpHeadingOf, followUpLinesOf, reviewRoundOf, reviewRoundText } from "./review-rounds.ts";
 export { areTestChangesDue, comingFixOf, isAgentReviewSettled, setupTodosOf, standingOf, waitsForEarlierText, type PullRequestStanding, type PullRequestStandingInput, type PullRequestStandingKind } from "./pull-request-standing.ts";
+export { areAgentsStuckOn } from "./stuck-task.ts";
 export { isHandedOver, personWaitOf, type PersonWait, type PersonWaitCode } from "./handover.ts";
 export { DEVELOPER_MAY_NOT_RUN, gapCardTodoOf, gapReasonsText, gapTodosText, handoverGapOf, handoverGapsShownOf, isSettingsGap, mustEditBeforeResume, rejectionTextFor, rejectionTextOf, type HandoverGapFacts } from "./handover-gaps.ts";
 export { areTestChangesConfirmed, isExistingTestChange, isSuspectTodo, isManualCriterionTodo, isTestFile, mergeReasonLinesOf, mergeReasonsShownOf, mergeReasonsText, readSuspectChange, shortSetupTextsOf, suspectActionOf, suspectSummaryOf, suspectTodoOf, withHeadChanges, type MergeReason, type MergeReasonCode, type SuspectChange, type SuspectKind, type SuspectVerb } from "./merge-reasons.ts";

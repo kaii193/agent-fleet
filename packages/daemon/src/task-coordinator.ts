@@ -91,14 +91,18 @@ export function reasonsWithoutVerdictOf(task: Task): MergeReason[] {
   const recordedKeys = new Set(recorded.map((check) => criterionKey(check.criterion)));
   const missing = criteria.filter((criterion) => !recordedKeys.has(criterionKey(criterion))).map((criterion): ProofCheck => ({ criterion, strength: "weak", command: null, detail: "" }));
   const unproven = unprovenReasonsOf({ ...task, proofChecks: [...recorded, ...missing] }).filter(({ code }) => code !== "not-reviewed");
-  return isAcceptanceFailing(task) ? [...unproven, { code: "not-rerun", text: "Lệnh nghiệm thu của task chạy lần cuối không đạt" }] : unproven;
+  const acceptance = unprovenAcceptanceOf(task);
+  return acceptance ? [...unproven, { code: "not-rerun", text: acceptance }] : unproven;
 }
 
 // CI runs the gates again on a newer commit, but not the acceptance commands of the task.
-function isAcceptanceFailing(task: Task): boolean {
-  if (!task.verification || task.verification.passed) return false;
+// No recorded checks means they never ran, or that a failed command was replaced and the new one did not run yet.
+function unprovenAcceptanceOf(task: Task): string | null {
+  if (!task.verification) return task.acceptance.length > 0 ? "Lệnh nghiệm thu của task chưa được chạy" : null;
+  if (task.verification.passed) return null;
   const { failures } = task.verification;
-  return failures.length === 0 || failures.some((failure) => task.acceptance.some((command) => failure.includes(`\`${command}\``)));
+  const isFailing = failures.length === 0 || failures.some((failure) => task.acceptance.some((command) => failure.includes(`\`${command}\``)));
+  return isFailing ? "Lệnh nghiệm thu của task chạy lần cuối không đạt" : null;
 }
 
 // The task stopped with a blocking result, and the pull request then moved on to a commit the task did

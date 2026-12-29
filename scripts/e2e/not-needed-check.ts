@@ -21,6 +21,7 @@ const ROOT = resolve(import.meta.dirname, "..", "..");
 const DAEMON_MAIN = join(ROOT, "packages", "daemon", "src", "main.ts");
 const MCP_MAIN = join(ROOT, "packages", "mcp", "src", "main.ts");
 const CREATED_AT = "2026-12-20T08:00:00.000Z";
+const EARLIER = "2026-12-19T08:00:00.000Z";
 const UPDATED_AT = "2026-12-21T08:00:00.000Z";
 const HOUR_MS = 3_600_000;
 const PROJECT_ID = "p1";
@@ -207,6 +208,9 @@ async function checkSweepClosures(): Promise<void> {
     savedTask("fix-merged", "failed", { ...fixing(MERGED), failureReason: "The dev run was stopped", isStoppedByPerson: true }),
     savedTask("fix-closed", "on-hold", { ...fixing(CLOSED), isHeld: true, isChecked: true }),
     savedTask("fix-open", "on-hold", { ...fixing(OPEN), isHeld: true, isChecked: true }),
+    savedTask("fix-replaced", "failed", { ...fixing(OPEN), stopKind: "stalled", needsPerson: "Không tiến thêm", createdAt: EARLIER }),
+    savedTask("fix-stopped-by-person", "failed", { ...fixing(OPEN), isStoppedByPerson: true, createdAt: EARLIER }),
+    savedTask("opened-it", "failed", { ...ownLanding(OPEN), stopKind: "stalled", createdAt: EARLIER }),
     savedTask("late-agent", "backlog", { ...fixing(MERGED), isChecked: true }),
     savedTask("own-closed", "on-hold", { ...ownLanding(CLOSED), isHeld: true, isChecked: true }),
     savedTask("own-merged", "on-hold", { ...ownLanding(MERGED), isHeld: true, isChecked: true }),
@@ -216,6 +220,8 @@ async function checkSweepClosures(): Promise<void> {
   check("C1", "a task fixing a merged pull request is no longer needed", isClosedByFleet(taskOf("fix-merged"), "pull-request-merged", MERGED), describeClosed(taskOf("fix-merged")));
   check("C1", "a task fixing a closed pull request is no longer needed", isClosedByFleet(taskOf("fix-closed"), "pull-request-closed", CLOSED), describeClosed(taskOf("fix-closed")));
   check("C1", "the sweep had no error", report.errors.length === 0, report.errors);
+  check("C9", "a stopped fix task is closed once a newer task fixes the same open pull request", isClosedByFleet(taskOf("fix-replaced"), "replaced", OPEN) && taskOf("fix-replaced").needsPerson === null, describeClosed(taskOf("fix-replaced")));
+  check("C9", "one a person stopped, and the task that opened the pull request, stay", taskOf("fix-stopped-by-person").stage === "failed" && taskOf("opened-it").stage === "failed", [describeClosed(taskOf("fix-stopped-by-person")), describeClosed(taskOf("opened-it"))]);
   const stageBeforeEnd = taskOf("late-agent").stage;
   endRunsOf("late-agent");
   await waitUntil("the late agent to end", () => runsOf("late-agent").every((run) => run.status !== "running"));

@@ -1220,13 +1220,15 @@ tbody tr.selected {
 
 .task-board {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 
 @media (max-width: 900px) {
   .task-board {
+    grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -1246,6 +1248,10 @@ tbody tr.selected {
 
 .task-column.column-needs-you {
   --column-accent: var(--attention);
+}
+
+.task-column.column-agents-stuck {
+  --column-accent: var(--failed);
 }
 
 .task-column.column-waiting {

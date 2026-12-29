@@ -8,7 +8,7 @@ import { createFleetIn, settle, WAIT } from "./fixtures/fleet.ts";
 
 const STOPPED = "Không agent nào đang sửa";
 const WORKER: WorkerSettings = { id: "pr-reviewer", isEnabled: true, mode: "merge", projectIds: ["p1"], intervalMinutes: 60, agentId: null, maxParallelReviews: 1 };
-const pullRequestOf = (number: number): OpenPullRequest => ({ number, title: `Change ${number}`, url: `https://fake.invalid/pr/${number}`, body: "", headRef: `feat/${number}`, headSha: `sha-${number}`, baseRef: "main", isDraft: false, labels: [], mergeable: "MERGEABLE", checks: "failing", failingChecks: ["test"], files: ["src/a.ts"] });
+const pullRequestOf = (number: number): OpenPullRequest => ({ number, title: `Change ${number}`, url: `https://fake.invalid/pr/${number}`, body: "", headRef: `feat/${number}`, headSha: `sha-${number}`, baseRef: "main", isDraft: false, labels: [], mergeable: "MERGEABLE", checks: "failing", failingChecks: ["test"], files: [`src/a-${number}.ts`] });
 
 let work: string;
 beforeEach(() => {

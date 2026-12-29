@@ -126,6 +126,8 @@ export function needsYouCardOf(task: Task, board: BoardContext): NeedsYouCard | 
       return summarizedCard(task, "rescue", [task.rescueGaveUp?.rootCause ?? null, task.rescueGaveUp?.needed ?? null]);
     case "decide":
       return decisionCardOf(task, board);
+    case "agents-stuck":
+      return task.stage === "failed" ? decisionCardOf(task, board) : pullRequestCardOf(task, board);
     default:
       return null;
   }

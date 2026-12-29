@@ -1,11 +1,11 @@
 import type { Task, TaskPriority } from "@agent-fleet/shared";
-import { comingFixOf } from "@agent-fleet/shared";
+import { areAgentsStuckOn, comingFixOf } from "@agent-fleet/shared";
 import { deadDependenciesOf } from "./blocked-dependency";
 import { openPullRequestsOf, type OpenPullRequest, type PullRequestData } from "./board-pull-requests";
 import { isArchived } from "./task-archive";
 
-export type ColumnKey = "needs-you" | "waiting" | "working" | "finished";
-export type GroupKey = "decide" | "rescue-gave-up" | "setup" | "pull-request" | "queued" | "waiting-fix" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
+export type ColumnKey = "needs-you" | "agents-stuck" | "waiting" | "working" | "finished";
+export type GroupKey = "decide" | "rescue-gave-up" | "setup" | "pull-request" | "agents-stuck" | "queued" | "waiting-fix" | "on-hold" | "planning" | "developing" | "checking" | "reviewing" | "retrying" | "waiting-merge" | "done" | "rejected" | "not-needed" | "archived";
 export type GroupOrder = "priority" | "recent";
 
 export interface ColumnExplanation {
@@ -28,6 +28,7 @@ export interface BoardColumn {
   emptyText: string;
   info: ColumnExplanation;
   groups: readonly BoardGroup[];
+  isHiddenWhenEmpty?: boolean;
 }
 
 export interface BoardContext {
@@ -52,6 +53,17 @@ export const BOARD_COLUMNS: readonly BoardColumn[] = [
       { key: "setup", title: "Waiting for setup", info: "Agent đã làm xong phần của mình, còn chờ bạn chuẩn bị thứ chỉ người làm được rồi xác nhận.", order: "recent" },
       { key: "pull-request", title: "Pull request needs you", info: "Kết quả chưa thể tự đưa vào sản phẩm, cần bạn xem, sửa hoặc tự đưa vào.", order: "recent" },
     ],
+  },
+  {
+    key: "agents-stuck",
+    title: "Agent chưa sửa được",
+    emptyText: "No task is stuck",
+    isHiddenWhenEmpty: true,
+    info: {
+      meaning: "Những task và pull request mà agent đã thử hết lượt nhưng chưa sửa được lỗi kỹ thuật.",
+      action: "Bạn không phải quyết gì. Muốn agent làm tiếp thì mở task, ghi thêm hướng dẫn hoặc bấm Resume.",
+    },
+    groups: [{ key: "agents-stuck", title: "Agent chưa sửa được", info: "Agent đã hết lượt thử hoặc làm nhiều vòng không tiến thêm, phần đã làm vẫn được giữ.", order: "recent" }],
   },
   {
     key: "waiting",
@@ -109,6 +121,7 @@ export function isNeedsYouGroup(group: GroupKey): boolean {
   return NEEDS_YOU_GROUPS.has(group);
 }
 
+const FEATURE_GROUPS_SHOWN: ReadonlySet<GroupKey> = new Set(["decide", "rescue-gave-up", "setup", "pull-request", "agents-stuck", "waiting-fix", "waiting-merge"]);
 const PRIORITY_RANK: Record<TaskPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 function isHandledByAgentFleet(task: Task, rescuerActs: boolean): boolean {
@@ -131,7 +144,7 @@ export function pullRequestsOf(task: Task, context: BoardContext): OpenPullReque
 
 function openPullRequestGroupOf(task: Task, context: BoardContext): GroupKey {
   const mostUrgent = pullRequestsOf(task, context)[0]?.standing.kind;
-  if (mostUrgent === "setup") return "setup";
+  if (mostUrgent === "setup" || mostUrgent === "agents-stuck") return mostUrgent;
   if (mostUrgent === "fixing") return "waiting-fix";
   return mostUrgent === "needs-person" ? "pull-request" : "waiting-merge";
 }
@@ -170,12 +183,23 @@ export function groupKeyOf(task: Task, context: BoardContext): GroupKey {
       return finishedGroupOf(task, context);
     case "failed":
       if (task.rescueGaveUp) return "rescue-gave-up";
+      if (areAgentsStuckOn(task)) return "agents-stuck";
       return isHandledByAgentFleet(task, context.rescuerActs) ? "retrying" : "decide";
     case "rejected":
       return "rejected";
     case "not-needed":
       return "not-needed";
   }
+}
+
+export function groupTasks(tasks: readonly Task[], board: BoardContext): ReadonlyMap<GroupKey, Task[]> {
+  const byGroup = new Map<GroupKey, Task[]>();
+  for (const task of tasks) {
+    const key = groupKeyOf(task, board);
+    if (task.integrationBranch && !FEATURE_GROUPS_SHOWN.has(key)) continue;
+    byGroup.set(key, [...(byGroup.get(key) ?? []), task]);
+  }
+  return byGroup;
 }
 
 export function sortForGroup(tasks: readonly Task[], order: GroupOrder): Task[] {

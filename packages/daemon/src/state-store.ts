@@ -96,7 +96,7 @@ const taskQuestionSchema = z.object({
   id: z.string(),
   question: z.string(),
   assumed: z.string(),
-  impact: z.enum(["low", "high"]),
+  impact: z.enum(["low", "high", "owner"]),
   status: z.enum(["assumed", "open", "answered"]),
   answer: z.string().nullable().default(null),
   round: z.number().default(0),
@@ -208,7 +208,7 @@ const taskSchema = z.object({
   followsPullRequest: z.string().nullable().default(null),
   closure: z
     .object({
-      kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere"]),
+      kind: z.enum(["pull-request-merged", "pull-request-closed", "done-elsewhere", "replaced"]),
       closedBy: z.enum(["agent-fleet", "app-user", "mcp-user"]),
       reference: z.discriminatedUnion("kind", [z.object({ kind: z.literal("commit"), commit: z.string() }), z.object({ kind: z.literal("pull-request"), url: z.string() })]),
       at: z.string(),
@@ -273,6 +273,7 @@ const taskSchema = z.object({
   codeReviewRunId: z.string().nullable().optional(),
   codeReviewed: z.boolean().optional(),
   codeReviewBlocks: z.number().int().optional(),
+  reviewReturns: z.object({ count: z.number().int(), places: z.array(z.string()), commands: z.array(z.string()), isRerun: z.boolean(), by: z.enum(["qc", "code"]), isDiagnosed: z.boolean().optional() }).nullable().optional(),
   missingReports: z.object({ codeReview: z.number().int(), qc: z.number().int() }).optional(),
   isCodeUnreviewed: z.boolean().optional(),
   preChecked: z.object({ commitTitle: z.string().nullable(), proofs: z.array(z.string().nullable()), checkedAt: z.string() }).nullable().optional(),

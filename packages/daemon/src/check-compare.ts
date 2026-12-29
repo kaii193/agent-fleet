@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { killProcessTree } from "./process-tree.ts";
 
 export interface CheckResult {
   command: string;
@@ -48,15 +49,20 @@ export function startDetached(command: string, cwd: string): void {
   child.unref();
 }
 
-export function runCheck(command: string, cwd: string): Promise<CheckResult> {
+export function runCheck(command: string, cwd: string, timeoutMs = CHECK_TIMEOUT_MS): Promise<CheckResult> {
   return new Promise((resolve) => {
     let output = "";
     let isTimedOut = false;
     const child = spawn(SHELL, ["-c", command], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...UTF8_ENV } });
     const timer = setTimeout(() => {
       isTimedOut = true;
-      child.kill();
-    }, CHECK_TIMEOUT_MS);
+      // Killing the shell alone leaves what it runs going, with the output still open. A child the
+      // shell left behind before it ended is not found any more, but nobody waits for it either.
+      const kill = child.pid === undefined ? Promise.resolve() : killProcessTree(child.pid);
+      kill
+        .catch(() => child.kill())
+        .finally(() => resolve({ command, exitCode: null, tail: output.trim(), isTimedOut }));
+    }, timeoutMs);
     const collect = (chunk: Buffer) => {
       output = keepTail(output + chunk.toString("utf8"));
     };
@@ -73,9 +79,9 @@ export function runCheck(command: string, cwd: string): Promise<CheckResult> {
   });
 }
 
-export async function runChecks(commands: readonly string[], cwd: string): Promise<CheckResult[]> {
+export async function runChecks(commands: readonly string[], cwd: string, timeoutMs?: number): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
-  for (const command of commands) results.push(await runCheck(command, cwd));
+  for (const command of commands) results.push(await runCheck(command, cwd, timeoutMs));
   return results;
 }
 
